@@ -2130,8 +2130,9 @@ refuses, with the code `config` unless noted:
 | `OPTION: must be at least 10` | `counters.try_promote`, `counters.requery_every_packets` |
 | `pki: larger than 1 MiB` | code `internal` |
 
-With these limits, a configuration made for this purpose could cause at most about 2 Mbit/s towards
-a single address in our measurements, with the largest junk. Before, it was 84 Mbit/s.
+These limits reduce the flooding of others, but do not exclude it. The worst configuration that we
+found sent 7 to 8 MB towards a single address in the first 4 seconds and at most 0.4 MB/s on
+average over 35 seconds, with the largest junk. Without limits it was 86 MB in 4 seconds.
 
 These checks of values come after those of section 5.9, whose texts apply to zero and negative
 values. The program has no such limits, because its configuration comes from the administrator.
