@@ -6,7 +6,7 @@ Date: 2026-12-29
 
 This document defines what Bok must achieve, reports how Nebula behaves on the wire,
 and describes the design that follows. For a general introduction see the
-[README](../README.md).
+[README](../README.md), for the implementation details [DESIGN.md](DESIGN.md).
 
 Nebula facts come from the source code: release v1.12.0 (the newest release) and
 master at commit `928dc0c`, 45 commits later. The design itself was tested with a
@@ -400,7 +400,7 @@ without salt derives three keys from it, with these labels:
 **Rotation.** Rotation without an outage takes three passes over all nodes: add the
 new key as the second line, move it to the first line, remove the old key. Each pass
 is a normal configuration reload and must be complete before the next one starts. The
-operator can check a pass as follows: `bok ctl` prints short fingerprints of the keys
+operator can check a pass as follows: `bok ctl bok-status` prints short fingerprints of the keys
 a node has loaded, which is the only way to verify the first pass, since nothing uses
 the new key yet. After the second pass, the number of packets received per key shows
 which peers still send with the old one. These counters are named by fingerprint, not
@@ -611,16 +611,16 @@ to be built into the protocol [7].
 
 ## 8. Repository, build and packages
 
-Planned layout. So far only `doc/` exists.
-
 ```
 cmd/bok/              the bok program, including "bok keygen" and "bok ctl"
 internal/codec/       wire formats, keys
-internal/transport/   socket wrapper, replay cache, decoys, configuration
+internal/transport/   socket wrapper, replay cache, decoys, counters
+internal/config/      the bok section and the key file
 patches/              the Nebula patch
 test/                 network tests with real binaries
 debian/               Debian packaging
 doc/                  documentation
+build-tools/          scripts used by the makefile
 Makefile              vendor, patch, build, test, deb
 ```
 

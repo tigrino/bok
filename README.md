@@ -191,7 +191,7 @@ the disguise.
 
 This works without an interruption, in three rounds. Run `sudo systemctl reload bok` on
 a node after every change, and finish each round on all nodes before starting the next
-one. `bok ctl` shows which keys a node has loaded. A node that is offline and misses the
+one. `bok ctl bok-status` shows which keys a node has loaded. A node that is offline and misses the
 rounds is cut off until it gets the new key by another way.
 
 1. Add the new key to `keys` as the second line.
@@ -202,7 +202,8 @@ rounds is cut off until it gets the new key by another way.
 
 [doc/ARCHITECTURE.md](doc/ARCHITECTURE.md) contains the goals and threat model, the
 analysis of Nebula's packets, the complete design with its test results, and the
-decisions taken.
+decisions taken. [doc/DESIGN.md](doc/DESIGN.md) fixes the details of the implementation:
+packages, exact formats with test vectors, errors, messages, commands and counters.
 
 ## Contributing
 
@@ -211,7 +212,7 @@ decisions taken.
   addresses and other details of a deployment. Review `git diff --cached` before each
   commit. `.gitignore` is a safety net, not a check. Examples use 192.0.2.0/24,
   198.51.100.0/24, 203.0.113.0/24, 2001:db8::/32 and `example.com`.
-- Changes to Nebula go into `patches/` (planned), stay as small as possible and are listed
+- Changes to Nebula go into `patches/`, stay as small as possible and are listed
   in section 7 of the architecture document. `vendor/` is
   generated and not committed.
 - Everything builds and is tested locally with `make`. There are no builds on GitHub.

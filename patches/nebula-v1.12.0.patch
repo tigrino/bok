@@ -1,0 +1,51 @@
+--- a/interface.go
++++ b/interface.go
+@@ -660,7 +660,7 @@
+ 
+ // statsEmitter updates the interface's gauges, the stats server runs it on its capture loop.
+ func (f *Interface) statsEmitter() func() {
+-	udpStats := udp.NewUDPStatsEmitter(f.writers)
++	udpStats := udp.NewUDPStatsEmitter(udp.Unwrap(f.writers))
+ 
+ 	certExpirationGauge := metrics.GetOrRegisterGauge("certificate.ttl_seconds", nil)
+ 	certInitiatingVersion := metrics.GetOrRegisterGauge("certificate.initiating_version", nil)
+--- a/main.go
++++ b/main.go
+@@ -227,10 +227,14 @@
+ 				Batch:    batchSize,
+ 				Offloads: c.GetBool("listen.udp_offloads", false),
+ 			}
++			if udp.WrapListener == nil {
++				return nil, fmt.Errorf("udp.WrapListener is not set")
++			}
+ 			udpServer, err := udp.NewListener(l, udpSettings)
+ 			if err != nil {
+ 				return nil, util.NewContextualError("Failed to open udp listener", m{"queue": i}, err)
+ 			}
++			udpServer = udp.WrapListener(udpServer)
+ 			udpServer.ReloadConfig(c, nil)
+ 			udpConns[i] = udpServer
+ 
+--- /dev/null
++++ b/udp/wrap.go
+@@ -0,0 +1,20 @@
++package udp
++
++// WrapListener is called with every new listener and returns the one that Nebula
++// uses instead. It has no default. Nebula refuses to start while it is nil, so
++// that a program cannot forget to set it.
++var WrapListener func(Conn) Conn
++
++// Unwrap returns the platform sockets behind conns. The Linux version of
++// NewUDPStatsEmitter needs them, because it asserts the concrete type. A wrapper
++// gives access to its socket with a method Unwrap() Conn.
++func Unwrap(conns []Conn) []Conn {
++	out := make([]Conn, len(conns))
++	for i, c := range conns {
++		if w, ok := c.(interface{ Unwrap() Conn }); ok {
++			c = w.Unwrap()
++		}
++		out[i] = c
++	}
++	return out
++}

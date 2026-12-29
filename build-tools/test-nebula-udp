@@ -1,0 +1,29 @@
+#!/bin/sh
+# Runs the tests of Nebula's udp package in the current directory, a patched copy of
+# Nebula. Two of them need the address ::1. If the host has IPv6 disabled, these two
+# run in a network namespace. All others stay outside, because some tests are skipped
+# or fail for the root user of a namespace.
+set -eu
+
+go=${GO:-go}
+ipv6_tests='^(TestStdConnIPv4Only|TestWriteBatchNoAllocs)$'
+
+if [ "$(uname -s)" != Linux ] || grep -q '^0\{31\}1 ' /proc/net/if_inet6 2>/dev/null; then
+	exec "$go" test -count=1 ./udp
+fi
+
+echo "No IPv6 on loopback, running two udp tests in a network namespace"
+"$go" test -count=1 -skip "$ipv6_tests" ./udp
+
+# Built outside, since the namespace has no network for downloads.
+"$go" test -c -o udp.test ./udp
+cd udp
+PATH=$PATH:/usr/sbin:/sbin
+setup='echo 0 >/proc/sys/net/ipv6/conf/lo/disable_ipv6 && ip link set lo up &&
+	grep -q "^0\{31\}1 " /proc/net/if_inet6'
+if ! unshare -rn sh -c "$setup"; then
+	echo "Cannot create a network namespace with IPv6. Enable IPv6 on loopback" >&2
+	echo "or unprivileged user namespaces to run all udp tests of Nebula." >&2
+	exit 1
+fi
+exec unshare -rn sh -c "$setup"' && exec ../udp.test -test.v -test.run "$1"' sh "$ipv6_tests"

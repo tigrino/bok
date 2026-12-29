@@ -9,14 +9,23 @@ removes a file or section.
 |---|---|
 | `README.md` | What Bok is, how it works, building, installation, configuration, rules for contributions |
 | `doc/ARCHITECTURE.md` | Goals, threat model, Nebula analysis, design, tests, phases, decisions |
+| `doc/DESIGN.md` | Implementation: packages, signatures, exact formats, test vectors, errors, messages, commands, counters, definition of done |
+| `cmd/bok/` | The `bok` program |
+| `internal/codec/` | Wire formats and keys |
+| `internal/transport/` | Socket wrapper, replay cache, decoys, counters |
+| `internal/config/` | The `bok` section and the key file |
+| `patches/` | Patch for Nebula |
+| `test/` | Independent tests, see `test/README.md` |
+| `debian/` | Debian package |
+| `Makefile`, `build-tools/` | Build, tests, package |
+| `go.mod`, `go.sum` | Dependencies |
 | `LICENSE` | MIT licence |
 | `.gitignore` | Excludes keys, captures, local files and build output |
 
-Planned files are listed in section 8 of `doc/ARCHITECTURE.md`.
-
 ## Where to find what
 
-Section numbers refer to `doc/ARCHITECTURE.md`.
+Section numbers refer to `doc/ARCHITECTURE.md`. Its rules are implemented as described in
+`doc/DESIGN.md`, whose section 10 links the two.
 
 | Question | Place |
 |---|---|
