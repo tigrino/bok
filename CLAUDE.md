@@ -10,9 +10,9 @@ Language: Go. Nebula is used as a pinned Go module, not as a fork. A small patch
 adds the hook that lets Bok wrap the UDP socket. The program is called `bok`.
 Licence: MIT.
 
-**Status:** design draft, reviewed, waiting for approval, no code yet. Only the
-decisions listed as taken in section 11 of `doc/ARCHITECTURE.md` are settled. Do not implement anything before the
-architecture is approved. UDP only for now, a TCP/TLS carrier comes later.
+**Status:** architecture reviewed, no code yet. The decisions are in section 11 of
+`doc/ARCHITECTURE.md`. Implementation starts only when the owner says so.
+UDP only for now, a TCP/TLS carrier comes later.
 
 ## This repository is public
 

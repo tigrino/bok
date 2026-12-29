@@ -1,8 +1,7 @@
 # Bok architecture
 
 Author: Albert 'Tigr' Zenkoff
-Status: Draft, reviewed, waiting for approval. Only the decisions listed as taken in
-section 11 are settled
+Status: Reviewed. The decisions in section 11 are settled, implementation has not started
 Date: 2026-12-29
 
 This document reports how Nebula behaves on the wire, what follows from that for
@@ -589,9 +588,7 @@ also needs the `wintun.dll` driver file and its licence. On Windows, Bok runs on
 console program in this phase. Windows has no reload signal, so key rotation there uses
 `bok ctl reload`. An apt repository can follow later.
 
-**Continuous integration.** The repository uses SHA-256 object names, which GitHub
-calls a public preview. `actions/checkout` supports them from version 6.0.3. Other
-GitHub features have not been tested with this repository.
+**Continuous integration** runs the build, the tests and the package build on every push.
 
 Bok is published under the MIT licence. The sources of Nebula and the other
 dependencies are not part of the repository, but binaries contain them.
@@ -690,7 +687,7 @@ whether the padding and junk defaults are good choices.
 
 ### Phases
 
-Implementation starts after this document is approved.
+Implementation starts only when the owner says so.
 
 1. **Baseline.** Module, patch, makefile, package, continuous integration, the `bok`
    program with strict configuration and control socket, and a wrapper that passes
@@ -719,22 +716,12 @@ Taken on 2026-12-29:
    showed that this is not enough, so section 4.6 adds conditions.
 5. **Licence.** MIT.
 6. **Binary name.** `bok`.
-
-Still open:
-
-1. **No option to run without the disguise.** The requirements have `enabled: false`.
-   This draft leaves it out: whoever wants plain Nebula can run Nebula, and Bok then has
-   no way to send undisguised traffic. Recommendation: leave it out.
-2. **Clocks.** The replay protection needs clocks within 120 seconds. Recommendation:
-   accept it.
-3. **Encrypting relayed bodies.** It costs about 18% of throughput through a relay in
-   the lab, where a single connection reaches more than 2 Gbit/s. Without it, an
-   observer at the relay can match packets exactly instead of by size and timing.
-   Recommendation: keep it. It is part of the `bok1` format and cannot be changed later
-   without a rotation.
-4. **SHA-256 repository.** The format cannot be changed later. Recommendation: use a
-   SHA-1 repository unless SHA-256 was a deliberate choice, because it avoids a
-   preview feature and problems with contributors' tools.
+7. **No option to run without the disguise.** Whoever wants plain Nebula can run Nebula.
+8. **Clocks** of all nodes must agree within 120 seconds.
+9. **Relayed bodies are encrypted**, at a cost of about 18% of relayed throughput in the
+   lab.
+10. **SHA-1 repository.** SHA-256 object names are still a preview feature on GitHub and
+    cause problems with some tools.
 
 ## 12. Remaining exposure
 
