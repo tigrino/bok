@@ -249,6 +249,23 @@ func TestKeygen(t *testing.T) {
 	}
 }
 
+func TestSafeWriter(t *testing.T) {
+	for text, want := range map[string]string{
+		"a\tb\n":                      "a\tb\n",
+		"Z\u00fcrich \u2013 \u65e5\n": "Z\u00fcrich \u2013 \u65e5\n",
+		"\x1b]0;x\x07\x1b[2J":         "\ufffd]0;x\ufffd\ufffd[2J",
+		"a\rb\x00\x7f":                "a\ufffdb\ufffd\ufffd",
+		"c1 \u009b2J \u0080 \u009f":   "c1 \ufffd2J \ufffd \ufffd",
+		"raw \x9b2J \xff":             "raw \ufffd2J \ufffd",
+	} {
+		var out strings.Builder
+		length, err := safeWriter{&out}.Write([]byte(text))
+		if out.String() != want || length != len(text) || err != nil {
+			t.Errorf("%q becomes %q, want %q, length %d, error %v", text, out.String(), want, length, err)
+		}
+	}
+}
+
 func TestKeygenWriteError(t *testing.T) {
 	full, err := os.OpenFile("/dev/full", os.O_WRONLY, 0)
 	if err != nil {
@@ -277,7 +294,9 @@ func TestConfigErrors(t *testing.T) {
 		"broken section": {"bok: {key_file: x}\n" + base, "bok: CONFIG:1: bok.key_file: must be an absolute path\n"},
 		"dynamic port": {n.section(", public_addrs: [203.0.113.10]") + base,
 			"bok: CONFIG:1: bok.public_addrs: entry 1 has no port and listen.port is 0\n"},
-		"syntax":  {"bok: [\n", "bok: CONFIG: yaml: line 1: did not find expected node content\n"},
+		"syntax": {"bok: [\n", "bok: CONFIG: yaml: line 1: did not find expected node content\n"},
+		"statistics": {n.section("") + base + "stats: {type: prometheus, listen: '127.0.0.1:0', path: metrics, interval: 1s}\n",
+			"bok: stats.path: not a valid path\n"},
 		"logging": {n.section("") + base + "logging: {level: x}\n", "bok: not a valid logging level: \"x\"\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -328,6 +347,19 @@ func TestNoKeyInOutput(t *testing.T) {
 				}
 			}
 		})
+	}
+
+	// Nebula splits addresses at the colon and quotes the rest.
+	for _, c := range []string{
+		"static_host_map: {10.99.0.2: ['KEY']}",
+		"stats: {type: graphite, host: 'KEY', interval: 1s}",
+		"lighthouse: {hosts: ['KEY']}",
+	} {
+		n.write("config.yml", n.section("")+n.base("port: 0", "{}")+strings.Replace(c, "KEY", texts[0], 1)+"\n")
+		stdout, stderr, code := bok(t, "-test", "-config", n.config)
+		if code != 1 || !strings.Contains(stdout+stderr, "(hidden)") || strings.Contains(stdout+stderr, texts[0][5:]) {
+			t.Errorf("%s: exit code %d, or the key is not hidden", c, code)
+		}
 	}
 
 	// The configuration that -test prints, and an unknown command.

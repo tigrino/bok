@@ -770,9 +770,13 @@ duplicate keys the user sees the message of Nebula's loader, for example
 
 The YAML decoder quotes parts of the file in some errors, which can include a key that was
 put in the wrong place. All output of the program except that of `keygen` therefore passes
-`HideKeys`, which replaces everything after `bok1:` by `(hidden)`. This includes the log,
-and with it the messages of Nebula. Two gaps remain: a key without its prefix in an error of
-the decoder, and the reply to `reload` through Nebula's SSH server.
+`HideKeys`. It replaces everything after `bok1:`, and every text of 43 base64 characters
+followed by `=`, by `(hidden)`. PEM blocks and SSH public keys (`AAAA...`) stay unchanged.
+This includes the log, and with it the messages of Nebula.
+
+Not hidden are a key wrapped over several lines or in `!!binary`, up to 7 characters of a key
+without prefix in an error of the decoder, a key inside a PEM block, the reply to `reload`
+through Nebula's SSH server, and the text of a Go panic.
 
 ## 5. Program
 
@@ -953,6 +957,20 @@ Without the attribute, as in Nebula's own command: `Failed to start`, `Error whi
 
 On Linux, if `NOTIFY_SOCKET` is set, send `READY=1` to it after step 10 of section 5.3,
 with a timeout of one second. A failure is logged as an error and otherwise ignored.
+
+### 5.9 Protection against Nebula's faults
+
+- `stats.path` with an invalid value makes Nebula v1.12.0 panic, also after a reload that was
+  reported as successful. Bok checks it by registering it on an unused `http.ServeMux`. At
+  the start and with `-test`, the error is `stats.path: not a valid path`. In a reload, Bok
+  logs `stats.path is not a valid path, the previous value stays active`, calls `r.Failed()`
+  and puts the previous value into the settings before Nebula's callbacks run.
+- All output of the program except that of `keygen` shows control characters other than
+  newline and tab as U+FFFD. Otherwise a compromised node could send commands to the terminal
+  of an administrator who runs `bok ctl`.
+
+Nebula accepts more values that stop it later. Bok does not check them. The manual page
+bok-config(5) names the ones that are likely to be entered.
 
 ## 6. Build
 

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"strings"
 
 	"github.com/slackhq/nebula/commands"
@@ -136,20 +135,9 @@ func socketFrom(path string, named bool) (string, error) {
 
 // setDefaultSocket replaces Nebula's default, so that "bok ctl" cannot reach a Nebula on
 // the same computer. Nebula replaces the settings in every reload, so it has to be
-// repeated there. The maps are copied, because other goroutines may be reading them.
+// repeated there.
 func setDefaultSocket(c *config.C) {
-	if c.GetString(localapi.CtlSocketKey, "") != "" {
-		return
+	if c.GetString(localapi.CtlSocketKey, "") == "" {
+		setOption(c, localapi.CtlSocketKey, defaultSocketPath)
 	}
-	extend := func(m map[string]any, key string, value any) map[string]any {
-		copied := maps.Clone(m)
-		if copied == nil {
-			copied = make(map[string]any)
-		}
-		copied[key] = value
-		return copied
-	}
-	control := extend(c.GetMap("local_api.control", nil), "socket", defaultSocketPath)
-	localAPI := extend(c.GetMap("local_api", nil), "control", control)
-	c.Settings = extend(c.Settings, "local_api", localAPI)
 }

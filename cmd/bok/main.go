@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/rand"
 	"errors"
 	"flag"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"runtime/debug"
 	"strings"
+	"unicode"
 
 	"github.com/rcrowley/go-metrics"
 	"github.com/slackhq/nebula"
@@ -45,19 +47,26 @@ func main() {
 	os.Exit(run(os.Args[1:]))
 }
 
-// All output except that of keygen goes through these two. They hide keys that somebody
-// put into the wrong place of the configuration, because Nebula and the YAML decoder can
-// quote it in their messages.
+// All output except that of keygen goes through these two.
 var (
-	stdout io.Writer = hidingWriter{os.Stdout}
-	stderr io.Writer = hidingWriter{os.Stderr}
+	stdout io.Writer = safeWriter{os.Stdout}
+	stderr io.Writer = safeWriter{os.Stderr}
 )
 
-// hidingWriter expects whole lines or messages in each call.
-type hidingWriter struct{ w io.Writer }
+// safeWriter hides keys that somebody put into the wrong place of the configuration,
+// because Nebula and the YAML decoder can quote it in their messages. It also replaces
+// control characters, with which a compromised node could attack the terminal of the
+// administrator who runs "bok ctl". It expects whole lines or messages in each call.
+type safeWriter struct{ w io.Writer }
 
-func (h hidingWriter) Write(p []byte) (int, error) {
-	if _, err := h.w.Write(bokconfig.HideKeys(p)); err != nil {
+func (s safeWriter) Write(p []byte) (int, error) {
+	printable := bytes.Map(func(r rune) rune {
+		if unicode.IsControl(r) && r != '\n' && r != '\t' {
+			return unicode.ReplacementChar
+		}
+		return r // the replacement character also for bytes that are not UTF-8
+	}, p)
+	if _, err := s.w.Write(bokconfig.HideKeys(printable)); err != nil {
 		return 0, err
 	}
 	return len(p), nil
@@ -154,6 +163,9 @@ func node(path string, test bool) int {
 	if err != nil {
 		return fail(err)
 	}
+	if !validStatsPath(c) {
+		return fail(errors.New("stats.path: not a valid path"))
+	}
 	setDefaultSocket(c)
 
 	t := transport.New(settings, transport.Deps{
@@ -171,7 +183,9 @@ func node(path string, test bool) int {
 		}
 	})
 	bokLog := l.With("subsystem", "bok")
+	previous := statsPath(c)
 	c.RegisterReloadCallback(func(c *config.C, r *config.Reload) {
+		previous = keepStatsPath(bokLog, previous, c, r)
 		reload(bokLog, path, t, c, r)
 	})
 	logWarnings(bokLog, c, settings)

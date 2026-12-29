@@ -5,6 +5,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"maps"
 	"net"
@@ -438,6 +439,124 @@ func TestFinish(t *testing.T) {
 		}
 		if _, err := os.Lstat(n.socket); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("the control socket was not removed: %v", err)
+		}
+	}
+}
+
+// TestStatsPathReload uses a path with which Nebula would panic.
+func TestStatsPathReload(t *testing.T) {
+	probe, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := probe.Addr().String()
+	probe.Close()
+
+	n := newTestNode(t)
+	n.writeKeys(1)
+	base := n.section("") + n.base("port: 0", n.ownSocket())
+	stats := func(path string) string {
+		return base + "stats: {type: prometheus, listen: '" + address + "', path: " + path + ", interval: 1h}\n"
+	}
+	n.write("config.yml", base)
+	p := n.start()
+	reload := func(want int) {
+		t.Helper()
+		if stdout, stderr, code := bok(t, "ctl", "-socket", n.socket, "reload"); code != want {
+			t.Errorf("reload: exit code %d, want %d: %s%s", code, want, stdout, stderr)
+		}
+	}
+	served := func(want int) {
+		t.Helper()
+		var got string
+		for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			response, err := http.Get("http://" + address + "/metrics")
+			if err != nil {
+				got = err.Error()
+				continue
+			}
+			response.Body.Close()
+			if response.StatusCode == want {
+				return
+			}
+			got = response.Status
+		}
+		t.Fatalf("statistics: %s, want %d", got, want)
+	}
+	const refused = `level=ERROR msg="stats.path is not a valid path, the previous value stays active" subsystem=bok`
+
+	// Without a previous path, the statistics stay off.
+	n.write("config.yml", stats("metrics"))
+	reload(1)
+	p.await(t, refused)
+	p.await(t, `msg="Failed to reload stats from config"`)
+	p.status(t)
+
+	n.write("config.yml", stats("/metrics"))
+	reload(0)
+	served(http.StatusOK)
+
+	// Twice, because the second reload must not take the invalid value as the previous one.
+	n.write("config.yml", stats("metrics"))
+	for range 2 {
+		reload(1)
+		p.await(t, refused)
+		served(http.StatusOK)
+	}
+
+	// The check does not depend on the bok section.
+	n.write("config.yml", strings.Replace(stats("metrics"), "key_file", "other", 1))
+	reload(1)
+	p.await(t, refused)
+	served(http.StatusOK)
+
+	// Nebula got the previous path and has nothing to complain about.
+	if count := strings.Count(p.log.String(), "Failed to reload stats"); count != 1 {
+		t.Errorf("%d errors of Nebula about the statistics, want 1", count)
+	}
+
+	n.write("config.yml", stats("/other"))
+	reload(0)
+	served(http.StatusNotFound)
+	p.stop(t, syscall.SIGTERM)
+}
+
+// TestControlCharacters sends text that would control the terminal of the administrator.
+func TestControlCharacters(t *testing.T) {
+	const attack = "\x1b]0;owned\x07\u009b2J\r"
+	n := newTestNode(t)
+	l := slog.New(slog.DiscardHandler)
+	c := config.NewC(l)
+	if err := c.LoadString("local_api: " + n.ownSocket()); err != nil {
+		t.Fatal(err)
+	}
+	registry := commands.New()
+	registry.Register(&commands.Command{
+		Name:             "attack",
+		ShortDescription: attack,
+		Run: func(_ any, args []string) (commands.Result, error) {
+			if len(args) > 0 {
+				return commands.Failed("%s", attack), nil
+			}
+			return commands.Value(attack), nil
+		},
+		Text: commands.Typed(func(s string, w io.Writer) error {
+			_, err := io.WriteString(w, s+"\n")
+			return err
+		}),
+	})
+	local := localapi.Wire(t.Context(), l, c, registry, http.NotFoundHandler())
+	defer local.Stop()
+
+	for args, code := range map[string]int{
+		"attack": 0, "attack -json": 0, "attack fail": 1, "attack fail -json": 1, "attack -h": 0, "help": 0,
+	} {
+		stdout, stderr, got := bok(t, append([]string{"ctl", "-socket", n.socket}, strings.Fields(args)...)...)
+		if got != code || !strings.Contains(stdout+stderr, "]0;owned") {
+			t.Errorf("%s: exit code %d, stdout %q, stderr %q", args, got, stdout, stderr)
+		}
+		if strings.ContainsAny(stdout+stderr, "\x1b\x07\u009b\r") {
+			t.Errorf("%s: control characters in %q", args, stdout+stderr)
 		}
 	}
 }

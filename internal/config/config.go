@@ -53,7 +53,7 @@ func Load(path string, listenPort int) (*transport.Settings, error) {
 	}
 
 	if s.Keys, err = loadKeys(keyFile); err != nil {
-		return nil, fmt.Errorf("key file %s: %w", keyFile, err)
+		return nil, fmt.Errorf("key file %s: %w", HideKeys([]byte(keyFile)), err)
 	}
 	return &s, nil
 }

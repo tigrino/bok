@@ -162,6 +162,22 @@ Reduce the value if the path between nodes carries less than about 1400 bytes pe
 Exports Nebula's statistics, including the counters of Bok, whose names start with
 .Ql bok. .
 .El
+.Ss Values that stop a node
+Nebula 1.12.0 accepts some values that let the node end later, partly not even
+.Ql bok -test
+reports them.
+Do not set
+.Ic counters.try_promote
+or
+.Ic counters.requery_every_packets
+to 0, and do not use zero or negative values for
+.Ic lighthouse.interval
+and the options in
+.Ic timers
+and
+.Ic handshakes .
+If a computer can only be reached through the VPN, keep another way to it when
+changing such options.
 .Ss Reloading
 .Ql systemctl reload bok
 or

@@ -2,6 +2,9 @@ package config
 
 import (
 	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/pem"
 	"fmt"
 	"net/netip"
 	"os"
@@ -428,6 +431,7 @@ func TestNoKeyInErrors(t *testing.T) {
 			"%[1]s: 1\n%[1]s: 2",
 			"bok: {key_file: KEYS, junk: {%[1]s: 1, %[1]s: 2}}",
 			"bok: {{ %s }: 1}",
+			"bok: {key_file: '/nowhere/%s'}",
 			"bok: {key_file: {{ %s }}}",
 		} {
 			_, err, _ := load(t, fmt.Sprintf(content, key), 0)
@@ -466,14 +470,14 @@ func TestDeviceAsConfig(t *testing.T) {
 	wantError(t, err, os.DevNull+": not a regular file or directory")
 }
 
-// contains tells whether message shows a part of key. With the prefix, one character is
-// too much. Without it nothing distinguishes a key from other text, so the texts of the
-// YAML decoder may contain it.
+// contains tells whether message shows a part of key. Behind the prefix, one character is
+// too much. Without it only a complete key can be recognised, but the YAML decoder quotes
+// at most 7 characters of a value.
 func contains(message, key, prefixed string) bool {
 	if key == prefixed {
 		return strings.Contains(message, key[:len("bok1:")+1])
 	}
-	return strings.Contains(message, key[:20]) && !strings.Contains(message, "yaml: ")
+	return strings.Contains(message, key[:8])
 }
 
 func TestHideKeys(t *testing.T) {
@@ -491,10 +495,52 @@ func TestHideKeys(t *testing.T) {
 		`{"bok1":"` + secret + `"}`:          `{"` + hidden + `"}`,
 		`{\"bok1\":\"` + secret + `\"}`:      `{\"` + hidden + `\"}`,
 		"bok1: " + secret + "\nnext":         hidden + "\nnext",
-		"bok1:-_" + secret:                   hidden,
+		"bok1:\n    " + secret:               hidden + "\n    (hidden)",
+		// The key without its prefix.
+		secret:                              "(hidden)",
+		strings.ToLower(secret):             "(hidden)",
+		`parsing "` + secret + `": invalid`: `parsing "(hidden)": invalid`,
+		"/etc/bok/" + secret + ": no":       "/etc/bok/(hidden): no",
+		"key_file: /etc/bok/" + key + "\n":  "key_file: /etc/bok/" + hidden + "\n",
+		secret + secret:                     "(hidden)(hidden)",
+		"bok1:-_" + secret:                  hidden,
 	} {
 		if got := string(HideKeys([]byte(text))); got != want {
 			t.Errorf("%q\nbecomes %q\nwant    %q", text, got, want)
+		}
+	}
+}
+
+// TestHideKeysKeeps contains texts that users need, although some have a part with the
+// form of a key.
+func TestHideKeysKeeps(t *testing.T) {
+	random := make([]byte, 48+48+32)
+	rand.Read(random)
+	// The last line of the block has 44 characters and ends with "=".
+	block := string(pem.EncodeToMemory(&pem.Block{Type: "NEBULA CERTIFICATE V2", Bytes: random}))
+	lines := strings.Split(block, "\n")
+	if last := lines[3]; len(last) != 44 || !strings.HasSuffix(last, "=") {
+		t.Fatalf("the block does not test the critical case: %s", block)
+	}
+	ssh := func(name string, length int) string {
+		wire := append([]byte{0, 0, 0, byte(len(name))}, name...)
+		return name + " " + base64.StdEncoding.EncodeToString(append(wire, make([]byte, length-len(wire))...)) + " user"
+	}
+	for _, text := range []string{
+		block,
+		block + "a\n" + block,
+		strings.ReplaceAll(block, "\n", `\n`),
+		"    " + strings.ReplaceAll(block, "\n", "\n    "),
+		`{"pem":"` + strings.ReplaceAll(block, "\n", `\n`) + `"}`,
+		ssh("ssh-ed25519", 51),
+		ssh("ssh-rsa", 407),
+		ssh("ecdsa-sha2-nistp256", 104),
+		"SHA256:" + strings.TrimSuffix(base64.StdEncoding.EncodeToString(random[:32]), "="),
+		"fingerprint: " + hex.EncodeToString(random[:32]),
+		"firewallHashes=SHA:" + hex.EncodeToString(random[:32]) + ",FNV:2782948616",
+	} {
+		if got := string(HideKeys([]byte(text))); got != text {
+			t.Errorf("%s\nbecomes\n%s", text, got)
 		}
 	}
 }
