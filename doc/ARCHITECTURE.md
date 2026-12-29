@@ -1134,6 +1134,10 @@ Accepted for now:
 - on a phone, a network key can be taken from the memory of the app, for example after the
   system was compromised. Go gives no guarantee that secrets are wiped from memory
 - unknown faults in Nebula can still end the process of the app
+- `bok_status`, like Nebula's own command for pending handshakes, reads them without a lock. If a
+  peer with several VPN addresses completes its handshake in the same moment, the read could
+  in theory end the process. This has never been observed, and a remedy would need a larger
+  patch of Nebula
 - in the library, a check of a configuration with host names in `static_host_map` can already
   send DNS queries
 - request and reply of an enrolment are recognisable, and show the name and the public node
