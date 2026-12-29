@@ -2,8 +2,10 @@
 
     clock.py OFFSET_FILE PID_FILE PROGRAM [ARGUMENTS]
 
-OFFSET_FILE holds the seconds to add to the real time. Changing it while the program
-runs is a clock step. The monotonic clock stays untouched, as on a real machine.
+OFFSET_FILE holds one or two numbers: the seconds to add to the wall clock, and those to add
+to CLOCK_BOOTTIME. Changing the first one while the program runs is a clock step. Changing
+both by the same amount looks like a computer that slept: CLOCK_MONOTONIC, which stands still
+during sleep, remains untouched in both cases.
 
 Go reads the time through the vDSO, a library that the kernel maps into each process.
 This launcher hides it from the program directly after exec, by changing one entry of
@@ -26,6 +28,8 @@ SYSCALLS = {"x86_64": (228, 317), "aarch64": (113, 277)}
 PR_SET_PDEATHSIG, PR_SET_NO_NEW_PRIVS = 1, 38
 PTRACE_TRACEME, PTRACE_DETACH = 0, 17
 AT_IGNORE, AT_SYSINFO_EHDR = 1, 33
+REALTIME, BOOTTIME = 0, 7
+NOTIFY, ALLOW = 0x7FC00000, 0x7FFF0000
 NOTIF_RECV = 3 << 30 | 80 << 16 | 0x21 << 8 | 0
 NOTIF_SEND = 3 << 30 | 24 << 16 | 0x21 << 8 | 1
 
@@ -43,11 +47,15 @@ def die(what):
 
 
 def install_filter():
-    """Returns a descriptor that reports each clock_gettime(CLOCK_REALTIME)."""
-    get, seccomp = SYSCALLS[platform.machine()]
+    """Returns a descriptor that reports each clock_gettime for the two clocks."""
     ld, jeq, ret = 0x20, 0x15, 0x06
-    code = [(ld, 0, 0, 0), (jeq, 0, 3, get), (ld, 0, 0, 16), (jeq, 0, 1, 0),
-            (ret, 0, 0, 0x7FC00000), (ret, 0, 0, 0x7FFF0000)]
+    return listen_to([(ld, 0, 0, 0), (jeq, 0, 4, SYSCALLS[platform.machine()][0]), (ld, 0, 0, 16),
+                      (jeq, 1, 0, REALTIME), (jeq, 0, 1, BOOTTIME), (ret, 0, 0, NOTIFY), (ret, 0, 0, ALLOW)])
+
+
+def listen_to(code):
+    """Installs a seccomp program and returns the descriptor for its notifications."""
+    seccomp = SYSCALLS[platform.machine()][1]
     raw = ctypes.create_string_buffer(b"".join(struct.pack("HBBI", *c) for c in code))
     prog = ctypes.create_string_buffer(struct.pack("HxxxxxxP", len(code), ctypes.addressof(raw)))
     if libc.prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0):
@@ -113,8 +121,9 @@ def main():
             note = bytearray(80)
             try:
                 fcntl.ioctl(listener, NOTIF_RECV, note)
-                target = struct.unpack_from("Q", note, 40)[0]
-                now = time.time_ns() + int(float(os.pread(offsets, 64, 0) or 0) * 1e9)
+                clock, target = struct.unpack_from("QQ", note, 32)
+                offset = [*os.pread(offsets, 64, 0).split(), b"0", b"0"][clock & 0xFFFFFFFF == BOOTTIME]
+                now = time.clock_gettime_ns(clock & 0xFFFFFFFF) + int(float(offset) * 1e9)
                 os.pwrite(mem, struct.pack("qq", now // 10**9, now % 10**9), target)
                 fcntl.ioctl(listener, NOTIF_SEND, bytearray(note[:8] + bytes(16)))
             except OSError:

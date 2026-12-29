@@ -5,7 +5,6 @@ import fnmatch
 import importlib
 import json
 import os
-import re
 import shutil
 import signal
 import subprocess
@@ -83,10 +82,13 @@ def child(name, env_file):
             if f.endswith((".log", ".out")):
                 with open(os.path.join(d, f), "rb") as h:
                     outputs.append((f, h.read()))
+    found = {}
     if t.name != "self.secret_search":
         for where, content in outputs:
             for s in harness.find_secrets(t.secrets, content):
-                t.failures.append(f"secret in an output: {s} in {where}")
+                found.setdefault(where, []).append(s)
+        for where, names in found.items():
+            t.failures.append(f"secret in an output: {names[0]}{f' and {len(names) - 1} more pieces' if names[1:] else ''} in {where}")
     if status == "pass" and not t.checks:
         t.failures.append("the test checked nothing")
     if t.failures:
@@ -148,6 +150,8 @@ def preflight(args, tests):
     for path in (args.bok, args.bok_cert):
         if not os.access(path, os.X_OK):
             problems.append(f"{path} is missing, run make first")
+    if any(t.library for t in tests) and not os.path.isfile(args.libbok):
+        problems.append(f"{args.libbok} is missing, run make libbok first")
     if any(t.namespace for t in tests) and shutil.which("unshare"):
         r = subprocess.run([*NAMESPACES, "sh", "-c", "mount -t tmpfs t /run && ip netns add x && test -w /dev/net/tun"],
                            capture_output=True, text=True)
@@ -225,6 +229,7 @@ def main():
     p.add_argument("-v", "--verbose", action="store_true", help="show measured values of passed tests")
     p.add_argument("--bok", default=f"{ROOT}/build/bin/bok", help="program under test")
     p.add_argument("--bok-cert", default=f"{ROOT}/build/bin/bok-cert", help="certificate tool")
+    p.add_argument("--libbok", default=f"{ROOT}/build/libbok/libbok.so", help="library under test")
     p.add_argument("--nebula", help="plain Nebula, built from the module if not given")
     p.add_argument("--out", default=f"{ROOT}/build/test-net", help="directory for all results")
     p.add_argument("--child", help=argparse.SUPPRESS)
@@ -245,15 +250,16 @@ def main():
     os.makedirs(f"{out}/bin", exist_ok=True)
     preflight(args, tests)
     nebula = os.path.abspath(args.nebula) if args.nebula else build_nebula(out)
-    env = {"bok": args.bok, "bok_cert": args.bok_cert, "nebula": nebula, "pki": make_pki(args.bok_cert, out)}
+    env = {"libbok": os.path.abspath(args.libbok), "root": ROOT, "bok": args.bok, "bok_cert": args.bok_cert, "nebula": nebula, "pki": make_pki(args.bok_cert, out)}
     work = f"{out}/work"
     shutil.rmtree(work, ignore_errors=True)
 
     slots = args.jobs or max(2, min(14, (os.cpu_count() or 2) * 3 // 4))
     with open(args.bok, "rb") as f:
-        if b"-race=true" in f.read():  # such a build is several times slower
-            for t in tests:
-                t.timeout *= 3
+        env["race"] = b"-race=true" in f.read()
+    if env["race"]:  # such a build is several times slower
+        for t in tests:
+            t.timeout *= 3
     waiting = sorted((t for t in tests for _ in range(args.repeat)), key=lambda t: -t.secs)
     alone = [t for t in waiting if t.cost > 50]
     waiting = [t for t in waiting if t.cost <= 50]

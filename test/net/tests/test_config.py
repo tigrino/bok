@@ -2,11 +2,14 @@
 
 Runs "bok -test" as the ordinary user, without namespaces.
 """
+import json
 import os
 import re
 
 import wire
 from harness import test
+from library import base_config, put
+from values import CADENCE, ROUTINES, ROWS, TX_QUEUE
 
 HEAD = """\
 pki: {{ca: {0}/ca.crt, cert: {0}/node-alpha.crt, key: {0}/node-alpha.key}}
@@ -330,7 +333,9 @@ def hidden(t, what, text, expected=False, body=None):
     """After bok1: nothing but (hidden) may follow, not even the first characters of the key.
     body is a key without prefix. The YAML decoder may quote 7 characters of it (section 4.4)."""
     if body:
-        t.check(body[:8] not in text and body[-8:] not in text, f"{what}: more than 7 characters of a bare key were printed")
+        low = text.lower()
+        pieces = [body[i:i + 8] for i in range(len(body) - 7) if body[i:i + 8].lower() in low]
+        t.check(not pieces, f"{what}: pieces of a key were printed, up to {len(pieces) + 7} characters")
         if expected:
             t.check("(hidden)" in text, f"{what}: the output shows that a key was hidden: {text[-300:]!r}")
         return
@@ -415,6 +420,52 @@ def bare_keys(t):
             hidden(t, "a bare key as argument", r.out + r.err, False, k)
 
 
+# Nebula cuts, splits or changes these values before it prints them in an error or the log.
+SPLIT = ("preferred_ranges", "logging.level", "logging.format", "listen.host", "tun.dev", "tun.routes", "tun.unsafe_routes",
+         "lighthouse.hosts", "lighthouse.advertise_addrs", "lighthouse.local_allow_list", "lighthouse.remote_allow_list",
+         "lighthouse.calculated_remotes", "static_host_map", "static_map.network", "static_map.cadence", "relay.relays", "punchy.delay",
+         "firewall.inbound", "firewall.outbound", "firewall.conntrack.tcp_timeout", "handshakes.try_interval", "cipher", "pki.blocklist",
+         "pki.initiating_version", "listen.send_recv_error", "stats.type", "sshd.listen", "local_api.control.group", "local_range")
+
+
+def in_every_option(base, secret):
+    """The secret as value of many options of Nebula, in every structure."""
+    rule = {"port": secret, "proto": "tcp", "host": "any"}
+    for option in SPLIT:
+        for value in (secret, [secret], {secret: secret}, {secret: True}, [{"route": secret, "via": secret, "mtu": 1300}], [rule],
+                      [{**rule, "port": "1", "proto": secret}], [{**rule, "port": "1", "host": "any", "cidr": secret}], {"interfaces": {secret: True}},
+                      f"{secret}:4242", [f"{secret}:4242", f"192.0.2.1/{secret}"], {"10.99.0.77": [secret]}, {"10.99.0.77": [f"{secret}:5"]},
+                      {"10.99.0.0/24": [{"mask": secret, "port": 5}]}):
+            if option == "local_api.control.group" and value != secret:
+                continue
+            yield f"{option}: {str(value).replace(secret, 'KEY')}", put(base, option, value)
+
+
+def awkward_key(t):
+    """A key that contains slashes and plus signs in many places, where values are split."""
+    raw = wire.base64.b64decode("AbC/dEf+gHi/jKl/MnO/pQr+sTu/vWx/YzA/bCd+eFg=")
+    return t.add_key(wire.Key(bytes(a ^ b for a, b in zip(raw, bytes(31) + os.urandom(1)))))
+
+
+@test(secs=20, cost=2)
+def split_keys(t):
+    """Keys in options that Nebula splits or changes before it quotes them: no piece is printed"""
+    c = Checker(t)
+    key = awkward_key(t)
+    base = base_config(pki={"ca": f"{t.pki}/ca.crt", "cert": f"{t.pki}/node-alpha.crt", "key": f"{t.pki}/node-alpha.key"},
+                       tun={"disabled": True}, bok={"key_file": c.keys}, logging={"level": "debug"})
+    refused = 0
+    for text, body in ((key.text, None), (key.text[5:], key.text[5:])):
+        for name, config in in_every_option(base, text):
+            t.write("config.yml", json.dumps(config))
+            r = c.run()
+            refused += r.returncode != 0
+            t.check(r.returncode in (0, 1) and "goroutine " not in r.out + r.err, f"{name}: no crash")
+            hidden(t, name, r.out + r.err, False, key.text[5:])
+    t.note(refused=refused)
+    t.check(refused > 100, "precondition: many of these values are errors, which quote them")
+
+
 @test(secs=6, namespace=False)
 def nothing_else_hidden(t):
     """Certificates, PEM blocks and SSH keys in the printed configuration stay complete"""
@@ -456,6 +507,84 @@ def nothing_else_hidden(t):
 
 def repr_yaml(text):
     return '"' + text.replace("\n", "\\n") + '"'
+
+
+@test(secs=4)
+def refused_values(t):
+    """Values that would end the node are errors at the start, the nearest sensible ones are accepted"""
+    c = Checker(t)
+    names = {"10.99.0.10": ["node.example.com:23817"]}
+    base = base_config(pki={"ca": f"{t.pki}/ca.crt", "cert": f"{t.pki}/node-alpha.crt", "key": f"{t.pki}/node-alpha.key"},
+                       tun={"disabled": True}, bok={"key_file": c.keys})
+
+    def use(config):
+        t.write("config.yml", json.dumps(config))
+    for row in [*ROWS, TX_QUEUE, *ROUTINES, CADENCE]:
+        option, text, bad, good = row
+        config = {**base, "static_host_map": names} if row is CADENCE else base
+        for v in good:
+            use(put(config, option, v))
+            c.valid(f"{option}: {v}")
+        for v in bad:
+            use(put(config, option, v))
+            for args in (["-test"], []):
+                r = t.run(t.bok, *args, "-config", c.path, timeout=20)
+                t.equal((r.returncode, r.err), (1, f"bok: {option}: {text}\n"), f"{option}: {v}, {args}")
+    # One reader for each device queue and socket is the least.
+    none = put(put(base, "tun.routines", 0), "listen.routines", 0)
+    for config in (none, put(none, "listen.routines", -1), put(none, "routines", 0)):
+        use(config)
+        r = c.run()
+        t.equal((r.returncode, r.err), (1, "bok: tun.routines: must be at least 1\n"), "no routine at all")
+    use(put(none, "routines", 2))
+    c.valid("routines overrides the others")
+    # Conditions that are not met.
+    use(put(base, "static_map.cadence", "0s"))
+    c.valid("static_map.cadence without names")
+    use(put({**base, "tun": {}}, "tun.tx_queue", -1))
+    c.valid("tun.tx_queue with a device")
+    for name in ("namespace", "subsystem"):
+        c.section(KEYED, c.head + f"stats: {{type: prometheus, listen: 127.0.0.1:0, interval: 10s, path: /m, {name}: !!binary gICA}}\n")
+        r = c.run()
+        t.equal((r.returncode, r.err), (1, f"bok: stats.{name}: not valid UTF-8\n"), f"stats.{name}")
+        c.section(KEYED, c.head + f"stats: {{type: prometheus, listen: 127.0.0.1:0, interval: 10s, path: /m, {name}: caf\u00e9}}\n")
+        c.valid(f"stats.{name} with other letters")
+
+
+@test(secs=4, namespace=False)
+def private_keys(t):
+    """Private keys of all kinds in the configuration are hidden as a whole, in every output"""
+    from test_lib_node import planted
+    c = Checker(t)
+    kinds = planted(t)
+    with open(f"{t.pki}/node-alpha.key") as f:
+        own = t.add_pem("key of the node", f.read())
+    c.section(KEYED, c.head.replace(f"{t.pki}/node-alpha.key", json.dumps(own)))
+    for name, head in (("pki.key, text log", ""), ("pki.key, JSON log", "logging: {format: json}\n")):
+        c.section(KEYED, head + c.head.replace(f"{t.pki}/node-alpha.key", json.dumps(own)))
+        out = c.valid(name).out
+        t.check("(private key hidden)" in out, f"{name}: a key was hidden")
+        t.check("PRIVATE KEY-----" not in out, f"{name}: the lines around it are hidden too")
+    for name, secret in kinds.items():
+        if "-----BEGIN" not in secret:
+            continue
+        quoted = json.dumps(secret)
+        for where, text in (("unknown section", f"extra: {quoted}\n"), ("deep inside", f"extra: {{a: [1, {{b: {quoted}}}]}}\n"),
+                            ("sshd.host_key", f"sshd: {{enabled: false, host_key: {quoted}}}\n")):
+            c.section(KEYED, c.head + text)
+            r = c.run()
+            t.check("PRIVATE KEY-----" not in r.out + r.err, f"{name} as {where}: no trace of the block")
+            t.check(name.endswith("missing") or "(private key hidden)" in r.out + r.err, f"{name} as {where}: shows that a key was hidden")
+        for where, text in (("bok", f"bok: {quoted}\n"), ("option", KEYED + f"  junk: {quoted}\n"), ("name", KEYED + f"  {quoted}: 1\n"),
+                            ("template", f"bok: {{{{ {quoted} }}}}\n"), ("twice", f"{quoted}: 1\n{quoted}: 2\n"), ("raw text", secret),
+                            ("log level", KEYED + f"logging: {{level: {quoted}}}\n")):
+            c.section(text)
+            r = c.run()
+            t.equal(r.returncode, 1, f"{name}, {where}: exit code")
+    # Behind a key everything else must still be there.
+    c.section(KEYED, c.head + f"a_key: {json.dumps(kinds['SSH key'])}\nz_last: behind-the-key\n")
+    out = c.valid("text behind a key").out
+    t.check("behind-the-key" in out, "what follows a complete block is not hidden")
 
 
 @test(secs=2, namespace=False)
@@ -535,7 +664,6 @@ def warnings(t):
 def zero_values(t):
     """0 and empty lists take effect in one of several files, where Nebula's own merge ignores them"""
     from lab import Lab
-    import json
     import time
     lab = Lab(t, "LA")
     a = lab.A

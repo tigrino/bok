@@ -137,6 +137,11 @@ def race_reports(t):
         return ("==================\nWARNING: DATA RACE\nWrite at 0x1 by goroutine 5:\n  runtime.slicecopy()\n      x.go:1 +0x1\n"
                 f"  {one}()\n      a.go:1 +0x1\n  main.main()\n      m.go:1 +0x1\n\nPrevious read at 0x1 by goroutine 6:\n  {two}()\n"
                 "      b.go:2 +0x2\n\nGoroutine 5 (running) created at:\n  main.run()\n      m.go:2 +0x2\n==================\n")
+    module = "github.com/gaissmai/bart.(*Table).Get()\n      t.go:1 +0x1\n  github.com/"
+    t.equal([r[0] for r in races(report(module + "slackhq/nebula.(*Firewall).Drop", "github.com/slackhq/nebula.NewFirewall"))], [False],
+            "a race in a module that Nebula calls")
+    t.equal([r[0] for r in races(report(module + "tigrino/bok/internal/transport.x", "github.com/slackhq/nebula.NewFirewall"))], [True],
+            "a race in a module that Bok calls")
     nebula, bok = "github.com/slackhq/nebula.(*Interface).run", "github.com/tigrino/bok/internal/transport.(*conn).WriteTo"
     for one, two, ours in ((nebula, nebula, False), (bok, nebula, True), (nebula, bok, True), (nebula, "main.node", True)):
         t.equal([r[0] for r in races("line\n" + report(one, two) + "line\n")], [ours], f"race between {one} and {two}")
@@ -199,6 +204,77 @@ def stats_path(t):
             lab.L.kill()
         t.check(code not in (None, 0) and "panic" in lab.L.log(), f"path {bad!r}: exit code {code}")
         os.unlink(lab.L.log_path)
+
+
+@test(secs=20)
+def refused_values(t):
+    """Plain Nebula ends with values that Bok refuses"""
+    from library import put
+    from values import FATAL
+    lab = Lab(t, "LA", plain=True)
+    lab.start("L")
+    good = lab.A.config
+    for option, value in FATAL:
+        lab.A.config = put(good, option, value)
+        lab.A.start(wait=False)
+        lab.A.ping(lab.L, 1.5, 0.3)
+        try:
+            code = lab.A.proc.wait(3)
+        except Exception:
+            code = None
+            lab.A.kill()
+        t.check(code not in (None, 0) and "panic" in lab.A.log(), f"{option}: {value}: exit code {code}")
+        os.unlink(lab.A.log_path)
+
+
+@test(secs=3)
+def trace(t):
+    """The recorder of system calls sees listeners, files and closed descriptors, and delays calls"""
+    import json
+    import subprocess
+    import sys
+    t.write("control", json.dumps({"listen": 0.6}))
+    code = ("import os, socket, time; s = socket.socket(); s.bind(('127.0.0.1', 0)); a = time.monotonic(); s.listen(); "
+            "print(time.monotonic() - a > 0.5); os.close(os.open('/dev/null', os.O_RDWR)); "
+            "os.close(os.dup2(1, 77)); os.closerange(77, 78); open('" + t.path("made") + "', 'w').close()")
+    lib = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../lib")
+    r = subprocess.run([sys.executable, "-B", f"{lib}/trace.py", t.path("trace"), t.path("control"), sys.executable, "-c", code],
+                       capture_output=True, text=True, timeout=20)
+    t.equal((r.returncode, r.stdout), (0, "True\n"), f"the program ran, listen was delayed: {r.stderr[-300:]}")
+    with open(t.path("trace")) as f:
+        calls = [json.loads(x) for x in f]
+    count = lambda name, test: sum(e["name"] == name and test(e) for e in calls)
+    t.equal(count("listen", lambda e: True), 1, "calls of listen")
+    t.equal(count("bind", lambda e: e.get("family") == 2), 1, "calls of bind for IPv4")
+    t.equal(count("openat", lambda e: e.get("path") == "/dev/null" and e["args"][2] & 3 == 2), 1, "files opened for reading and writing")
+    t.equal(count("openat", lambda e: e.get("path") == t.path("made") and e["args"][2] & 3 == 1), 1, "files opened for writing")
+    t.write("control", json.dumps({"refuse": ["socket"]}))
+    r = subprocess.run([sys.executable, "-B", f"{lib}/trace.py", t.path("trace2"), t.path("control"), sys.executable, "-c",
+                        "import socket; socket.socket()"], capture_output=True, text=True, timeout=20)
+    t.check(r.returncode == 1 and "PermissionError" in r.stderr, f"a refused call fails in the program: {r.stderr[-200:]}")
+    t.check(count("close", lambda e: e["args"][0] == 77) + count("close_range", lambda e: e["args"][0] <= 77) == 2, "77 was closed twice")
+
+
+@test(secs=6)
+def simulated_sleep(t):
+    """clock.py moves CLOCK_BOOTTIME and the wall clock, and leaves CLOCK_MONOTONIC alone"""
+    import subprocess
+    import sys
+    lib = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../lib")
+    code = ("import time, sys\n"
+            "c = lambda: [time.clock_gettime(x) for x in (time.CLOCK_REALTIME, time.CLOCK_BOOTTIME, time.CLOCK_MONOTONIC)]\n"
+            "a = c(); print('ready', flush=True); sys.stdin.readline(); b = c()\n"
+            "print(*[round(y - x) for x, y in zip(a, b)])")
+    t.write("offset", "0 0")
+    p = subprocess.Popen([sys.executable, "-B", f"{lib}/clock.py", t.path("offset"), t.path("pid"), sys.executable, "-c", code],
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    t.equal(p.stdout.readline(), "ready\n", "the program runs")
+    with open(t.path("offset"), "r+") as f:
+        f.write("5000 5000")
+    p.stdin.write("\n")
+    p.stdin.flush()
+    t.equal(p.stdout.readline(), "5000 5000 0\n", "seconds that passed on the wall clock, the boot clock and the monotonic clock")
+    t.equal(p.wait(10), 0, "exit code")
 
 
 @test(secs=6)

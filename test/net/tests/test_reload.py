@@ -7,9 +7,11 @@ import urllib.request
 
 import wire
 from harness import test
-from lab import Lab
-from test_config import BAD_STATS_PATHS, hidden, misplaced
+from lab import Lab, gap
+from library import put
+from test_config import BAD_STATS_PATHS, awkward_key, hidden, in_every_option, misplaced
 from test_inject import Target, data, unknown_tunnel
+from values import CADENCE, ROUTINES, ROWS, SHARED_ROWS, conntrack
 
 
 def yaml_head(config):
@@ -147,7 +149,7 @@ def under_traffic(t):
     lab = Lab(t).configure({"routines": 4}).start()
     t.need(lab.connected(lab.A, lab.B), "the nodes reach each other")
     lab.B.serve()
-    from lab import Background, gap
+    from lab import Background
     start = time.time()
     ping = lab.A.ping_background(lab.B, 9, 0.02)
     job = Background(lambda: lab.A.transfer(lab.B, 60_000_000))
@@ -245,3 +247,116 @@ def stats_path(t):
     t.equal(n.ctl("reload").returncode, 0, "another valid path")
     t.check(t.wait(lambda: "bok_nonces" in fetch(lab, "/two"), 5, "statistics at the second path"), "statistics at the second path")
     unchanged(x, "at the end")
+
+
+@test(secs=36)
+def refused_values(t):
+    """A reload with a value that would end the node: it survives, keeps the old value and applies the rest"""
+    lab = Lab(t).start()
+    n = lab.A
+    t.need(lab.connected(n, lab.B), "the nodes reach each other")
+    good = json.loads(json.dumps(n.config))
+    message = "An option would stop the node, its previous value stays active"
+    stop, start = n.ping_until_stopped(lab.B, 0.05), time.time()
+    levels = ["debug", "info"]
+    with_name = json.loads(json.dumps(good))
+    with_name["static_host_map"]["10.99.0.77"] = ["node.example.com:23817"]
+    for i, row in enumerate([*ROWS, *ROUTINES, CADENCE]):
+        option, text, bad, valid = row
+        # First without a previous value, then with one.
+        for previous in (None, valid[0]):
+            # Names in the map are looked up without a result, and do not harm the tunnels.
+            start_config = with_name if row is CADENCE else good
+            config = start_config if previous is None else put(start_config, option, previous)
+            config = put(config, "logging.level", levels[i % 2])
+            t.write("A.yml", json.dumps(config))
+            r = n.ctl("reload")
+            # A changed number of routines requires a restart, which counts as an answer of its own.
+            if row not in ROUTINES:
+                t.equal(r.returncode, 0, f"{option}: {previous} is accepted: {r.out}{r.err}")
+            for value in bad:
+                since = len(n.log())
+                other = levels[(i + 1) % 2]
+                t.write("A.yml", json.dumps(put(put(config, option, value), "logging.level", other)))
+                t.equal(n.ctl("reload").returncode, 1, f"{option}: {value}: exit code of bok ctl reload")
+                lines = [x for x in n.grep("level=ERROR.*subsystem=bok", since) if message in x]
+                t.check(len(lines) == 1 and f"{option}: {text}" in lines[0], f"{option}: {value}: log line {lines}")
+                t.need(n.proc.poll() is None, f"{option}: {value}: the node runs on")
+                t.check(other in n.ctl("log-level").out, f"{option}: {value}: the rest was applied")
+        t.write("A.yml", json.dumps(good))
+        n.ctl("reload")
+    # Several at once: one line for each.
+    config, since = good, len(n.log())
+    for option, _, bad, _ in ROWS:
+        if option != "firewall.conntrack":
+            config = put(config, option, bad[0])
+    t.write("A.yml", json.dumps(config))
+    t.equal(n.ctl("reload").returncode, 1, "many refused values: exit code")
+    t.equal(sum(message in x for x in n.grep("level=ERROR", since)), len(ROWS) - 1 - SHARED_ROWS, "one log line for each row of the table")
+    time.sleep(7)  # Nebula's timers and counters must have run with the kept values
+    t.need(n.proc.poll() is None, "the node runs on")
+    replies = stop()
+    t.note(longest_gap=round(gap(replies, start), 2))
+    t.check(gap(replies, start) < 1, "the tunnel was never interrupted")
+
+
+@test(secs=12)
+def activated_values(t):
+    """A bad value that did no harm so far, and a reload that would activate it"""
+    lab = Lab(t).configure(A={"static_map": {"cadence": "0s"}, "stats": {"listen": "127.0.0.1:9100", "path": "bad{", "interval": "1s"}})
+    lab.start()
+    n = lab.A
+    t.need(lab.connected(n, lab.B), "such values are accepted while nothing uses them")
+    good, stop = json.loads(json.dumps(n.config)), n.ping_until_stopped(lab.B, 0.05)
+    names = json.loads(json.dumps(good))
+    names["static_host_map"]["10.99.0.77"] = ["node.example.com:23817"]
+    for what, config in (("the first host name", names), ("the type of the statistics", put(good, "stats.type", "prometheus")),
+                         ("both", put(names, "stats.type", "prometheus"))):
+        since = len(n.log())
+        t.write("A.yml", json.dumps(config))
+        t.equal(n.ctl("reload").returncode, 1, f"{what}: exit code of bok ctl reload")
+        t.check(n.grep("previous value stays active", since), f"{what}: log line")
+        time.sleep(2.5)
+        t.need(n.proc.poll() is None, f"{what}: the node runs on")
+        t.write("A.yml", json.dumps(good))
+        t.equal(n.ctl("reload").returncode, 0, f"after {what}: the former configuration")
+    t.check(gap(stop()) < 1, "the tunnel was never interrupted")
+
+
+@test(secs=20)
+def split_keys(t):
+    """The same as config.split_keys in reloads of a running node: log and answer"""
+    x = Target(t)
+    n, key = x.node, awkward_key(t)
+    good = json.loads(json.dumps(n.config))
+    good["logging"]["level"] = "debug"
+    for name, config in in_every_option(good, key.text):
+        t.write("L.yml", json.dumps(config))
+        since = len(n.log())
+        r = n.ctl("reload")
+        t.need(n.proc.poll() is None, f"{name}: the node runs on")
+        hidden(t, name, r.out + r.err + n.log()[since:], False, key.text[5:])
+    t.write("L.yml", json.dumps(good))
+    n.ctl("reload")
+    unchanged(x, "after all of them")
+
+
+@test(secs=14)
+def largest_values(t):
+    """The largest accepted values work together, at the start and in a reload"""
+    lab = Lab(t)
+    config = lab.A.config
+    for option, _, _, good in ROWS:
+        value = next((v for v in reversed(good) if v != "text"), None)
+        if option not in ("handshakes.try_interval", "lighthouse.interval", "timers.connection_alive_interval"):
+            config = put(config, option, value)
+    config = put(config, "firewall.conntrack", {**conntrack("1000000s", "1s", "1s"), "routine_cache_timeout": "1s"})
+    lab.A.config = config
+    lab.start()
+    t.check(lab.connected(lab.A, lab.B), "the node works with them from the start")
+    t.note(memory=round(lab.A.memory()))
+    t.check(t.race or lab.A.memory() < 200, f"memory: {lab.A.memory():.0f} MiB")
+    lab.B.config = {**put(put(lab.B.config, "firewall.conntrack", config["firewall"]["conntrack"]), "timers.pending_deletion_interval", 604800)}
+    lab.B.write()
+    t.equal(lab.B.ctl("reload").returncode, 0, "a reload with them")
+    t.check(lab.connected(lab.A, lab.B), "the nodes still reach each other")

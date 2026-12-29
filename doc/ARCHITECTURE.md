@@ -1138,6 +1138,9 @@ Accepted for now:
   peer with several VPN addresses completes its handshake in the same moment, the read could
   in theory end the process. This has never been observed, and a remedy would need a larger
   patch of Nebula
+- a reload that changes the section `firewall` or the networks of the node replaces the firewall
+  while other goroutines read it. This is the same in plain Nebula. No effect has been observed.
+  A change of only the network keys does not replace the firewall
 - in the library, a check of a configuration with host names in `static_host_map` can already
   send DNS queries
 - request and reply of an enrolment are recognisable, and show the name and the public node

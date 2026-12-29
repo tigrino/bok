@@ -135,13 +135,13 @@ class Node:
         self.t.need(self.t.wait(answers, seconds, f"node {self.name} is ready", 0.05),
                     f"node {self.name} did not start")
 
-    def set_clock(self, offset):
-        """A clock step for a node that was started with an offset."""
+    def set_clock(self, offset, slept=0):
+        """A clock step for a node that was started with an offset. slept moves CLOCK_BOOTTIME."""
         self.offset = offset
         path = f"/run/{self.name}.offset"
         # One write of constant length, so the reader never sees a half value.
         fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o600)
-        os.pwrite(fd, f"{offset:<+32.3f}".encode(), 0)
+        os.pwrite(fd, f"{offset:<+31.3f} {slept:<+31.3f} ".encode(), 0)
         os.close(fd)
 
     def now(self):
@@ -281,6 +281,7 @@ class Lab:
 
     net       "doc" or "pub", see NETS
     family    4 or 6, for the outer network
+    library   nodes that run libbok.so in another process instead of the program
     isolated  nodes that cannot reach each other directly
     plain     nodes that run plain Nebula, or True for all
     both_families  nodes have an IPv4 and an IPv6 address. Otherwise only the one of family,
@@ -288,7 +289,7 @@ class Lab:
     """
 
     def __init__(self, t, nodes="LAB", net="doc", family=4, isolated="", plain="", mtu=1500, capture=True,
-                 both_families=False):
+                 both_families=False, library=""):
         self.t, self.net, self.family, self.mtu = t, net, family, mtu
         families = (4, 6) if both_families else (family,)
         t.lab = self
@@ -302,7 +303,10 @@ class Lab:
             mine = [NETS[k][f == 6] for k in NETS for f in (4, 6) if n == "X" or (k == net and f in families)]
             self.connect(n, mine, n in isolated)
         for n in nodes:
-            self.nodes[n] = node = Node(self, n, net, family, plain is True or n in plain)
+            kind = Node
+            if n in library:
+                from library import LibraryNode as kind
+            self.nodes[n] = node = kind(self, n, net, family, plain is True or n in plain)
             setattr(self, n, node)
         lighthouse, relay = self.nodes.get("L"), self.nodes.get("R")
         for n, node in self.nodes.items():
@@ -437,7 +441,7 @@ class Lab:
         for n in self.nodes.values():
             if n.proc and n.proc.poll() is None:
                 n.stop()
-            log = n.log()
+            log = n.log() + (n.host.errors() if getattr(n, "host", None) else "")
             crash = re.search(r"(?m)^(panic|fatal error|SIGSEGV)\b.*", log)
             self.t.check(not crash, f"the log of {n.name} shows a crash: {crash and crash[0]}")
             for ours, places in races(log):
@@ -453,13 +457,14 @@ def races(log):
     """Reports of Go's race detector, if the program was built with it. Each result says
     whether Bok's code made one of the two accesses, and where they happened.
 
-    The innermost function of one of the two projects decides. If both are Nebula's, then
-    plain Nebula has the same race."""
+    The innermost function of one of the two projects decides, whatever other modules it calls.
+    If both are Nebula's, then plain Nebula has the same race."""
     for report in re.findall(r"(?s)WARNING: DATA RACE\n(.*?)\n={10,}", log):
         places = []
         for stack in re.split(r"\n\n", report)[:2]:
             calls = re.findall(r"(?m)^  (\S.*)\(\)$", stack)
-            places.append(next((c for c in calls if c.startswith(("github.com/", "main."))), "unknown"))
+            places.append(next((c for c in calls if c.startswith(("github.com/slackhq/nebula", "github.com/tigrino/bok", "main."))),
+                               "unknown"))
         ours = any(not p.startswith("github.com/slackhq/nebula") for p in places)
         yield ours, " and ".join(p.removeprefix("github.com/") for p in places)
 

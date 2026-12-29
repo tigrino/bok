@@ -351,6 +351,56 @@ def clock_steps(t):
     t.check(gap(replies, start, start + 13) < 1, "the tunnel continued")
 
 
+@test(secs=18)
+def sleep(t):
+    """After hours of sleep: no clock warning, the tunnel continues, nonces have expired"""
+    lab = Lab(t).configure({"tun": {"dev": "vpn0"}})
+    for n in lab.nodes.values():
+        n.offset = 0
+    lab.start()
+    t.need(lab.connected(lab.A, lab.B), "the nodes reach each other")
+    dest = wire.dest_hash(lab.B.addr, PORT)
+    time.sleep(1.2)
+    lab.send(lab.B, [lab.key.seal(wire.header(15), dest, time.time()) for _ in range(300)])
+    before = lab.B.counters()["bok.nonces"]
+    t.check(before >= 300, f"precondition: nonces in the cache: {before}")
+    stop = lab.A.ping_until_stopped(lab.B, 0.1)
+    for hours in (0.5, 9):
+        # The clocks of all nodes move together, as if the whole network had slept.
+        for n in lab.nodes.values():
+            n.set_clock(hours * 3600, hours * 3600)
+        time.sleep(5.5)  # the next sealed packet arrives within lighthouse.interval
+    after = lab.B.counters()["bok.nonces"]
+    t.check(after < 60, f"the nonces have expired during the sleep: {before} before, {after} after")
+    replies = stop()
+    t.check(gap(replies) < 1.5, f"pause of {gap(replies):.1f} s")
+    for n in lab.nodes.values():
+        t.equal(n.grep("The local clock was changed"), [], f"clock warnings of {n.name}")
+
+
+@test(secs=8)
+def sleep_start_check(t):
+    """Sleep does not move the calculated start: a packet from a slow clock is accepted afterwards"""
+    lab = Lab(t, "L")
+    lab.L.offset = 0
+    lab.start()
+    time.sleep(1.2)
+
+    def packet(age):
+        return lab.key.seal(wire.header(15), wire.dest_hash(lab.L.addr, PORT), lab.L.now() - age)
+    before = lab.L.counters()
+    lab.send(lab.L, [packet(60)])
+    time.sleep(0.2)
+    middle = lab.L.counters()
+    t.equal(middle["bok.drop.time"] - before["bok.drop.time"], 1, "a packet that is 60 s old, 1 s after the start")
+    lab.L.set_clock(600, 600)
+    lab.send(lab.L, [packet(60)])
+    time.sleep(0.2)
+    after = lab.L.counters()
+    t.equal((after["bok.rx.opened"] - middle["bok.rx.opened"], after["bok.drop.time"] - middle["bok.drop.time"]), (1, 0),
+            "a packet that is 60 s old, after 10 minutes of sleep")
+
+
 # --- load ---
 
 @test(secs=24, cost=6)

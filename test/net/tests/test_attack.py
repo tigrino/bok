@@ -17,6 +17,8 @@ def record(lab, a, b, seconds=6):
     """Lets a talk to b from the very first packet. Returns the ping replies and all
     datagrams sent to b, handshakes included."""
     t = lab.t
+    # Otherwise a node rejects copies as older than its start, before the check that is tested.
+    time.sleep(1.2)
     since = time.time()
     replies = a.ping(b, seconds, 0.05)
     t.need(len(replies) > 40, "the nodes reach each other")
@@ -206,9 +208,6 @@ def clock_step_back(t):
     lab = Lab(t)
     lab.B.offset = 0
     lab.start()
-    # Packets stamped in the second of the start are rejected, so the cache does not know
-    # them. clock_step_back_after_restart covers those.
-    time.sleep(1.2)
     packets = record(lab, lab.A, lab.B)
     for step in (-5, -60, 0):
         lab.B.set_clock(step)

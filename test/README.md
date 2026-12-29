@@ -1,7 +1,7 @@
 # Network tests
 
-These tests run the real programs `bok` and `bok-cert` in isolated networks: a lighthouse,
-nodes, a relay and an attacker. They were written from the documents in `doc/` and share no
+These tests run the real programs `bok` and `bok-cert` and the library `libbok.so` in isolated
+networks: a lighthouse, nodes, a relay and an attacker. They were written from the documents in `doc/` and share no
 code with the product. The wire formats, for example, are implemented a second time in
 `net/lib/wire.py`, with OpenSSL's libcrypto instead of Go's cryptography.
 
@@ -20,9 +20,12 @@ No root is needed. The tests create user, network, mount and process namespaces,
 Debian allows ordinary users by default. They touch neither the interfaces nor the files of
 the host, and all processes of a test end with it.
 
+The library is loaded by a process of its own (`net/lib/libhost.py`), as an app would do it,
+and gets a real tun device. The build tests work on copies of the source and need `vendor/`.
+
 Needed are Linux on amd64 or arm64, Python 3.12 or newer, Go (for plain Nebula, which is
 built from the module in `go.mod`), and the packages `iproute2`, `iputils-ping`, `libssl3`,
-`openssh-client` and `util-linux`. `/dev/net/tun` must be usable by everyone, as usual.
+`openssh-client` and `util-linux`, for the library also `gcc`, `g++` and `binutils`. `/dev/net/tun` must be usable by everyone, as usual.
 
 The complete run takes about five minutes, because three tests must wait until nonces
 expire. `-j` sets how much runs at the same time.
@@ -46,6 +49,8 @@ for data races. A race in which only Nebula's code takes part is shown, but is n
 | `config` | the `bok` section and the key file, all error messages |
 | `cli` | command line, control client, status, start and end |
 | `reload` | changes to a running node |
+| `lib` | the library: every function, `bok_check`, states, descriptors, reloads, log, secrets, and the wire checks for its traffic |
+| `build` | `make libbok` and `make android` with an imitated NDK, builds without a C compiler |
 | `docs` | the instructions in the main README and `doc/examples`, read from there and followed |
 | `perf` | speed, only with `--perf` |
 | `self` | shows that the checks can fail |
@@ -63,6 +68,9 @@ The tests judge measured values by these limits, which the project has confirmed
 | Interruption after a crash, without one | 22 s |
 | Growth of memory during a flood of foreign packets | 40 MiB |
 | Growth of memory with a full replay cache | 160 MiB |
+| Memory of a node with the largest accepted values | 200 MiB |
+| Library, 15 more starts and stops | 4 threads, 15 MiB |
+| Library, end of a node, and a call while the log is blocked | 2 s |
 | Loss of throughput, direct | 5% (A 2.2) |
 | Loss of throughput, through a relay | 30% |
 | Additional latency | 60 microseconds |
@@ -75,8 +83,20 @@ library that the kernel provides (vDSO). The launcher hides that library, and a 
 filter passes the resulting system calls to the launcher, which answers them. The monotonic
 clock remains the real one, as with a wrong clock on a real computer.
 
+The same launcher can move `CLOCK_BOOTTIME`. If it moves together with the wall clock of all
+nodes, this looks to them as if the whole network had slept.
+
+## System calls
+
+`net/lib/trace.py` records files, sockets, listeners and closed descriptors of a process through
+a seccomp filter. It shows that the library closes a descriptor exactly once, opens no listener
+and no file that a configuration names. It can also delay single calls. The states "starting"
+and "stopping" then last long enough to test every function in them.
+
 ## Checks that can fail
 
+- A program or library with an intended fault shows whether a test notices it: `--bok` and
+  `--libbok` accept any file.
 - The group `self` runs the observer and the attacks against plain Nebula and expects them
   to find it. It also feeds damaged datagrams and uneven distributions to the checks.
 - Most tests state preconditions, such as a minimum number of captured handshakes, and fail
@@ -116,7 +136,7 @@ A is `doc/ARCHITECTURE.md`, D is `doc/DESIGN.md`.
 | No data race, no crash (A 6) | every test, with a program built by `go build -race`. Control: `self.race_reports` |
 | Flood, bounded memory, limited log (D 3.5, 3.10) | `behave.flood` |
 | Configuration (A 5.9, D 4) | `config.section_errors`, `config.option_errors`, `config.relations`, `config.public_addrs`, `config.key_file`, `config.files`, `config.zero_values` |
-| No secret in any output, misplaced keys are hidden (D 3.10, 4.4) | `config.misplaced_keys`, `config.bare_keys`, `reload.misplaced_keys` and the search after every test. Control: `self.secret_search` |
+| No secret in any output, misplaced keys are hidden (D 3.10, 4.4) | `config.misplaced_keys`, `config.bare_keys`, `config.split_keys`, `reload.misplaced_keys`, `reload.split_keys`, `lib.split_keys` and the search after every test. Control: `self.secret_search` |
 | Certificates, PEM blocks and SSH keys are not hidden (D 4.4) | `config.nothing_else_hidden`, `cli.certificates` |
 | Invalid `stats.path`, control characters in the output (D 5.9) | `config.stats_path`, `reload.stats_path`, `cli.control_characters`. Control: `self.stats_path` |
 | `-test` and warnings (D 5.3, 5.7) | `config.test_mode`, `config.warnings`, `reload.warnings_repeat` |
@@ -126,6 +146,21 @@ A is `doc/ARCHITECTURE.md`, D is `doc/DESIGN.md`.
 | Setup, examples and key change as documented for users | `docs.readme`, `docs.examples` |
 | Reload (A 5.9, D 5.4) | `reload.refused`, `reload.rest_applies`, `reload.settings`, `reload.port_change`, `reload.under_traffic` |
 | Capabilities, systemd, static programs (A 8, D 5.8, 6.2) | `cli.capabilities`, `cli.systemd`, `cli.static_binary` |
+| Values that would end a node, program (D 5.9) | `config.refused_values`, `reload.refused_values`, `reload.activated_values`, `reload.largest_values`. Control: `self.refused_values` |
+| The same in the library | `lib.check_values`, `lib.reload_refused`, `lib.failed_starts` |
+| Private keys are hidden as a whole (D 4.4) | `config.private_keys`, `lib.secrets` |
+| Sleep (A 5.6, D 3.6) | `behave.sleep`, `behave.sleep_start_check`, `lib.sleep`. Control: `self.simulated_sleep` |
+| Library: header, versions, generated keys (D 12.1 to 12.3) | `lib.c_program`, `lib.version`, `lib.generate` |
+| Library: `bok_check` (D 12.3, 12.6, 12.7) | `lib.check_valid`, `lib.check_versions`, `lib.check_codes`, `lib.check_sections`, `lib.merge_keys`, `lib.size_limits`, `lib.isolated`, `lib.imported`, `lib.check_beside_node` |
+| Library: status and peers (D 12.3) | `lib.status`, `lib.peers` |
+| Library: states, results of `bok_wait` (D 12.4) | `lib.states`, `lib.ends_itself`, `lib.stop_during_start`, `lib.concurrent`, `lib.overlapping_runs`, `lib.reload_at_the_end` |
+| Library: descriptors (D 12.5) | `lib.failed_starts`, `lib.states`, `lib.repeated` |
+| Library: reload, change of the network | `lib.reload_keys`, `lib.reload_refused`, `lib.reload_applies`, `lib.address_change` |
+| Library: no listener, no files (D 12.7) | `lib.no_files_no_listeners`. Control: `self.trace` |
+| Library: log, signals (D 12.8, 12.9) | `lib.log_file`, `lib.log_unread_pipe`, `lib.log_closed`, `lib.log_full_disk`, `lib.log_after_end`, `lib.signals` |
+| Library: data, same disguise as the program (A 2.2) | `lib.data`, `lib.conform`, `lib.conform_relayed` |
+| Library: build (D 6.3) | `build.libbok`, `build.android_errors`, `build.android_commands`, `build.android_refused`, `build.targets` |
+| No C compiler for program and package (D 6.2) | `build.no_compiler` |
 | Throughput and latency (A 2.2) | `perf.direct`, `perf.offloads`, `perf.relayed` |
 
 `self.readme` checks that this table names every test.
@@ -137,7 +172,11 @@ A is `doc/ARCHITECTURE.md`, D is `doc/DESIGN.md`.
 - Timing. Nebula's fixed timers remain visible, as section 12 of the architecture says.
 - An attacker on the path who holds back a packet and delivers it first.
 - NAT and NAT64 gateways. The address arithmetic for 64:ff9b::/96 is tested by injection.
-- A suspended computer. It is similar to a clock step, but the monotonic clock stops.
+- A computer that really sleeps. The tests simulate it, but `CLOCK_MONOTONIC` does not stop.
+- Android, the real NDK, 32-bit libraries, and the use through JNI.
+- That the library itself makes the tun descriptor non-blocking. Nebula does it too on Linux.
+- A log line after the end of a node. The tests look for one, but cannot provoke it.
+- A panic inside the library, in a call or in one of Nebula's goroutines.
 - More than five nodes, and the limit of 4096 addresses in the table of handshakes.
 - A key without its prefix that is given as a flag, `bok -KEY`. The flag parser cuts off the
   `=`, so the error message shows the rest of the key.

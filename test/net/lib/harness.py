@@ -18,14 +18,17 @@ class Test:
     namespace: bool
     doc: str
     default: bool
+    library: bool   # needs libbok.so
 
 
-def test(secs=10, timeout=None, cost=1, namespace=True, default=True):
+def test(secs=10, timeout=None, cost=1, namespace=True, default=True, library=False):
     """Registers a function. test_attack.replay_same becomes the test attack.replay_same."""
     def register(func):
-        name = func.__module__.removeprefix("test_") + "." + func.__name__
+        # test_lib_check.py and test_lib_node.py both belong to the group lib.
+        name = func.__module__.split("_")[1] + "." + func.__name__
         TESTS[name] = Test(name, func, timeout or secs * 4 + 60, secs, cost, namespace,
-                           (func.__doc__ or "").strip(), default)
+                           (func.__doc__ or "").strip(), default,
+                           library or name.startswith("lib."))
         return func
     return register
 
@@ -47,6 +50,9 @@ class T:
         self.bok = env["bok"]
         self.bok_cert = env["bok_cert"]
         self.nebula = env["nebula"]
+        self.libbok = env["libbok"]
+        self.root = env["root"]
+        self.race = env["race"]     # the program was built with the race detector, which needs far more memory
         self.pki = env["pki"]
         self.failures = []
         self.notes = {}
@@ -106,7 +112,20 @@ class T:
         for label, raw in (("secret", key.secret), ("K_outer", key.outer),
                            ("K_inner", key.inner), ("K_seal", key.seal_key)):
             self.secrets.update(forms(f"{label} of key {key.fingerprint}", raw))
+        # Nebula splits some values at commas, slashes or colons before it quotes them.
+        body = key.text[5:]
+        for i in range(len(body) - 9):
+            self.secrets[f"10 characters of key {key.fingerprint} from {i}"] = body[i:i + 10].encode()
         return key
+
+    def add_pem(self, label, pem):
+        """A private key in PEM form: the start and the end of each of its lines."""
+        body = [x.strip() for x in pem.splitlines() if x.strip() and not x.startswith("-----")]
+        for i, line in enumerate(body, 1):
+            if len(line) >= 16:
+                for at in {*range(0, len(line) - 13, 5), len(line) - 14}:
+                    self.secrets[f"{label}, line {i} from {at}"] = line[at:at + 14].encode()
+        return pem
 
     def wait(self, condition, seconds, what, step=0.1):
         end = time.monotonic() + seconds
@@ -138,6 +157,7 @@ def forms(label, raw):
 
 
 def find_secrets(secrets, content):
+    """Names of the secrets in a text. Upper and lower case do not matter, since Nebula changes
+    some values before it prints them."""
     low = content.lower()
-    return sorted({name for name, s in secrets.items()
-                   if s in content or (b"hex" in name.encode() and s.lower() in low)})
+    return sorted(name for name, s in secrets.items() if s.lower() in low)
