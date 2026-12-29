@@ -1,7 +1,7 @@
 # Bok implementation design
 
 Author: Albert 'Tigr' Zenkoff
-Status: Draft for review
+Status: Reviewed
 Date: 2026-12-29
 
 This document fixes the implementation details that [ARCHITECTURE.md](ARCHITECTURE.md)
@@ -40,8 +40,8 @@ Work is split into three parts: `codec`, `transport`, and the program, which con
 `config` and `cmd/bok`. The signatures in sections 1.2 to 1.4 are fixed. Unexported names
 in this document are suggestions. No other identifier is exported.
 
-`go build -mod=vendor` only finds packages that were imported when `vendor/` was
-generated. After adding an import, run `rm -rf vendor && make vendor`.
+All packages listed here are already in `vendor/`. `make` renews it when an import of a
+new package appears.
 
 ### 1.2 codec
 
@@ -124,7 +124,7 @@ type Settings struct {
 }
 
 type Clock interface {
-	Now() time.Time        // wall clock
+	Now() time.Time        // wall clock only, no monotonic reading: time.Now().Round(0)
 	Uptime() time.Duration // monotonic, since an arbitrary fixed point before New
 }
 
@@ -177,7 +177,14 @@ Nebula. All fields of `Deps` are required. The product passes `SystemClock()` an
 contains no test option.
 
 `Clock` has two methods because a `time.Time` cannot be built with a chosen monotonic
-part, which tests of clock steps need.
+part, which tests of clock steps need. `Now` must not carry a monotonic reading, because
+`time.Time.Sub` would use it and hide every clock step. A test checks that
+`SystemClock().Now()` equals its own `Round(0)` with `==`.
+
+Tests must not depend on the number or order of calls to `Random`.
+
+`New` adds the attribute `subsystem=bok` to the logger. `cmd/bok` passes Nebula's logger
+unchanged.
 
 The log rate limit uses Nebula's `ratelimit` package, which has its own monotonic clock.
 It does not follow `Deps.Clock`.
@@ -252,7 +259,8 @@ Construction with GCM: `Seal(scratch[12:12], iv, body, nil)` with a 12-byte nonc
 the masked bytes 0 to 11 produces this stream, followed by a tag that is discarded. The
 nonce is copied to the start of the same scratch buffer, because a local array would
 escape to the heap. Scratch buffers come from a `sync.Pool` of `*[]byte` with an initial
-capacity of 2048 and grow on demand.
+capacity of 2048 and grow on demand. The capacity must be at least `12 + len(body) + 16`
+before the call, and the result is copied from the slice that `Seal` returns.
 
 `Unmask`:
 
@@ -480,8 +488,8 @@ the slice as it is, or for sealed packets a slice whose capacity equals its leng
 that nobody can write into the next packet.
 
 **Arena.** Nebula uses received packets until `flush`, so sealed packets need memory that
-lives as long. Each reader has an arena: a list of blocks of 64 KiB, or larger if one
-datagram needs it. A datagram of n bytes takes n - 40 bytes. The space is only used up if
+lives as long. Each reader has an arena: a list of blocks of 64 KiB, which is enough for
+any datagram. A datagram of n bytes takes n - 40 bytes. The space is only used up if
 the packet is passed to Nebula, otherwise the next datagram gets it. `flush` resets the
 position and keeps the blocks. The arena therefore never holds more than one batch of the
 socket: with default settings 64 datagrams of up to 9001 bytes, with UDP offloads 64
@@ -500,7 +508,9 @@ packets, because a limit would let a flood block real peers.
 ### 3.6 Time, start, clock steps
 
 `now` is `Clock.Now()`, `up` is `Clock.Uptime()`, `ts` is the time in the packet. All
-comparisons use whole seconds as 64-bit integers.
+comparisons use whole seconds as 64-bit integers. The time in the packet has 32 bits, so
+the `bok1` format works until 7 February 2106. From then on, and with a clock before 1970,
+all sealed packets are rejected.
 
 - Time: reject if `|now.Unix() - ts| > 120`.
 - Start: reject if `ts <= (now - (up - up0)).Unix()`, where `up0` is the uptime when `New`
@@ -524,7 +534,8 @@ entries.
 If the cache holds 2^20 entries and another one is added, the oldest group is deleted.
 That can be the current one, if more than 2^20 packets arrive within 10 seconds. Check and
 insertion happen under the same lock. The gauge `bok.nonces` follows the number of
-entries.
+entries. Expired groups are deleted when the next packet reaches the nonce check, so the
+gauge does not fall on an idle node.
 
 **Notes.** A `map[note]int` with the source address and the index (bytes 4 to 7 of the
 packet) as key and the number of packets being processed as value. It has at most one
@@ -600,7 +611,8 @@ are registered in `New` in `Deps.Metrics`.
 
 Sent packets are counted before the write, whether it succeeds or not. When a key
 disappears in a reload, its counter is removed from the registry. A key that comes back
-starts at 0. Nebula's Prometheus export replaces the dots by underscores and puts the
+starts at 0. Nebula's Prometheus export never forgets a value: there, a removed key keeps
+its last count until the restart. Nebula's Prometheus export replaces the dots by underscores and puts the
 configured namespace and subsystem in front.
 
 `Status.Counters` contains all of them except those of the keys.
@@ -627,7 +639,8 @@ the packet minus the local time, or the size of the step, positive if the clock 
 forward.
 
 No log line, error or status output contains a key, a part of one, a nonce or packet
-content. Fingerprints are allowed.
+content. Fingerprints are allowed. The errors of the YAML decoder are an exception, see
+section 4.4.
 
 ## 4. Configuration
 
@@ -664,9 +677,10 @@ section as in the rest of the file.
 
 The type is the resolved tag of the node (`ShortTag`). A float such as `1232.0`, a quoted
 number and a null value are wrong types. This applies to an option without a value as
-well. All integer notations of YAML are allowed. An option missing from `junk` has its
+well. All integer notations of YAML are allowed. An `!!int` that does not fit into an
+`int` is out of range. An option missing from `junk` has its
 default, and the comparison of minimum and maximum uses the resulting values. A null key
-is an unknown option. It needs its own check, because the decoder drops it.
+is dropped by the decoder, as in the rest of the configuration.
 
 #### 4.2.1 Public addresses
 
@@ -685,11 +699,12 @@ port.
 ### 4.3 Key file
 
 1. The path must name a regular file. Symbolic links are followed, and the checks apply to
-   the target. The type is checked before opening, so that a named pipe cannot block.
+   the target. The type is checked before opening, so that a named pipe cannot block, and
+   type and mode again on the open file, because it may have been replaced in between.
 2. On Unix systems, the mode of the opened file must have no read or write permission for
    others (`mode & 0006 == 0`). Group and owner are not checked. On Windows nothing is
    checked.
-3. The file must not be larger than 64 KiB.
+3. The file must not be larger than 64 KiB. Read at most one byte more than that.
 4. Lines end with LF. Spaces, tabs and CR are removed at both ends of each line. Empty
    lines and lines starting with `#` are ignored. All others must be a key, with nothing
    behind it. A byte order mark is not accepted.
@@ -733,7 +748,9 @@ there by mistake. The name of an unknown option is only printed if it consists o
 option`.
 
 Nebula loads the files first (section 5.3), so for syntax errors and duplicate keys the
-user sees the message of Nebula's loader, which has the form `FILE: yaml: ...`.
+user sees the message of Nebula's loader, which has the form `FILE: yaml: ...`. The YAML
+decoder can quote the first 7 characters of a value and a repeated mapping key in full.
+If somebody names the key file as the configuration, that shows two characters of the key.
 
 ## 5. Program
 
@@ -825,6 +842,7 @@ only forwards.
 |---|---|
 | section removed or broken, key file broken | failed reload, old settings stay |
 | file with a YAML error | Nebula calls no callback, everything stays |
+| empty file | failed reload like a removed section, the node keeps running |
 | `listen.port` changed | Nebula reports that a restart is required. Entries without a port keep the port of the socket |
 
 ### 5.5 Control socket
@@ -834,6 +852,10 @@ null or empty, Bok sets it to the default from section 5.2 in `config.C.Settings
 `local_api` or `control` is missing or not a mapping, it is replaced by a new one. Nebula
 ignores such a value anyway. All other keys stay as they are.
 
+Bok never changes these maps in place, because other parts of Nebula may read them at the
+same time. It copies `c.Settings`, `local_api` and `control`, sets `socket` in the copy,
+and assigns the copy to `c.Settings`. `c.Settings` is nil after an empty file was loaded.
+
 `local_api.info` has no default path in Nebula and needs no change.
 
 `bok ctl` works like `nebula ctl`:
@@ -841,8 +863,9 @@ ignores such a value anyway. All other keys stay as they are.
 - `-socket` wins. Otherwise the socket comes from the file named by `-config`. If neither
   is given, the default configuration is used if it can be read, and otherwise the default
   socket.
-- If the configuration named by `-config` cannot be read, or sets
-  `local_api.control.enabled` to false, that is an error.
+- If the configuration named by `-config` cannot be read, or the configuration in use sets
+  `local_api.control.enabled` to false, that is an error, as in Nebula.
+- `bok ctl -h` prints the usage, exit code 0.
 - The command line goes to `localapi.Client.InvokeLine` with the program name `bok ctl`.
   Without a command, it is `help`.
 - `-config` and `-socket` are accepted before and after the command.
@@ -1046,6 +1069,7 @@ implementer, in addition to the independent test suite.
 **cmd/bok**
 
 - every row of the table in section 5.1, run as a program
+- reload with an empty file: failed reload, the node keeps running
 - a node with `tun.disabled: true` as a normal user: start, `bok-status` as text and JSON,
   reload with a new key, reload with a broken section, stop
 - default control socket for a missing, null, empty and set value, at start and after a
