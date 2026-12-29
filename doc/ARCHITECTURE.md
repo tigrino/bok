@@ -1,7 +1,7 @@
 # Bok architecture
 
 Author: Albert 'Tigr' Zenkoff
-Status: Design agreed (section 11), nothing is implemented yet
+Status: Draft, under review. Only the decisions in section 11 are settled
 Date: 2026-12-29
 
 This document reports how Nebula behaves on the wire, what follows from that for
