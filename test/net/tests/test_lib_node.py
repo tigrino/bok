@@ -11,6 +11,7 @@ from harness import test
 from lab import PORT, Lab, gap, sh
 from library import pki_texts, put
 from test_cli import controls
+from test_config import hidden
 from test_conform import judge, talk
 from test_lib_check import expanding
 from values import ROWS
@@ -737,6 +738,24 @@ def log_after_end(t):
         t.equal(len(n.log()), size, f"run {i + 1}: size of the log after the end")
         ping.join()
     t.check("Packet store" in n.log(), "precondition: the node logged at the level debug")
+
+
+@test(secs=8)
+def log_long_lines(t):
+    """A line of the log has at most 64 KiB and is cut visibly, with a key at the cut"""
+    lab, n = lone(t)
+    key = t.add_key(wire.Key())
+    n.config["logging"] = {"level": "debug"}
+    n.config["firewall"]["inbound"] += [{"port": "1", "proto": "tcp", "groups": ["n" * size + " " + key.text + "m" * 90_000]}
+                                        for size in (10, 65_300, 65_400, 65_450, 65_500, 65_536)]
+    n.start()
+    lines = n.log().encode().split(b"\n")
+    cut = [x for x in lines if x.endswith(b" [...]")]
+    t.note(longest=max(map(len, lines)), cut=len(cut))
+    t.check(len(cut) >= 6, f"precondition: Nebula logs these rules: {len(cut)} lines were cut")
+    t.check(max(map(len, lines)) <= 65536 + 100, f"the longest line has {max(map(len, lines))} bytes")
+    hidden(t, "log", n.log(), False, key.text[5:])
+    t.check(lab.connected(n, lab.L), "the node works")
 
 
 @test(secs=16)

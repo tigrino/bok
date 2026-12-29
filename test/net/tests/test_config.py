@@ -438,13 +438,54 @@ def in_every_option(base, secret):
                       {"10.99.0.0/24": [{"mask": secret, "port": 5}]}):
             if option == "local_api.control.group" and value != secret:
                 continue
+            # Behind a slash, a key without = is not recognised as a word of 43 characters (section 4.4).
+            if isinstance(value, list) and value[-1] == f"192.0.2.1/{secret}" and not secret.endswith("="):
+                continue
             yield f"{option}: {str(value).replace(secret, 'KEY')}", put(base, option, value)
 
 
 def awkward_key(t):
-    """A key that contains slashes and plus signs in many places, where values are split."""
-    raw = wire.base64.b64decode("AbC/dEf+gHi/jKl/MnO/pQr+sTu/vWx/YzA/bCd+eFg=")
-    return t.add_key(wire.Key(bytes(a ^ b for a, b in zip(raw, bytes(31) + os.urandom(1)))))
+    """A key that contains slashes and plus signs in many places, where values are split. Without
+    a digit it would not be recognised if prefix and = are missing (section 4.4)."""
+    raw = wire.base64.b64decode("A1b/C2d+E3f/G4h+I5j/K6l+M7n/O8p+Q9r/S0t+UvE=")
+    return t.add_key(wire.Key(raw[:-1] + os.urandom(1)))
+
+
+@test(secs=4, namespace=False)
+def more_forms_of_keys(t):
+    """Keys without prefix and =, and keys that begin like an address, are hidden, similar words are not"""
+    c = Checker(t)
+
+    def printed(text):
+        c.section(KEYED, c.head + f"extra: {json.dumps(text, ensure_ascii=False)}\n")
+        return c.valid("configuration").out
+    word = "aB3" + "x/Y+z" * 8          # 43 characters with all kinds of letters and a digit
+    t.equal(len(word), 43, "length of the word")
+    for what, text in (("word", word), ("in a sentence", f"the key {word} is here"), ("quoted", f"'{word}'"), ("behind a colon", f"key:{word}")):
+        out = printed(text)
+        t.check(word not in out and "(hidden)" in out, f"hidden, {what}")
+    for what, text in (("no digit", word.replace("3", "c")), ("no upper case letter", word.lower()), ("no lower case letter", word.upper()),
+                       ("42 characters", word[:-1]), ("44 characters", word + "z"), ("behind =", "=" + word), ("before _", word + "_"),
+                       ("behind -", "-" + word), ("before .", word + ".x"), ("path", "/" + word[1:]), ("SSH fingerprint", "SHA256:" + word),
+                       ("fingerprint of a certificate", "0123456789abcdef" * 4)):
+        t.check(text in printed(text), f"not hidden, {what}")
+    for text in ("bok1:4000", "bok1:1", "bok1:65535"):
+        t.check(text in printed(text), f"{text} is an address")
+        t.check(text in printed(f"server {text}, or"), f"{text} in a sentence")
+    for text in ("bok1:123456", "bok1:40x0", "bok1:abc", "bok1:4000/x", "bokstate1:AAAA"):
+        t.check(text not in printed(text), f"{text} is hidden")
+    # The YAML decoder shows 7 characters, which can look like an address.
+    key = t.add_key(wire.Key(wire.base64.b64decode("12345" + "aB+" * 12 + "xY=")))
+    for section in (f"bok: {{{{ {key.text} }}}}\n", f"bok: [{key.text}\n", KEYED + f"  junk: {key.text}\n", f"{key.text}\n"):
+        c.section(section)
+        r = c.run()
+        t.check("bok1:1" not in r.out + r.err, f"the beginning of a key with digits: {r.err[:200]!r}")
+    # Invisible characters and those that change the direction of text.
+    for name, char in (("zero width space", "\u200b"), ("right to left override", "\u202e"), ("isolate", "\u2066"), ("byte order mark", "\ufeff"),
+                       ("soft hyphen", "\u00ad"), ("tag", "\U000e0041")):
+        r = t.run(t.bok, "-config", f"/none/a{char}b")
+        t.check(char not in r.err and "a\ufffdb" in r.err, f"{name} in an error: {r.err!r}")
+        t.check(char not in printed(f"a{char}b"), f"{name} in the printed configuration")
 
 
 @test(secs=20, cost=2)
@@ -455,7 +496,7 @@ def split_keys(t):
     base = base_config(pki={"ca": f"{t.pki}/ca.crt", "cert": f"{t.pki}/node-alpha.crt", "key": f"{t.pki}/node-alpha.key"},
                        tun={"disabled": True}, bok={"key_file": c.keys}, logging={"level": "debug"})
     refused = 0
-    for text, body in ((key.text, None), (key.text[5:], key.text[5:])):
+    for text in (key.text, key.text[5:], key.text[5:-1]):
         for name, config in in_every_option(base, text):
             t.write("config.yml", json.dumps(config))
             r = c.run()

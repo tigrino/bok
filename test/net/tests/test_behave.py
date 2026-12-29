@@ -7,7 +7,7 @@ import time
 import observer
 import wire
 from harness import test
-from lab import PORT, Lab, gap
+from lab import PORT, Lab, gap, sh
 
 
 # --- crashes and clean ends ---
@@ -234,6 +234,33 @@ def missing_public_address(t):
     t.check(lab.L.grep("not in bok.public_addrs"), "logged")
     lab.public("L").L.reload()
     t.check(lab.connected(lab.A, lab.L, 20), "connected after the correction and a reload")
+
+
+@test(secs=12)
+def names_like_keys(t):
+    """The filter for keys changes no working configuration: a computer named bok1, groups that look like keys"""
+    lab = Lab(t)
+    # A lighthouse named bok1, whose port is a number: bok1:4000 is an address, not a key.
+    sh("mount -t tmpfs -o mode=755 tmpfs /etc && echo '192.0.2.10 bok1' >/etc/hosts")
+    group = "aB3" + "x/Y+z" * 8
+    r = t.run(t.bok_cert, "sign", "-ca-crt", f"{t.pki}/ca.crt", "-ca-key", f"{t.pki}/ca.key", "-name", "bok1:abc", "-networks",
+              "10.99.0.1/24", "-groups", f"{group},bok1:4x", "-out-crt", t.path("a.crt"), "-out-key", t.path("a.key"))
+    t.need(r.returncode == 0, f"a certificate with such names: {r.err}")
+    lab.A.config["pki"].update(cert=t.path("a.crt"), key=t.path("a.key"))
+    lab.L.config["listen"]["port"] = 4000
+    for n in (lab.A, lab.B):
+        n.config["static_host_map"] = {lab.L.vpn: ["bok1:4000"]}
+    base = {"port": "any", "proto": "icmp"}
+    for name, rule in (("group", {**base, "group": group}), ("groups", {**base, "groups": [group, "bok1:4x"]}), ("host", {**base, "host": "bok1:abc"}),
+                       ("ca_name", {**base, "ca_name": "example-authority", "host": "bok1:abc"})):
+        lab.B.config["firewall"]["inbound"] = [rule]
+        if not lab.B.starts:
+            lab.start()
+            t.need(lab.connected(lab.A, lab.L), "the lighthouse is found at bok1:4000")
+        else:
+            lab.B.reload()
+        t.check(lab.connected(lab.A, lab.B), f"a rule with {name} still matches")
+        t.check(not lab.L.ping(lab.B, 1, 0.3), f"precondition: the rule with {name} admits nobody else")
 
 
 @test(secs=16)

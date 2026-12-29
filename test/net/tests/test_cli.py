@@ -276,6 +276,37 @@ def systemd(t):
     t.equal(n.stop(), 0, "the node ran anyway")
 
 
+@test(secs=16)
+def early_signal(t):
+    """A signal directly after READY=1 ends the node cleanly: exit code 0, Goodbye, no socket left"""
+    lab = Lab(t, "L", capture=False)
+    n, took = lab.L, []
+    for i in range(24):
+        path = f"/run/notify{i}"
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        s.bind(path)
+        s.settimeout(10)
+        n.config["tun"] = {"disabled": True} if i % 3 == 2 else {"dev": "vpn0"}
+        since = len(n.log())
+        n.start(wait=False, prefix=["env", f"NOTIFY_SOCKET={path}"])
+        s.recv(100)
+        os.kill(n.pid, signal.SIGINT if i % 2 else signal.SIGTERM)
+        begun = time.monotonic()
+        try:
+            code = n.proc.wait(8)
+        except Exception:
+            code = "none, it still runs"
+            n.kill()
+        what = f"run {i + 1}, {'disabled device' if i % 3 == 2 else 'device'}"
+        t.equal(code, 0, f"{what}: exit code")
+        # Nebula waits up to 5 s for its readers, and the program 1 s longer (DESIGN 5.3 and 12.4).
+        took.append(round(time.monotonic() - begun, 1))
+        t.check(took[-1] < 7, f"{what}: the end took {took[-1]} s")
+        t.check(n.grep("Goodbye", since) and n.grep("Caught signal, shutting down", since), f"{what}: log lines")
+        t.check(not os.path.exists(n.socket), f"{what}: the control socket is gone")
+    t.note(slowest=max(took))
+
+
 @test(secs=8)
 def capabilities(t):
     """CAP_NET_ADMIN is enough. Without a tun device, no capability is needed"""

@@ -944,7 +944,8 @@ are invisible or change the direction of text, by U+FFFD.
 
 Not hidden are a key wrapped over several lines or in `!!binary`, up to 7 characters of a key
 without prefix in an error of the decoder, a network key inside a PEM block of another kind,
-a key without prefix and `=` that begins with `/` or contains no digit, the first half of the 64
+a key without prefix and `=` that begins with `/`, contains no digit or directly touches one of
+the characters above, as in `192.0.2.1/KEY`, the first half of the 64
 bytes of a CA key without its PEM lines, the reply to `reload`
 through Nebula's SSH server, the text of a Go panic, and a key without prefix that was
 entered as a flag on the command line.
@@ -2039,8 +2040,9 @@ any other callback runs. The original text is never given to Nebula.
 
 `Reload` hands the new settings of Bok to the node through `Options.Load`. If Nebula still
 reports a problem, the result is `the configuration was only partly applied, see the log`. This
-also happens if `lighthouse.advertise_addrs` changes to an address inside the VPN: Nebula
-ignores such an entry, at the start with a warning only, but in a reload as a problem. If
+also happens if `lighthouse.advertise_addrs` changes to an address inside the VPN, or
+`relay.relays` or `preferred_ranges` to an invalid entry: Nebula ignores such an entry, at the
+start with a warning only, but in a reload as a problem. If
 an option needs a restart, the result is NULL and `restart_required` becomes true. Nothing
 is remembered from earlier calls, so every reload needs all three texts.
 
@@ -2080,7 +2082,7 @@ refuses, with the code `config` unless noted:
 | `config: larger than 4 MiB when its aliases are expanded` | 80 KB with many aliases took 1.4 GB |
 | `config:LINE: more than 4096 names in one section` | the time grows with the square |
 | `config: too many names in all sections together` | the same |
-| `config:LINE: more than 32 levels` | |
+| `config:LINE: more than 32 levels` | the innermost value counts as a level, so 31 sections fit into each other |
 | `config:LINE: NAME: repeats the name in line N` | the decoder writes a line for each pair. Without `NAME: ` if it could be a key. Comes before errors in the `bok` section |
 | `firewall: the port ranges of all rules contain more than 65536 ports, use "any"` | Nebula keeps an entry of 0.7 to 2 KB for each port. Both directions count together, and a rule with `ca_name` and `ca_sha` counts twice |
 | `firewall: more than 1024 rules` | the time grows with the square |

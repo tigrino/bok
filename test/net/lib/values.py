@@ -37,3 +37,20 @@ SHARED_ROWS = 2
 # Values that Nebula ended with quickly and without a peer, for the comparison with plain Nebula.
 FATAL = [("lighthouse.interval", -1), ("handshakes.trigger_buffer", -1), ("handshakes.try_interval", "0s"),
          ("firewall.conntrack.routine_cache_timeout", "-1s"), ("timers.pending_deletion_interval", 0)]
+
+# Stricter limits of the library (DESIGN 12.7), since a configuration can come from somebody else.
+SECOND, MINUTE = "must be at least 1s", "must be between 0 and 1m"
+LIBRARY_ROWS = [
+    ("handshakes.try_interval", "must be at least 10ms", ("9ms", "1ns"), ("10ms", "1h")),
+    ("firewall.conntrack.routine_cache_timeout", "must be 0 or at least 100ms", ("99ms", "1ns"), ("0s", "100ms")),
+    ("firewall.conntrack.tcp_timeout", SECOND, ("999ms",), ("1s", "24h")),
+    ("firewall.conntrack.udp_timeout", SECOND, ("999ms",), ("1s", "24h")),
+    ("firewall.conntrack.default_timeout", SECOND, ("999ms",), ("1s", "24h")),
+    ("timers.requery_wait_duration", SECOND, ("999ms", "0s", "-1s"), ("1s", "60s")),
+    ("punchy.delay", MINUTE, ("-1ns", "61s", "24h"), ("0s", "1s", "1m")),
+    ("punchy.respond_delay", MINUTE, ("-1ns", "61s", "24h"), ("0s", "5s", "1m")),
+    ("counters.try_promote", "must be at least 10", (9, 1), (10, 1000)),
+    ("counters.requery_every_packets", "must be at least 10", (9, 1), (10, 5000)),
+]
+# Accepted values of the table above that the library refuses nevertheless.
+TOO_SMALL_FOR_LIBRARY = {"handshakes.try_interval": ("1ms",), "counters.try_promote": (1,), "counters.requery_every_packets": (1,)}

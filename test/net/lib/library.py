@@ -166,6 +166,7 @@ class LibraryNode(lab_module.Node):
     blocking = False
     trace = False
     pki = None
+    environment = None
 
     def defaults(self, *args):
         super().defaults(*args)
@@ -189,7 +190,7 @@ class LibraryNode(lab_module.Node):
         if self.offset is not None:
             self.set_clock(self.offset)
             prefix += [sys.executable, "-B", f"{HERE}/clock.py", f"/run/{self.name}.offset", f"/run/{self.name}.pid"]
-        self.host = Host(self.t, self.name, prefix, self.trace)
+        self.host = Host(self.t, self.name, prefix, self.trace, env=self.environment)
         self.proc = self.host.proc
         self.pid = self.proc.pid
         return self.host

@@ -8,7 +8,7 @@ import wire
 from harness import test
 from library import Host, authority, base_config, pki_texts, put, sign
 from test_config import awkward_key, hidden, in_every_option
-from values import CADENCE, ROUTINES, ROWS
+from values import CADENCE, LIBRARY_ROWS, ROUTINES, ROWS, TOO_SMALL_FOR_LIBRARY
 
 NULL = type(None)
 
@@ -247,12 +247,23 @@ def check_values(t):
         for v in bad:
             t.equal(host.check(json.dumps(put(c, option, v)), keys, pki), {"code": "config", "error": f"{option}: {text}"}, f"{option}: {v}")
         for v in good:
+            if v in TOO_SMALL_FOR_LIBRARY.get(option, ()):
+                continue
+            r = host.check(json.dumps(put(c, option, v)), keys, pki)
+            t.check("error" not in r, f"{option}: {v} is accepted: {r}")
+    for option, text, bad, good in LIBRARY_ROWS:
+        for v in bad:
+            t.equal(host.check(json.dumps(put(c, option, v)), keys, pki), {"code": "config", "error": f"{option}: {text}"}, f"{option}: {v}")
+        for v in good:
             r = host.check(json.dumps(put(c, option, v)), keys, pki)
             t.check("error" not in r, f"{option}: {v} is accepted: {r}")
     option, text, bad, good = CADENCE
     names = put(c, "static_host_map", {"10.99.0.10": ["node.example.com:23817"]})
     t.equal(host.check(json.dumps(put(names, option, bad[0])), keys, pki), {"code": "config", "error": f"{option}: {text}"}, option)
     t.check("error" not in host.check(json.dumps(put(names, option, good[0])), keys, pki), f"{option}: {good[0]} is accepted")
+    t.equal(host.check(json.dumps(put(names, option, "999ms")), keys, pki), {"code": "config", "error": f"{option}: must be at least 1s"}, "999ms")
+    t.check("error" not in host.check(json.dumps(put(names, option, "1s")), keys, pki), f"{option}: 1s is accepted")
+    t.check("error" not in host.check(json.dumps(put(c, option, "1ms")), keys, pki), f"{option}: 1ms without names is accepted")
     t.check("error" not in host.check(json.dumps(put(c, option, bad[0])), keys, pki), f"{option} without names does no harm")
     # The library ignores statistics, the disabled device and the number of routines.
     for option, _, bad, _ in ROUTINES:
@@ -356,10 +367,168 @@ def isolated(t):
     t.check(traced.json("bok_version") and traced.call("bok_generate_network_key"), "other functions without a node")
     tried = [(e["name"], e.get("path")) for e in traced.calls(since=since) if e["name"] in ("open", "openat", "openat2", "socket", "bind", "connect", "listen")]
     t.note(attempts=sorted(set(map(str, tried))))
-    # Only names in static_host_map can lead to DNS queries, which section 12 of the architecture accepts.
+    # Nebula would look up these names in a check, but the library does not let it.
     names = json.dumps(put(c, "static_host_map", {"10.99.0.10": ["node.example.com:23817", "192.0.2.10:23817"]}))
     t.equal(traced.check(names, keys, json.dumps(pki)), host.check(names, keys, json.dumps(pki)), "host names: result without files and sockets")
     t.equal([x for x in tried if x[0] == "socket"], [], "sockets that the library tried to open")
+
+
+@test(secs=8)
+def text_limits(t):
+    """Limits for the size and shape of the texts, at the border and above, with little time and memory"""
+    host, c, keys, pki = prepare(t)
+    pki_text, text = json.dumps(pki), "\n".join(f"{k}: {json.dumps(v)}" for k, v in c.items()) + "\n"
+    head = text.count("\n")
+    before = host.do("resources")["memory"]
+    slowest = [0.0, ""]
+
+    def check(what, config, error=None, code="config", pki=pki_text):
+        p = host.begin_call("bok_check", config, keys, pki)
+        r = json.loads(p.get(30))
+        if p.seconds > slowest[0]:
+            slowest[:] = p.seconds, what
+        if error is None:
+            t.check("error" not in r, f"{what} is accepted: {r}")
+        else:
+            t.check(r.get("code") == code and re.fullmatch(error, r.get("error", "")), f"{what}: expected {error!r}, got {r}")
+    mib = 1 << 20
+    check("1 MiB", text + "#" * (mib - len(text)))
+    check("1 MiB and a byte", text + "#" * (mib - len(text) + 1), "config: larger than 1 MiB")
+    check("20 MiB", text + "#" * (20 * mib), "config: larger than 1 MiB")
+    check("pki of 1 MiB", text, pki=pki_text + " " * (mib - len(pki_text)))
+    check("pki of 1 MiB and a byte", text, "pki: larger than 1 MiB", "internal", pki_text + " " * (mib - len(pki_text) + 1))
+    line = head + 1
+
+    def names(count, indent="  "):
+        return "".join(f"{indent}n{i}: 1\n" for i in range(count))
+    check("4096 names", text + "x:\n" + names(4096))
+    check("4097 names", text + "x:\n" + names(4097), r"config:\d+: more than 4096 names in one section")
+    check("80000 names", text + "x:\n" + names(80_000, " "), r"config:\d+: more than 4096 names in one section")
+    check("many sections with many names", text + "".join(f"s{j}:\n" + names(3000, " ") for j in range(35)),
+          "config: too many names in all sections together")
+    check("8000 names in two sections", text + "x:\n" + names(4000) + "y:\n" + names(4000))
+    # The document does not say whether the innermost value is a level, so 32 itself is not tested.
+    for brackets in ("{a: ", "}"), ("[", "]"):
+        check("nested 30 deep", text + "x: " + brackets[0] * 30 + "1" + brackets[1] * 30 + "\n")
+        check("nested 33 deep", text + "x: " + brackets[0] * 33 + "1" + brackets[1] * 33 + "\n", f"config:{line}: more than 32 levels")
+        check("nested 100000 deep", text + "x: " + brackets[0] * 100_000 + "1" + brackets[1] * 100_000 + "\n", r"(?s)config:.*")
+    check("a name twice", text + "x:\n  a: 1\n  b: 1\n  a: 2\n", f"config:{line + 3}: a: repeats the name in line {line + 1}")
+    check("before errors in the bok section", "bok: 5\nx: 1\nx: 2\n", "config:3: x: repeats the name in line 2")
+    check("one name 4000 times", text + "x:\n" + "  a: 1\n" * 4000, f"config:{line + 2}: a: repeats the name in line {line + 1}")
+    secret = t.add_key(wire.Key()).text
+    for word in (secret, secret[5:], secret[5:-1]):
+        check("a key twice as name", text + f"x:\n  {word}: 1\n  {word}: 1\n", f"config:{line + 2}: repeats the name in line {line + 1}")
+    after = host.do("resources")["memory"]
+    t.note(slowest=round(slowest[0], 2), slowest_text=slowest[1], memory_before=round(before), memory_after=round(after))
+    t.check(slowest[0] < 5, f"{slowest[1]}: took {slowest[0]:.1f} s")
+    t.check(after - before < 250, f"memory grew from {before:.0f} to {after:.0f} MiB")
+    for name, config, error in (("start", text + "#" * mib, "config: larger than 1 MiB"), ("names", text + "x:\n" + names(4097), "more than 4096 names")):
+        fd = host.do("lift", host.do("open", "/dev/null", os.O_RDWR))
+        got = host.call("bok_start", config, keys, pki_text, fd, -1)
+        t.check(got and error in got, f"bok_start, {name}: {got}")
+
+
+@test(secs=8)
+def value_limits(t):
+    """Limits for the number and size of values, at the border and above"""
+    host, c, keys, pki = prepare(t)
+    pki = json.dumps(pki)
+    slowest = [0.0, ""]
+
+    def check(what, config, error=None):
+        p = host.begin_call("bok_check", json.dumps(config), keys, pki)
+        r = json.loads(p.get(30))
+        if p.seconds > slowest[0]:
+            slowest[:] = p.seconds, what
+        if error is None:
+            t.check("error" not in r, f"{what} is accepted: {r}")
+        else:
+            t.equal(r, {"code": "config", "error": error}, what)
+
+    def rules(inbound, outbound):
+        return {**c, "firewall": {"inbound": [{"port": str(i % 60000 + 1), "proto": "tcp", "host": f"h{i}"} for i in range(inbound)],
+                                  "outbound": [{"port": "any", "proto": "any", "host": f"h{i}"} for i in range(outbound)]}}
+    check("1024 rules", rules(1000, 24))
+    check("1025 rules in both directions", rules(1000, 25), "firewall: more than 1024 rules")
+    check("5000 rules", rules(0, 5000), "firewall: more than 1024 rules")
+    option = "lighthouse.local_allow_list.interfaces"
+
+    def expressions(*texts):
+        return put(c, option, {x: False for x in texts})
+    check("64 expressions", expressions(*[f"eth{i}" for i in range(64)]))
+    check("65 expressions", expressions(*[f"eth{i}" for i in range(65)]), f"{option}: more than 64 expressions")
+    check("256 characters", expressions("e" * 256))
+    check("257 characters", expressions("e" * 257), f"{option}: an expression has more than 256 characters")
+    check("usual expressions", expressions("docker.*", "^tun[0-9]+$", "(eth|wlan)\\d"))
+    for x in ("a{1000}", "(a{100}){100}", "\\pL", "\\PN*", "[\\p{Greek}]"):
+        check(f"expression {x}", expressions(x), f'{option}: an expression contains "{{", "\\p" or "\\P"')
+
+    def hosts(*counts, name="192.0.2.{}:{}"):
+        return {**c, "static_host_map": {"10.99.0.10": ["192.0.2.10:23817"], **{
+            f"10.99.0.{20 + i}": [name.format(i + 1, 1000 + j) for j in range(n)] for i, n in enumerate(counts)}}}
+    check("64 addresses for one host", hosts(64, 64))
+    check("65 addresses for one host", hosts(3, 65), "static_host_map: more than 64 addresses for one host")
+    check("256 names", hosts(64, 64, 64, 64, name="h{}-{}.example.com:5"))
+    check("257 names", hosts(64, 64, 64, 64, 1, name="h{}-{}.example.com:5"), "static_host_map: more than 256 host names")
+    check("many addresses are no names", hosts(*[60] * 8))
+    t.note(slowest=round(slowest[0], 2), slowest_value=slowest[1])
+    t.check(slowest[0] < 5, f"{slowest[1]}: took {slowest[0]:.1f} s")
+
+
+@test(secs=6)
+def long_errors(t):
+    """Errors have at most 4 KiB, are cut visibly, and a key at the cut disappears as a whole"""
+    host, c, keys, pki = prepare(t)
+    pki = json.dumps(pki)
+    key = t.add_key(wire.Key())
+
+    def error(route):
+        return host.check(json.dumps(put(c, "tun.unsafe_routes", [{"route": route, "via": "10.99.0.1"}])), keys, pki).get("error", "")
+    short, long = error("nonsense"), error("n" * 200_000)
+    t.check("nonsense" in short and not short.endswith("[...]"), f"a short error is complete: {short}")
+    t.check(len(long.encode()) <= 4096 and long.endswith(" [...]") and "nnnn" in long, f"a long one is cut: {len(long.encode())} bytes, {long[-30:]!r}")
+    t.check(len(error("\u00e4" * 100_000).encode()) <= 4096, "the limit counts bytes")
+    for shift in range(3950, 4100, 2):
+        for text in (key.text, key.text[5:]):
+            got = error("n" * shift + " " + text + " " + "m" * 5000)
+            hidden(t, f"key {shift} characters behind the beginning", got, False, key.text[5:])
+            t.check(len(got.encode()) <= 4096, "size of the error")
+
+
+@test(secs=14)
+def no_dns_queries(t):
+    """bok_check and bok_reload ask no DNS server, neither with Go's resolver nor with that of the system"""
+    from lab import Lab, sh
+    for resolver in ("go", "cgo"):
+        if resolver == "go":
+            lab = Lab(t, "LA", library="A")
+            sh("mount -t tmpfs -o mode=755 tmpfs /etc && echo nameserver 192.0.2.66 >/etc/resolv.conf && echo 'hosts: files dns' >/etc/nsswitch.conf")
+            lab.inside("X", lambda: lab.sink(53))
+            lab.L.start()
+        n = lab.A
+        n.environment = {"GODEBUG": f"netdns={resolver}"}
+
+        def asked(since, name):
+            return [p for p in lab.capture.select(dst="192.0.2.66", since=since) if p.dport == 53 and name.encode() in p.data]
+        n.start()
+        t.need(lab.connected(n, lab.L), "the node runs")
+        base, k, p = json.loads(n.arguments()[0]), *n.arguments()[1:]
+
+        def named(name, **more):
+            return json.dumps({**base, "static_host_map": {**base["static_host_map"], "10.99.0.77": [f"{name}.example.com:5"]}, **more})
+        since = time.time()
+        r = n.host.check(named("checked"), k, p)
+        t.check(any("host names" in w for w in r.get("warnings", [])), f"the names are accepted with a warning: {r}")
+        n.host.check(named("checked", tun={"unsafe_routes": [{"route": "x"}]}), k, p)
+        for bad in ({"tun": {"unsafe_routes": [{"route": "x"}]}}, {"firewall": {"inbound": [{"port": "x"}]}}, {"cipher": "x"}):
+            t.check(n.host.call("bok_reload", named("refused", **bad), k, p), "a reload that is refused")
+        time.sleep(1.5)
+        t.equal((len(asked(since, "checked")), len(asked(since, "refused"))), (0, 0), f"queries of check and refused reload, resolver {resolver}")
+        t.equal(n.host.call("bok_reload", named("accepted"), k, p), None, "a reload that is accepted")
+        time.sleep(1.5)
+        t.check(asked(since, "accepted"), f"precondition: the running node does ask, and the test sees it, resolver {resolver}")
+        n.stop()
+        n.host = None
 
 
 @test(secs=16)
@@ -367,7 +536,7 @@ def split_keys(t):
     """Keys in options that Nebula splits or changes before it quotes them: no piece is in a result"""
     host, c, keys, pki = prepare(t)
     key, count = awkward_key(t), 0
-    for text in (key.text, key.text[5:]):
+    for text in (key.text, key.text[5:], key.text[5:-1]):
         for name, config in in_every_option(c, text):
             r = host.call("bok_check", json.dumps(config), keys, json.dumps(pki))
             count += '"error"' in r

@@ -25,6 +25,7 @@ FUNCTIONS = {
     "bok_version": (True, ""), "bok_check": (True, "TTT"), "bok_start": (True, "TTTII"), "bok_wait": (True, ""),
     "bok_stop": (False, ""), "bok_rebind": (False, ""), "bok_reload": (True, "TTT"), "bok_status": (True, ""),
     "bok_generate_network_key": (True, ""), "bok_generate_node_keys": (True, ""),
+    "bok_enroll_request": (True, "TT"), "bok_enroll_open": (True, "TTT"),
 }
 
 
@@ -44,7 +45,9 @@ class Host:
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)
         self.lib = ctypes.CDLL(self.path)
         for name, (text, args) in FUNCTIONS.items():
-            f = getattr(self.lib, name)
+            f = getattr(self.lib, name, None)
+            if f is None and name.startswith("bok_enroll_"):
+                continue  # a library without the enrolment, section 12.3
             f.restype = ctypes.c_void_p if text else None
             f.argtypes = [ctypes.c_char_p if a == "T" else ctypes.c_int for a in args]
         self.lib.bok_free.restype, self.lib.bok_free.argtypes = None, [ctypes.c_void_p]

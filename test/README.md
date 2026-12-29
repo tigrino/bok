@@ -30,10 +30,15 @@ built from the module in `go.mod`), and the packages `iproute2`, `iputils-ping`,
 The complete run takes about five minutes, because three tests must wait until nonces
 expire. `-j` sets how much runs at the same time.
 
+The tests of the group `enroll` are skipped as long as program or library have no enrolment.
+
 The exit code is 0 only if every test passed. A skipped test counts as a failure unless
 `--allow-skip` is given. The files of failed tests stay in `build/test-net/work/TEST/`:
 `test.out` with all failed checks, and the log and configuration of each node. `--keep`
-keeps those of passed tests too, `-v` shows measured values. `--bok` tests another program,
+keeps those of passed tests too, `-v` shows measured values. For a library with the race
+detector, build it as in the makefile with two changes: add `-race`, and add
+`-Wl,-Ttext-segment=0x2000000000` to `-extldflags`. The detector only supports low addresses, and
+without this option Python cannot load the library. `--bok` tests another program,
 for example one that was built with the race detector. Every log is searched for panics and
 for data races. A race in which only Nebula's code takes part is shown, but is no failure.
 
@@ -51,6 +56,7 @@ for data races. A race in which only Nebula's code takes part is shown, but is n
 | `reload` | changes to a running node |
 | `lib` | the library: every function, `bok_check`, states, descriptors, reloads, log, secrets, and the wire checks for its traffic |
 | `build` | `make libbok` and `make android` with an imitated NDK, builds without a C compiler |
+| `enroll` | enrolment of phones: `bok enroll`, `bok_enroll_request` and `bok_enroll_open`, each against the suite's own implementation in `net/lib/enroll.py`, and both together with real nodes |
 | `docs` | the instructions in the main README and `doc/examples`, read from there and followed |
 | `perf` | speed, only with `--perf` |
 | `self` | shows that the checks can fail |
@@ -128,7 +134,7 @@ A is `doc/ARCHITECTURE.md`, D is `doc/DESIGN.md`.
 | Changed headers, spliced bodies, random packets (A 10) | `attack.modified`. Control for the attacks: `self.attacks` |
 | Errors of one node used against another tunnel, shared private address (A 5.6, 10) | `attack.foreign_recv_error`, `attack.foreign_recv_error_shared_address`, `attack.foreign_recv_error_unprotected`. Control: `self.foreign_recv_error` |
 | Recovery after a crash (A 5.6) | `behave.crash_public`, `behave.crash_public_other_phase`, `behave.crash_private`. Control: `self.recovery` |
-| Clean end and restart (D 3.1, 5.1) | `behave.clean_stop`, `behave.repeated_restarts`, `inject.sigint` |
+| Clean end and restart (D 3.1, 5.1) | `behave.clean_stop`, `behave.repeated_restarts`, `cli.early_signal`, `inject.sigint` |
 | Key rotation (A 5.8) | `behave.rotation`, `behave.rotation_relayed`, `behave.rotation_new_handshakes`, `behave.rotation_offline_node`, `inject.several_keys` |
 | Address change (A 10) | `behave.address_change` |
 | Bok and plain Nebula do not connect, both directions (A 2.4, 10) | `behave.plain_nebula`, `behave.plain_nebula_lighthouse` |
@@ -136,8 +142,8 @@ A is `doc/ARCHITECTURE.md`, D is `doc/DESIGN.md`.
 | No data race, no crash (A 6) | every test, with a program built by `go build -race`. Control: `self.race_reports` |
 | Flood, bounded memory, limited log (D 3.5, 3.10) | `behave.flood` |
 | Configuration (A 5.9, D 4) | `config.section_errors`, `config.option_errors`, `config.relations`, `config.public_addrs`, `config.key_file`, `config.files`, `config.zero_values` |
-| No secret in any output, misplaced keys are hidden (D 3.10, 4.4) | `config.misplaced_keys`, `config.bare_keys`, `config.split_keys`, `reload.misplaced_keys`, `reload.split_keys`, `lib.split_keys` and the search after every test. Control: `self.secret_search` |
-| Certificates, PEM blocks and SSH keys are not hidden (D 4.4) | `config.nothing_else_hidden`, `cli.certificates` |
+| No secret in any output, misplaced keys are hidden (D 3.10, 4.4) | `config.misplaced_keys`, `config.bare_keys`, `config.split_keys`, `config.more_forms_of_keys`, `reload.misplaced_keys`, `reload.split_keys`, `lib.split_keys` and the search after every test. Control: `self.secret_search` |
+| Certificates, PEM blocks, SSH keys, addresses and names of rules are not changed (D 4.4) | `config.nothing_else_hidden`, `config.more_forms_of_keys`, `cli.certificates`, `behave.names_like_keys` |
 | Invalid `stats.path`, control characters in the output (D 5.9) | `config.stats_path`, `reload.stats_path`, `cli.control_characters`. Control: `self.stats_path` |
 | `-test` and warnings (D 5.3, 5.7) | `config.test_mode`, `config.warnings`, `reload.warnings_repeat` |
 | Command line and exit codes (D 5.1) | `cli.arguments`, `cli.keygen`, `cli.exit_codes`, `cli.version_command` |
@@ -151,15 +157,24 @@ A is `doc/ARCHITECTURE.md`, D is `doc/DESIGN.md`.
 | Private keys are hidden as a whole (D 4.4) | `config.private_keys`, `lib.secrets` |
 | Sleep (A 5.6, D 3.6) | `behave.sleep`, `behave.sleep_start_check`, `lib.sleep`. Control: `self.simulated_sleep` |
 | Library: header, versions, generated keys (D 12.1 to 12.3) | `lib.c_program`, `lib.version`, `lib.generate` |
-| Library: `bok_check` (D 12.3, 12.6, 12.7) | `lib.check_valid`, `lib.check_versions`, `lib.check_codes`, `lib.check_sections`, `lib.merge_keys`, `lib.size_limits`, `lib.isolated`, `lib.imported`, `lib.check_beside_node` |
+| Library: `bok_check` (D 12.3, 12.6, 12.7) | `lib.check_valid`, `lib.check_versions`, `lib.check_codes`, `lib.check_sections`, `lib.merge_keys`, `lib.size_limits`, `lib.text_limits`, `lib.value_limits`, `lib.long_errors`, `lib.isolated`, `lib.no_dns_queries`, `lib.imported`, `lib.check_beside_node` |
 | Library: status and peers (D 12.3) | `lib.status`, `lib.peers` |
 | Library: states, results of `bok_wait` (D 12.4) | `lib.states`, `lib.ends_itself`, `lib.stop_during_start`, `lib.concurrent`, `lib.overlapping_runs`, `lib.reload_at_the_end` |
 | Library: descriptors (D 12.5) | `lib.failed_starts`, `lib.states`, `lib.repeated` |
 | Library: reload, change of the network | `lib.reload_keys`, `lib.reload_refused`, `lib.reload_applies`, `lib.address_change` |
 | Library: no listener, no files (D 12.7) | `lib.no_files_no_listeners`. Control: `self.trace` |
-| Library: log, signals (D 12.8, 12.9) | `lib.log_file`, `lib.log_unread_pipe`, `lib.log_closed`, `lib.log_full_disk`, `lib.log_after_end`, `lib.signals` |
+| Library: log, signals (D 12.8, 12.9) | `lib.log_file`, `lib.log_unread_pipe`, `lib.log_closed`, `lib.log_full_disk`, `lib.log_after_end`, `lib.log_long_lines`, `lib.signals` |
 | Library: data, same disguise as the program (A 2.2) | `lib.data`, `lib.conform`, `lib.conform_relayed` |
 | Library: build (D 6.3) | `build.libbok`, `build.android_errors`, `build.android_commands`, `build.android_refused`, `build.targets` |
+| Enrolment: formats, codes, vectors (D 13.2 to 13.5, 13.10) | `enroll.vectors`, `enroll.request`, `enroll.open_vector`, `enroll.open_reply_content`, `enroll.program_reply`. Control: `enroll.own_checks` |
+| Enrolment: names (D 13.6) | `enroll.names`, `enroll.program_errors` |
+| Enrolment: errors and their order, damaged and hostile replies (D 13.5, 13.9) | `enroll.open_codes`, `enroll.open_damaged`, `enroll.open_hostile` |
+| Enrolment: foreign CA, exchanged, old and forwarded replies (A 7.2) | `enroll.trust`, `enroll.signature_as_certificate` |
+| `bok enroll`: files, errors, template, `-cert`, `-qr` (D 13.7) | `enroll.program_reply`, `enroll.program_errors`, `enroll.program_template`, `enroll.existing_certificate`, `enroll.qr_code` |
+| `bok enroll`: code, passphrase, request only from a file or pipe, pasted messages (D 13.7) | `enroll.dialogue`, `enroll.pasted_attack` |
+| Enrolment up to a working tunnel, renewal (A 7.2) | `enroll.complete` |
+| Change of the CA, lost phone (A 7.2) | `enroll.change_ca`, `enroll.change_ca_nodes`, `enroll.lost_phone` |
+| No secret in the output of the enrolment (D 13.7, 13.9) | `enroll.secrets` |
 | No C compiler for program and package (D 6.2) | `build.no_compiler` |
 | Throughput and latency (A 2.2) | `perf.direct`, `perf.offloads`, `perf.relayed` |
 
@@ -167,6 +182,8 @@ A is `doc/ARCHITECTURE.md`, D is `doc/DESIGN.md`.
 
 ## Not tested here
 
+- The content of the QR code of `bok enroll -qr`. The tests check its form, not what a camera
+  reads.
 - Real networks and real filters. An even distribution of bits and sizes does not prove that
   no filter recognises the traffic.
 - Timing. Nebula's fixed timers remain visible, as section 12 of the architecture says.
