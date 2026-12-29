@@ -1248,9 +1248,14 @@ GOENV=off GOAMD64=v1 GO386=sse2 GOARM64=v8.0 GOEXPERIMENT= GOFIPS140=off \
 CGO_ENABLED=1 CGO_CFLAGS=-O2 CGO_LDFLAGS= CC=... \
 go build -mod=vendor -trimpath -buildmode=c-shared \
   -ldflags "-s -w -buildid= -X main.version=VERSION -linkmode=external
-            '-extldflags=-Wl,--build-id=none -Wl,-z,max-page-size=16384 -Wl,-soname,libbok.so'" \
+            '-extldflags=-Wl,--build-id=none -Wl,-z,max-page-size=16384 -Wl,-soname,libbok.so
+             -Wl,--version-script=PROJECT/cmd/libbok/exports.map'" \
   -o DIR/libbok.so ./cmd/libbok
 ```
+
+`exports.map` leaves only the functions `bok_*` visible. Go would also export about 70 internal
+ones, among them `fatalf` and `threadentry`, which could collide with other libraries of the
+process. With this option, too, two builds in different directories are identical.
 
 The header that Go writes next to the library is deleted, and `cmd/libbok/bok.h` is copied.
 `GO_LDFLAGS` does not apply here, because it could break the reproducibility. The other
@@ -1713,12 +1718,14 @@ otherwise:
 - `reason` is the text that `bok_wait` would return now if `state` is `stopped`, otherwise null.
 - `restart_required` is true if a reload changed an option that Nebula applies only at the
   start, or if `tun.mtu`, the routes to install or `dns` now differ from those at the start,
-  because the app has to create a new tun device for them.
+  because the app has to create a new tun device for them. These three become false again if a
+  reload restores the old values. An option of Nebula stays reported until the next start.
 - `log_dropped` counts the log lines that were lost since the start.
 - `bok` is the result of `bok-status -json` (section 5.6), shortened here, or null if `state` is
   not `running`.
 - `peers` is empty if `state` is not `running`. It contains the tunnels, then with `pending` true
-  the handshakes in progress, each sorted by the first VPN address. The same peer can appear in
+  the handshakes in progress, each sorted by the first VPN address as a number, so that
+  10.99.0.2 comes before 10.99.0.10. The same peer can appear in
   both groups. A tunnel under several addresses appears once.
 - `name` comes from the certificate and is null while the handshake is in progress. `remote` is
   null without a direct address. `relays` are the relays through which the peer is reached.
@@ -1793,6 +1800,7 @@ closes the descriptor.
 Before anything else, the library makes the descriptor non-blocking. Go could not interrupt
 a read from a blocking one, and the stop would hang on Android. The library does not check that
 it is a tun device. With another kind of descriptor, the start or the node fails with an error.
+On Linux, which is only used for tests, Nebula expects that the device is called `tun0`.
 
 The app must not use, duplicate or close `tun_fd` after the call. On Android it passes the result
 of `ParcelFileDescriptor.detachFd()`.
@@ -1811,7 +1819,7 @@ log.
    not used, because it can quote the input.
 2. `ParseSection`, then `config.C.LoadString` into a new `config.C`. Errors have the form
    of section 4.4 with `config` instead of the file: `config:7: bok.junk: must be a mapping`,
-   `no bok section in config`.
+   `no bok section in config`, also for an empty text.
 3. The options from `pki` are set. Sections are removed and values checked as in section 12.7.
    Then `CheckValues`.
 4. `ParseKeys`. Errors have the form `keys: line 2: not a bok1 key`, otherwise as for a key file.
