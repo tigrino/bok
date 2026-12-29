@@ -98,6 +98,29 @@ func TestMaskedPacketsDoNotAllocate(t *testing.T) {
 	}
 }
 
+// Sealed packets need a buffer each, which must return to the pool in every case.
+func TestSealBuffersAreReused(t *testing.T) {
+	if raceDetector {
+		t.Skip("with the race detector, sync.Pool drops entries at random")
+	}
+	_, _, c := newIdle(t, testKey(t, 0))
+	for name, packet := range map[string][]byte{
+		"sealed":    testPacket(),
+		"large":     nebulaPacket(0x14000000, 1, 2, 5000), // the buffer has to grow once
+		"punch":     {1},
+		"too large": nebulaPacket(0x14000000, 1, 2, codec.MaxPacket),
+	} {
+		if n := testing.AllocsPerRun(1000, func() { c.WriteTo(packet, peer) }); n != 0 {
+			t.Errorf("%s: WriteTo allocates %v times", name, n)
+		}
+	}
+	// The lists of a mixed batch are allocated, but nothing per packet.
+	bufs, addrs := newBatch(relayed(handshake1()))
+	if n := testing.AllocsPerRun(100, func() { c.WriteBatch(bufs, addrs) }); n >= batchLen/2 {
+		t.Errorf("a batch of %d sealed packets allocates %v times", batchLen, n)
+	}
+}
+
 func BenchmarkSend(b *testing.B) {
 	key := testKey(b, 0)
 	_, _, c := newIdle(b, key)

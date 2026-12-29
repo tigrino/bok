@@ -1017,7 +1017,7 @@ was written.
 | `all` | default, same as `build` |
 | `vendor` | `go mod verify`, `go mod vendor`, then the patch with `patch -F0`. Starts from an empty directory whenever `go.mod`, `go.sum` or `patches/` changed or an earlier run was interrupted. Fails if the patch does not fit |
 | `build` | `build/bin/bok` and `build/bin/bok-cert`, static, `-trimpath`, for `GOOS` and `GOARCH`. Sets `main.version` for `bok` from `BOK_VERSION` or git, and `main.Build` for `bok-cert` to Nebula's version |
-| `test` | `go vet` and all Go tests, with the race detector where it works. No root, no network |
+| `test` | `go vet` and all Go tests, and once more with the race detector where it works. No root, no network |
 | `test-nebula` | Nebula's unit and end-to-end tests on a patched copy with a hook that returns the sockets unchanged |
 | `test-net` | builds, then runs `test/net/run`, the tests with real nodes in network namespaces. Fails if it cannot run them |
 | `deb` | the Debian package in `build/`, built without network access after `vendor` |

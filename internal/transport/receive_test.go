@@ -358,6 +358,37 @@ func TestRecvError(t *testing.T) {
 	})
 }
 
+// Two sockets process packets with the same address and index at the same time. The end
+// of one must not take the permission away from the other.
+func TestRecvErrorForTwoPackets(t *testing.T) {
+	key := testKey(t, 0)
+	e := newEnv(t, testSettings([]*codec.Key{key}, ownRoutable))
+	second := newTestSocket()
+	inner := 0
+	e.tr.Wrap(second).ListenOut(func(netip.AddrPort, []byte) { inner++ }, func() {})
+	index := packetIndex(testPacket())
+	answered := func() bool {
+		e.conn.WriteTo(recvError(index), peer)
+		return len(e.socket.take()) == 1
+	}
+	e.onDeliver = func(delivered) {
+		second.receive(peer, e.sealPacket(key, testPacket(), ownRoutable))
+		if inner != 1 {
+			t.Error("the second packet was not passed on")
+		}
+		if !answered() {
+			t.Error("no answer to the first packet after the end of the second")
+		}
+	}
+	e.socket.receive(peer, e.sealPacket(key, testPacket(), ownRoutable))
+	if len(e.got) != 1 {
+		t.Error("the first packet was not passed on")
+	}
+	if answered() {
+		t.Error("answer after the end of both packets")
+	}
+}
+
 // A panic in Nebula must not leave a permission behind.
 func TestNoteAfterPanic(t *testing.T) {
 	key := testKey(t, 0)
@@ -409,6 +440,57 @@ func TestPacketsStayValidUntilFlush(t *testing.T) {
 	}
 	if e.flushes != 3 {
 		t.Errorf("%d flushes", e.flushes)
+	}
+}
+
+// The memory of opened packets is used again after every flush, so that a reader needs
+// no more than for its largest batch.
+func TestReaderMemoryIsBounded(t *testing.T) {
+	key := testKey(t, 0)
+	e := newEnv(t, testSettings([]*codec.Key{key}))
+	// 40 packets of 4000 bytes do not fit into one block.
+	packet := nebulaPacket(0x14000000, 1, 9, 4000)
+	var first []*byte // where each packet of the first batch was
+	for batch := range 200 {
+		e.got = nil
+		for range 40 {
+			e.socket.receive(peer, e.sealPacket(key, packet, peer))
+		}
+		e.socket.flush()
+		if len(e.got) != 40 {
+			t.Fatalf("%d packets", len(e.got))
+		}
+		for i, d := range e.got {
+			if batch == 0 {
+				first = append(first, &d.packet[0])
+			} else if &d.packet[0] != first[i] {
+				t.Fatalf("batch %d: packet %d got new memory", batch, i)
+			}
+		}
+	}
+}
+
+// Nebula reads the packets of a batch while it flushes. A datagram that is received at
+// that moment shows whether their memory has already been given up.
+func TestMemoryIsKeptUntilFlushReturns(t *testing.T) {
+	key := testKey(t, 0)
+	e := newEnv(t, testSettings([]*codec.Key{key}))
+	first := nebulaPacket(0x14000000, 1, 9, 100)
+	second := nebulaPacket(0x14000000, 2, 10, 100)
+	flushed := false
+	e.conn.ListenOut(func(from netip.AddrPort, p []byte) {
+		e.got = append(e.got, delivered{from, p})
+	}, func() {
+		flushed = true
+		e.socket.receive(peer, e.sealPacket(key, second, peer))
+		if len(e.got) != 2 || !bytes.Equal(e.got[0].packet, first) || !bytes.Equal(e.got[1].packet, second) {
+			t.Error("a packet was overwritten before the end of flush")
+		}
+	})
+	e.socket.receive(peer, e.sealPacket(key, first, peer))
+	e.socket.flush()
+	if !flushed {
+		t.Error("flush was not called")
 	}
 }
 

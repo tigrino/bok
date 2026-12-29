@@ -97,17 +97,17 @@ build/bin/bok$(exe): $(sources) $(vendor_stamp) build/settings
 build/bin/bok-cert$(exe): Makefile $(vendor_stamp) build/settings
 	$(GO) build -mod=vendor -trimpath -ldflags '$(GO_LDFLAGS) -X main.Build=$(nebula_version)' -o $@ $(nebula)/cmd/nebula-cert
 
-# The race detector needs a C compiler and does not exist for every platform.
+# The tests run twice, because those that count allocations are skipped with the race
+# detector. It needs a C compiler and does not exist for every platform.
 test: $(vendor_stamp)
 	$(GO) vet -mod=vendor ./...
+	$(GO) test -mod=vendor ./...
 	@if reason=$$(CGO_ENABLED=1 $(GO) build -race runtime/race runtime/cgo 2>&1); then \
 		echo "$(GO) test -race ./..."; \
 		CGO_ENABLED=1 $(GO) test -mod=vendor -race ./...; \
 	else \
-		echo "WARNING: testing WITHOUT the race detector, it does not work here:" >&2; \
+		echo "WARNING: no tests with the race detector, it does not work here:" >&2; \
 		printf '%s\n' "$$reason" >&2; \
-		echo "$(GO) test ./..."; \
-		$(GO) test -mod=vendor ./...; \
 	fi
 
 test-nebula:

@@ -73,6 +73,41 @@ func TestApplyRotation(t *testing.T) {
 	}
 }
 
+// A reload in the middle of a call must not affect the packets that are still to come.
+func TestApplyDuringOneCall(t *testing.T) {
+	k1, k2 := testKey(t, 0), testKey(t, 1)
+	for name, write := range map[string]func(*env) error{
+		"handshake with junk": func(e *env) error { return e.conn.WriteTo(handshake1(), peer) },
+		"batch": func(e *env) error {
+			_, err := e.conn.WriteBatch([][]byte{{1}, testPacket(), {1}, relayed(testPacket())},
+				[]netip.AddrPort{peer, peer, peer, peer})
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t, testSettings([]*codec.Key{k1}))
+			e.socket.writeErr = func(n int) error {
+				if n == 1 {
+					e.tr.Apply(testSettings([]*codec.Key{k2}))
+				}
+				return nil
+			}
+			if err := write(e); err != nil {
+				t.Fatal(err)
+			}
+			sent := e.socket.take()
+			if len(sent) < 3 {
+				t.Fatalf("%d packets", len(sent))
+			}
+			for _, s := range sent {
+				e.open(k1, s.data)
+			}
+			e.conn.WriteTo(testPacket(), peer)
+			e.open(k2, e.socket.take()[0].data)
+		})
+	}
+}
+
 func TestApplyAddresses(t *testing.T) {
 	key := testKey(t, 0)
 	keys := []*codec.Key{key}
