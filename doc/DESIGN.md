@@ -669,7 +669,8 @@ Exactly one file must have the key `bok`, whatever its value is. A file that is 
 under several names, for example through symbolic links, counts once.
 
 The path must lead to a regular file or a directory. A pipe is refused before Nebula's
-loader reads it, because the files are read twice.
+loader reads it, because the files are read twice. `bok ctl -config` refuses it as well. A
+pipe inside a directory is not detected: like Nebula, Bok waits for it.
 
 ### 4.2 The options
 
@@ -731,7 +732,7 @@ alphabetical order, the options in the order of the table in section 4.2, key fi
 `FILE` is an absolute path, `LINE` a line number, `NAME` the option, with the prefix
 `junk.` where it applies. `LINE` is the line of the value. For an unknown option it is the
 line of its name, and for a missing option or a wrong combination the line of the name of
-the section.
+the section it belongs to, `bok` or `junk`.
 
 | Text | Case |
 |---|---|
@@ -776,7 +777,8 @@ This includes the log, and with it the messages of Nebula.
 
 Not hidden are a key wrapped over several lines or in `!!binary`, up to 7 characters of a key
 without prefix in an error of the decoder, a key inside a PEM block, the reply to `reload`
-through Nebula's SSH server, and the text of a Go panic.
+through Nebula's SSH server, the text of a Go panic, and a key without prefix that was
+entered as a flag on the command line.
 
 ## 5. Program
 

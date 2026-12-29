@@ -96,7 +96,8 @@ class T:
         except subprocess.TimeoutExpired as e:
             self.outputs.append((" ".join(command), (e.stdout or b"") + (e.stderr or b"")))
             raise Abort(f"no end after {timeout} s: {' '.join(command)}") from None
-        self.outputs.append((" ".join(command), r.stdout + r.stderr))
+        # The output of keygen is a key by purpose, the only one of all commands.
+        self.outputs.append((" ".join(command), r.stderr if command[1:] == ("keygen",) else r.stdout + r.stderr))
         r.out, r.err = r.stdout.decode(errors="replace"), r.stderr.decode(errors="replace")
         return r
 

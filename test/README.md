@@ -21,8 +21,8 @@ Debian allows ordinary users by default. They touch neither the interfaces nor t
 the host, and all processes of a test end with it.
 
 Needed are Linux on amd64 or arm64, Python 3.12 or newer, Go (for plain Nebula, which is
-built from the module in `go.mod`), and the packages `iproute2`, `iputils-ping`, `libssl3`
-and `util-linux`. `/dev/net/tun` must be usable by everyone, as usual.
+built from the module in `go.mod`), and the packages `iproute2`, `iputils-ping`, `libssl3`,
+`openssh-client` and `util-linux`. `/dev/net/tun` must be usable by everyone, as usual.
 
 The complete run takes about five minutes, because three tests must wait until nonces
 expire. `-j` sets how much runs at the same time.
@@ -46,11 +46,26 @@ for data races. A race in which only Nebula's code takes part is shown, but is n
 | `config` | the `bok` section and the key file, all error messages |
 | `cli` | command line, control client, status, start and end |
 | `reload` | changes to a running node |
+| `docs` | the instructions in the main README and `doc/examples`, read from there and followed |
 | `perf` | speed, only with `--perf` |
 | `self` | shows that the checks can fail |
 
 After each test, all logs and outputs are searched for the network keys, the derived keys
 and Nebula's private keys, in raw, hexadecimal, base64 and Go notation.
+
+## Limits
+
+The tests judge measured values by these limits, which the project has confirmed:
+
+| Value | Limit |
+|---|---|
+| Interruption after a crash, with a routable public address | 13 s |
+| Interruption after a crash, without one | 22 s |
+| Growth of memory during a flood of foreign packets | 40 MiB |
+| Growth of memory with a full replay cache | 160 MiB |
+| Loss of throughput, direct | 5% (A 2.2) |
+| Loss of throughput, through a relay | 30% |
+| Additional latency | 60 microseconds |
 
 ## Wrong clocks
 
@@ -89,7 +104,7 @@ A is `doc/ARCHITECTURE.md`, D is `doc/DESIGN.md`.
 | Replay to the same node (A 10) | `attack.replay_same_node`, `attack.relay` |
 | Replay to another node, with and without `public_addrs` (A 10, 12) | `attack.replay_other_node`, `attack.replay_other_node_unprotected`, `attack.replay_dead_peer` |
 | Replay after a restart, clocks equal or different (A 10, 12) | `attack.replay_after_restart`, `attack.replay_after_restart_sender_ahead`, `attack.start_clock_behind`, `attack.start_clock_ahead` |
-| Replay after a clock step (A 10, 12) | `attack.clock_step_back`, `attack.clock_step_back_after_expiry` |
+| Replay after a clock step (A 10, 12) | `attack.clock_step_back`, `attack.clock_step_back_after_restart`, `attack.clock_step_back_after_expiry` |
 | Changed headers, spliced bodies, random packets (A 10) | `attack.modified`. Control for the attacks: `self.attacks` |
 | Errors of one node used against another tunnel, shared private address (A 5.6, 10) | `attack.foreign_recv_error`, `attack.foreign_recv_error_shared_address`, `attack.foreign_recv_error_unprotected`. Control: `self.foreign_recv_error` |
 | Recovery after a crash (A 5.6) | `behave.crash_public`, `behave.crash_public_other_phase`, `behave.crash_private`. Control: `self.recovery` |
@@ -101,11 +116,14 @@ A is `doc/ARCHITECTURE.md`, D is `doc/DESIGN.md`.
 | No data race, no crash (A 6) | every test, with a program built by `go build -race`. Control: `self.race_reports` |
 | Flood, bounded memory, limited log (D 3.5, 3.10) | `behave.flood` |
 | Configuration (A 5.9, D 4) | `config.section_errors`, `config.option_errors`, `config.relations`, `config.public_addrs`, `config.key_file`, `config.files`, `config.zero_values` |
-| No secret in any output (D 3.10, 4.4) | `config.misplaced_keys` and the search after every test. Control: `self.secret_search` |
+| No secret in any output, misplaced keys are hidden (D 3.10, 4.4) | `config.misplaced_keys`, `config.bare_keys`, `reload.misplaced_keys` and the search after every test. Control: `self.secret_search` |
+| Certificates, PEM blocks and SSH keys are not hidden (D 4.4) | `config.nothing_else_hidden`, `cli.certificates` |
+| Invalid `stats.path`, control characters in the output (D 5.9) | `config.stats_path`, `reload.stats_path`, `cli.control_characters`. Control: `self.stats_path` |
 | `-test` and warnings (D 5.3, 5.7) | `config.test_mode`, `config.warnings`, `reload.warnings_repeat` |
 | Command line and exit codes (D 5.1) | `cli.arguments`, `cli.keygen`, `cli.exit_codes`, `cli.version_command` |
 | Default paths and control socket (D 5.2, 5.5) | `cli.default_paths`, `cli.default_socket`, `cli.control_client` |
-| `bok-status`, exported counters (D 3.9, 5.6) | `cli.status`, `cli.prometheus` |
+| `bok-status`, also through SSH, exported counters (D 3.9, 5.6) | `cli.status`, `cli.ssh`, `cli.prometheus` |
+| Setup, examples and key change as documented for users | `docs.readme`, `docs.examples` |
 | Reload (A 5.9, D 5.4) | `reload.refused`, `reload.rest_applies`, `reload.settings`, `reload.port_change`, `reload.under_traffic` |
 | Capabilities, systemd, static programs (A 8, D 5.8, 6.2) | `cli.capabilities`, `cli.systemd`, `cli.static_binary` |
 | Throughput and latency (A 2.2) | `perf.direct`, `perf.offloads`, `perf.relayed` |
@@ -121,6 +139,9 @@ A is `doc/ARCHITECTURE.md`, D is `doc/DESIGN.md`.
 - NAT and NAT64 gateways. The address arithmetic for 64:ff9b::/96 is tested by injection.
 - A suspended computer. It is similar to a clock step, but the monotonic clock stops.
 - More than five nodes, and the limit of 4096 addresses in the table of handshakes.
-- `bok-status` through Nebula's SSH server.
+- A key without its prefix that is given as a flag, `bok -KEY`. The flag parser cuts off the
+  `=`, so the error message shows the rest of the key.
+- The accepted gaps in hiding misplaced keys (D 4.4), apart from the 7 characters that the
+  YAML decoder may quote.
 - A program without the socket hook, since it cannot be built from outside. Unit tests cover it.
 - Windows, macOS, FreeBSD, arm64, the Debian package and the systemd service itself.

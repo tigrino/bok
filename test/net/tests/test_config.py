@@ -40,22 +40,18 @@ class Checker:
         self.t.equal(r.err, "", f"{what}: output on stderr")
         return r
 
-    def invalid(self, what, text, path=None):
-        """text is the exact message behind "bok: ". LINE stands for the line of the option
-        or of its value, since the document does not say which. ANY stands for anything."""
+    def invalid(self, what, text, path=None, line=BOK_LINE + 2):
+        """text is the exact message behind "bok: ". LINE stands for the line of the value, of
+        an unknown name, or of the name of the section (section 4.4). By default this is the
+        line behind key_file. ANY stands for anything."""
         r = self.run(path)
         t = self.t
         t.equal(r.returncode, 1, f"{what}: exit code")
         t.check("Traceback" not in r.err and "goroutine" not in r.err, f"{what}: no crash")
         want = re.escape("bok: " + text.replace("FILE", self.path).replace("KEYS", self.keys))
-        lines = "|".join(str(BOK_LINE + i) for i in range(0, 8))
-        want = want.replace("LINE", f"({lines})").replace("ANY", ".+") + r"\n?"
+        want = want.replace("LINE", str(line)).replace("ANY", ".+") + r"\n?"
         t.check(re.fullmatch(want, r.err, re.DOTALL), f"{what}: expected {text!r}, got {r.err.strip()!r}")
         return r
-
-    def line_of(self, r):
-        m = re.search(re.escape(self.path) + r":(\d+): ", r.err)
-        return int(m[1]) if m else None
 
 
 KEYED = "bok:\n  key_file: {keys}\n"
@@ -70,16 +66,21 @@ def section_errors(t):
     for name, text in (("empty", "bok:\n"), ("null", "bok: null\n"), ("list", "bok: [1]\n"), ("text", "bok: yes please\n"),
                        ("number", "bok: 5\n"), ("false", "bok: false\n"), ("empty text", 'bok: ""\n')):
         c.section(text)
-        r = c.invalid(f"{name} as section", "FILE:LINE: bok: must be a mapping")
-        t.equal(c.line_of(r), BOK_LINE, f"line number for {name}")
+        c.invalid(f"{name} as section", "FILE:LINE: bok: must be a mapping", line=BOK_LINE)
+    c.section("bok:\n  - 1\n")
+    c.invalid("list on the next line", "FILE:LINE: bok: must be a mapping", line=BOK_LINE + 1)
     c.section("bok: {}\n")
-    c.invalid("empty mapping", "FILE:LINE: bok.key_file: missing")
+    c.invalid("empty mapping", "FILE:LINE: bok.key_file: missing", line=BOK_LINE)
+    c.section("bok:\n\n  # comment\n  padding_max: 1\n")
+    c.invalid("other options only", "FILE:LINE: bok.key_file: missing", line=BOK_LINE)
     c.section(KEYED + "  keyfile: x\n")
-    t.equal(c.line_of(c.invalid("unknown option", "FILE:LINE: bok.keyfile: unknown option")), BOK_LINE + 2, "line number")
+    c.invalid("unknown option", "FILE:LINE: bok.keyfile: unknown option")
+    c.section(KEYED + "  keyfile:\n    x\n")
+    c.invalid("unknown option, value on the next line", "FILE:LINE: bok.keyfile: unknown option")
     c.section(KEYED + "  plain: true\n")
     c.invalid("an option to run without the disguise", "FILE:LINE: bok.plain: unknown option")
     c.section(KEYED + "  zz: 1\n  aa: 1\n  max_datagram: 1\n")
-    c.invalid("the first of two unknown options by alphabet, before wrong values", "FILE:LINE: bok.aa: unknown option")
+    c.invalid("the first of two unknown options by alphabet, before wrong values", "FILE:LINE: bok.aa: unknown option", line=BOK_LINE + 3)
     c.section(KEYED + "  junk: {count: 1}\n")
     c.invalid("unknown option in junk", "FILE:LINE: bok.junk.count: unknown option")
     for name in ("Key_File", "a" * 33, "a b", "käse", c.key.text, '"a\\nb"'):
@@ -106,15 +107,16 @@ def option_errors(t):
         line = BOK_LINE + (3 if before else 2)
         for value in ("1000.0", '"100"', "", "null", "true", "ten", "[100]", "{a: 100}", ".inf", "2026-01-01"):
             c.section(text.format(name, value))
-            r = c.invalid(f"{full}: {value or 'nothing'}", f"FILE:LINE: bok.{full}: must be an integer")
-            t.equal(c.line_of(r), line, f"line number for {full}")
+            c.invalid(f"{full}: {value or 'nothing'}", f"FILE:LINE: bok.{full}: must be an integer", line=line)
         for value in (lo - 1, hi + 1, -(10**9), 10**12, 2**63 - 1, -(2**63), 2**64 - 1):
             c.section(text.format(name, value))
-            c.invalid(f"{full}: {value}", f"FILE:LINE: bok.{full}: must be between {lo} and {hi}")
-        # The YAML library reads numbers beyond 64 bits as floats, so both messages are right.
+            c.invalid(f"{full}: {value}", f"FILE:LINE: bok.{full}: must be between {lo} and {hi}", line=line)
+        c.section(text.format(name, "\n      x"))
+        c.invalid(f"{full}: value on the next line", f"FILE:LINE: bok.{full}: must be an integer", line=line + 1)
+        # YAML reads numbers beyond 64 bits as floats.
         for value in (2**64, -(2**63) - 1):
             c.section(text.format(name, value))
-            c.invalid(f"{full}: {value}", f"FILE:LINE: bok.{full}: must be ANY")
+            c.invalid(f"{full}: {value}", f"FILE:LINE: bok.{full}: must be an integer", line=line)
         for value in (lo, hi):
             # The other end of the range moves along, so that minimum and maximum fit.
             more = ("\n    " + (name.replace("min", "max") if "min" in name else name.replace("max", "min")) + f": {value}"
@@ -124,10 +126,10 @@ def option_errors(t):
             c.valid(f"{full}: {value}")
     for value, wrong in (("5", "a string"), ("", "a string"), ("[a]", "a string"), ("{a: b}", "a string"), ("true", "a string")):
         c.section(f"bok:\n  key_file: {value}\n")
-        c.invalid(f"key_file: {value}", f"FILE:LINE: bok.key_file: must be {wrong}")
+        c.invalid(f"key_file: {value}", f"FILE:LINE: bok.key_file: must be {wrong}", line=BOK_LINE + 1)
     for value in ("keys", "./keys", "~/keys", '""'):
         c.section(f"bok:\n  key_file: {value}\n")
-        c.invalid(f"key_file: {value}", "FILE:LINE: bok.key_file: must be an absolute path")
+        c.invalid(f"key_file: {value}", "FILE:LINE: bok.key_file: must be an absolute path", line=BOK_LINE + 1)
     for value in ("5", "x", "", "null"):
         c.section(KEYED + f"  junk: {value}\n")
         c.invalid(f"junk: {value}", "FILE:LINE: bok.junk: must be a mapping")
@@ -143,16 +145,19 @@ def relations(t):
                        ("size_min: 513", "size"), ("size_max: 63", "size"), ("size_min: 300, size_max: 299", "size")):
         c.section(KEYED + f"  junk: {{{text}}}\n")
         c.invalid(text, f"FILE:LINE: bok.junk: {what}_min is above {what}_max")
+        c.section(KEYED + "  junk:\n    " + text.replace(", ", "\n    ") + "\n")
+        c.invalid(f"{text}, in lines of their own", f"FILE:LINE: bok.junk: {what}_min is above {what}_max")
     c.section(KEYED + "  max_datagram: 600\n  junk: {size_max: 601}\n")
-    c.invalid("size above max_datagram", "FILE:LINE: bok.junk.size_max: must be between 52 and 600")
+    c.invalid("size above max_datagram", "FILE:LINE: bok.junk.size_max: must be between 52 and 600", line=BOK_LINE + 3)
     for text in ("count_min: 0, count_max: 0", "count_min: 5", "count_max: 2", "size_min: 512", "size_max: 64"):
         c.section(KEYED + f"  junk: {{{text}}}\n")
         c.valid(text)
     c.section("bok:\n  junk: 1\n  padding_max: x\n  max_datagram: x\n  public_addrs: x\n  key_file: x\n")
-    for option, fixed in (("key_file: must be an absolute path", "key_file: /x"), ("public_addrs: must be a list", "public_addrs: []"),
+    for back, (option, fixed) in enumerate((("key_file: must be an absolute path", "key_file: /x"), ("public_addrs: must be a list", "public_addrs: []"),
                           ("max_datagram: must be an integer", "max_datagram: 1000"), ("padding_max: must be an integer", "padding_max: 0"),
-                          ("junk: must be a mapping", "junk: {}")):
-        c.invalid("the first error in the order of the table", f"FILE:LINE: bok.{option}")
+                          ("junk: must be a mapping", "junk: {}"))):
+        # The options stand in the file in the opposite order.
+        c.invalid("the first error in the order of the table", f"FILE:LINE: bok.{option}", line=BOK_LINE + 5 - back)
         with open(c.path) as f:
             s = f.read()
         t.write("config.yml", re.sub(rf"(?m)^  {fixed.split(':')[0]}: .*$", f"  {fixed}", s))
@@ -176,17 +181,20 @@ def public_addrs(t):
                 "fe80::1%eth0", "[fe80::1%eth0]:1", "[2001:db8::1]", "0.0.0.0", "0.0.0.0:5", "::", "[::]:5", "224.0.0.1", "ff02::1",
                 "[ff02::1]:9", "192.0.2.0/24", " 192.0.2.1", "", ":23817", "::ffff:0.0.0.0", "::ffff:224.0.0.1", c.key.text):
         c.section(KEYED + f'  public_addrs:\n    - 192.0.2.1\n    - "{bad}"\n')
-        r = c.invalid(f"entry {bad[:20]!r}", "FILE:LINE: bok.public_addrs: entry 2 is not an address or address:port")
+        r = c.invalid(f"entry {bad[:20]!r}", "FILE:LINE: bok.public_addrs: entry 2 is not an address or address:port",
+                      line=BOK_LINE + 4)
         t.check(not bad.strip() or len(bad) < 8 or bad not in r.err, "the value is not printed")
-    # The document does not name the message for an entry of another type.
-    for bad in ("5", "null", "[a]", "1.5"):
-        c.section(KEYED + f"  public_addrs: [{bad}]\n")
-        c.invalid(f"entry of another type: {bad}", "FILE:LINE: bok.public_addrs: ANY")
+    for bad in ("5", "null", "~", "[192.0.2.1]", "{a: b}", "1.5", "true", "2026-01-01"):
+        c.section(KEYED + f'  public_addrs: ["192.0.2.1", {bad}]\n')
+        c.invalid(f"entry of another type: {bad}", "FILE:LINE: bok.public_addrs: entry 2 is not an address or address:port")
     dynamic = c.head.replace("port: 23817}", "port: 0}")
     unset = c.head.replace(", port: 23817}", "}")
-    for name, head in (("listen.port 0", dynamic), ("no listen.port", unset)):
+    for name, head in (("listen.port 0", dynamic), ("no listen.port", unset),
+                       ("listen.port 65536, which is 0 in 16 bits", c.head.replace("23817}", "65536}"))):
         c.section(KEYED + '  public_addrs: ["192.0.2.1:5", "192.0.2.1"]\n', head)
         c.invalid(name, "FILE:LINE: bok.public_addrs: entry 2 has no port and listen.port is 0")
+        c.section(KEYED + '  public_addrs:\n    - 192.0.2.1:5\n    - 192.0.2.1:6\n    - 192.0.2.1\n', head)
+        c.invalid(f"{name}, third line", "FILE:LINE: bok.public_addrs: entry 3 has no port and listen.port is 0", line=BOK_LINE + 5)
         c.section(KEYED + '  public_addrs: ["192.0.2.1:5"]\n', head)
         c.valid(f"{name}, all entries with a port")
         c.section(KEYED, head)
@@ -279,6 +287,25 @@ def files(t):
     c.valid("symbolic link to the directory", t.path("link"))
     t.write("d/empty.yml", "")
     c.valid("an additional empty file", t.path("d"))
+    # What Kubernetes makes of a ConfigMap: each file is reachable under several names.
+    t.write("map/..2026_01_01/node.yml", c.head)
+    t.write("map/..2026_01_01/bok.yml", section)
+    os.symlink("..2026_01_01", t.path("map/..data"))
+    for name in ("node.yml", "bok.yml"):
+        os.symlink(f"..data/{name}", t.path(f"map/{name}"))
+    c.valid("ConfigMap with symbolic links", t.path("map"))
+    os.link(t.path("map/..2026_01_01/bok.yml"), t.path("map/hard-link.yml"))
+    c.valid("one file with two names, not only links to it", t.path("map"))
+    t.write("map/zz.yml", section)
+    r = c.run(t.path("map"))
+    t.check(r.returncode == 1 and "bok section in more than one file: " in r.err and t.path("map/zz.yml") in r.err,
+            f"a copy is another file: {r.err!r}")
+    os.mkfifo(t.path("pipe"), 0o600)
+    os.symlink(t.path("pipe"), t.path("link-to-pipe"))
+    for name in (t.path("pipe"), t.path("link-to-pipe"), "/dev/null"):
+        c.invalid("a pipe or device, must not block", f"{name}: not a regular file or directory", name)
+        r = t.run(t.bok, "-config", name, timeout=10)
+        t.equal((r.returncode, r.err), (1, f"bok: {name}: not a regular file or directory\n"), f"{name} without -test")
     c.section(KEYED + "---\nbok: 5\n")
     c.valid("only the first document counts")
     c.section("---\n" + KEYED)
@@ -286,7 +313,7 @@ def files(t):
     c.section("x: &all\n  key_file: {keys}\n  padding_max: 7\nbok:\n  <<: *all\n  max_datagram: 1000\n")
     c.valid("merge key")
     c.section("x: &all\n  key_file: {keys}\n  padding_max: 7000\nbok:\n  <<: *all\n")
-    c.invalid("merge key with a wrong value", "FILE:LINE: bok.padding_max: must be between 0 and 1024")
+    c.invalid("merge key with a wrong value", "FILE:LINE: bok.padding_max: must be between 0 and 1024", line=BOK_LINE + 2)
     c.section("x: &k {keys}\ny: &j {count_min: 1}\nbok: {key_file: *k, junk: *j}\n")
     c.valid("aliases")
     c.section("x: &all {key_file: {keys}}\nbok: *all\n")
@@ -299,23 +326,155 @@ def files(t):
     c.invalid("not a mapping", "FILE: yaml: ANY")
 
 
-@test(secs=3, namespace=False)
+def hidden(t, what, text, expected=False, body=None):
+    """After bok1: nothing but (hidden) may follow, not even the first characters of the key.
+    body is a key without prefix. The YAML decoder may quote 7 characters of it (section 4.4)."""
+    if body:
+        t.check(body[:8] not in text and body[-8:] not in text, f"{what}: more than 7 characters of a bare key were printed")
+        if expected:
+            t.check("(hidden)" in text, f"{what}: the output shows that a key was hidden: {text[-300:]!r}")
+        return
+    t.equal(sorted(set(re.findall(r"bok1:(?!\(hidden\)).{0,2}", text))), [], f"{what}: a part of a key was printed")
+    if expected:
+        t.check("bok1:(hidden)" in text, f"{what}: the output shows that a key was hidden: {text[-300:]!r}")
+
+
+def misplaced(k, keyed):
+    """Configurations with a key in the wrong place: name, text of the section, and whether
+    the YAML decoder is known to quote it. k may be a key without prefix as well."""
+    return [("as section", f"bok: {k}\n", False), ("list as section", f'bok: ["{k}"]\n', False),
+            ("key instead of file", f"bok:\n  key_file: {k}\n", False), ("list as key_file", f'bok:\n  key_file: ["{k}"]\n', False),
+            ("unknown option", keyed + f"  key: {k}\n", False), ("name of an option", keyed + f"  {k}: 1\n", False),
+            ("split name", keyed + f"  {k[:4]}: {k[5:]}\n", False), ("number", keyed + f"  padding_max: {k}\n", False),
+            ("address", keyed + f'  public_addrs: ["{k}"]\n', False), ("instead of the list", keyed + f"  public_addrs: {k}\n", False),
+            ("junk", keyed + f'  junk: "{k}"\n', False), ("count", keyed + f'  junk: {{count_min: "{k}"}}\n', False),
+            ("template", f"bok: {{{{ {k} }}}}\n", True), ("template as value", f"bok:\n  key_file: {{{{ {k} }}}}\n", True),
+            ("line of its own", f"{k}\n", False), ("name in the root", f"{k}: 1\n" + keyed + f"{k}: 2\n", True),
+            ("name twice", keyed + f"  {k}: 1\n  {k}: 1\n", True), ("tag", keyed + f"  padding_max: !{k} 5\n", False),
+            ("alias", keyed + f"  junk: *{k}\n", False), ("not closed", keyed + f'  junk: "{k}\n', False),
+            ("key file as name", f'bok:\n  key_file: "/{k}"\n', True)]
+
+
+@test(secs=4, namespace=False)
 def misplaced_keys(t):
-    """A network key in any wrong place is never printed"""
+    """A network key in any wrong place is hidden in every output"""
     c = Checker(t)
     k = c.key.text
-    # The harness searches all outputs. YAML errors may show 7 characters, which it permits.
-    # An absolute path is printed, section 4.4, so a key behind a slash is not among the cases.
-    for text in (f"bok: {k}\n", f'bok: ["{k}"]\n', f"bok:\n  key_file: {k}\n", f'bok:\n  key_file: ["{k}"]\n', KEYED + f"  key: {k}\n",
-                 KEYED + f"  {k[:4]}: {k[5:]}\n", KEYED + f"  padding_max: {k}\n",
-                 KEYED + f'  public_addrs: ["{k}"]\n', KEYED + f"  public_addrs: {k}\n", KEYED + f'  junk: "{k}"\n',
-                 KEYED + f'  junk: {{count_min: "{k}"}}\n'):
+    keyed = KEYED.replace("{keys}", c.keys)
+    for name, text, quoted in misplaced(k, keyed):
         c.section(text)
         r = c.run()
-        t.equal(r.returncode, 1, "exit code")
+        t.equal(r.returncode, 1, f"{name}: exit code")
+        t.check(r.err.startswith("bok: "), f"{name}: message on stderr")
+        hidden(t, name, r.out + r.err, quoted)
     t.write("config.yml", k + "\n")
-    r = c.run()
-    t.equal(r.returncode, 1, "the key file as configuration")
+    hidden(t, "the key file as configuration", c.run().err)
+    # Nebula's own options. -test prints the whole configuration.
+    for name, head in (("tun.dev", c.head.replace("disabled: true", f'disabled: true, dev: "{k}"')),
+                       ("unknown section", c.head + f"network_key: {k}\n"), ("name of a section", c.head + f"{k}: {k}\n"),
+                       ("JSON log", c.head + f"logging: {{format: json}}\nextra: [{k}, {{a: {k}}}]\n")):
+        c.section(KEYED, head)
+        r = c.valid(name)
+        hidden(t, name, r.out, True)
+    for name, line in (("log level", f"logging: {{level: {k}}}\n"), ("log format", f"logging: {{format: {k}}}\n"),
+                       ("certificate", f"pki: {{ca: /{k}, cert: /{k}, key: /{k}}}\n")):
+        c.section(KEYED, re.sub(r"(?m)^pki:.*\n", "", c.head) + line if name == "certificate" else c.head + line)
+        r = c.run()
+        t.equal(r.returncode, 1, f"{name}: exit code")
+        hidden(t, name, r.out + r.err, True)
+    for args in ([k], ["-" + k], ["-test", k], ["-config", "/" + k], ["keygen", k], ["ctl", "-" + k], ["ctl", "-socket", "/" + k, "version"],
+                 ["ctl", "-config", "/" + k, "version"], ["-config", "/" + k, "ctl", "version"]):
+        r = t.run(t.bok, *args)
+        t.equal(r.returncode, 1, "exit code with a key as argument")
+        hidden(t, "a key as argument", r.out + r.err)
+
+
+@test(secs=4, namespace=False)
+def bare_keys(t):
+    """A key without its prefix is hidden as well"""
+    c = Checker(t)
+    keyed = KEYED.replace("{keys}", c.keys)
+    for _ in range(4):  # other characters, with + and / in other places
+        key = t.add_key(wire.Key())
+        k = key.text[5:]
+        for name, text, quoted in misplaced(k, keyed):
+            if name == "split name":
+                continue
+            c.section(text)
+            r = c.run()
+            t.equal(r.returncode, 1, f"{name}: exit code")
+            hidden(t, name, r.out + r.err, quoted, k)
+        for name, line in (("value", f"extra: {k}\n"), ("list", f"extra: [{k}, {k}]\n"), ("name", f"{k}: 1\n"),
+                           ("text around it", f'extra: "key={k}, end"\n'), ("several lines", f'extra: "a\\n{k}\\nb"\n'),
+                           ("JSON log", f"logging: {{format: json}}\nextra: {{a: {k}}}\n")):
+            c.section(KEYED, c.head + line)
+            hidden(t, f"{name} in the printed configuration", c.valid(name).out, True, k)
+        # Not as a flag: the parser cuts off the = and prints the rest, see test/README.md.
+        for args in ([k], ["-config", k], ["ctl", "-socket", k, "version"]):
+            r = t.run(t.bok, *args, cwd=t.dir)
+            hidden(t, "a bare key as argument", r.out + r.err, False, k)
+
+
+@test(secs=6, namespace=False)
+def nothing_else_hidden(t):
+    """Certificates, PEM blocks and SSH keys in the printed configuration stay complete"""
+    import base64
+    c = Checker(t)
+
+    def printed(head):
+        """The configuration as Nebula prints it, without the escaped line breaks and indentation."""
+        c.section(KEYED, head)
+        return re.sub(r"\\n *", "\n", c.valid("configuration").out)
+    lengths = set()
+    for n in range(48):  # the last line of a PEM block then has every possible length
+        for f in ("x.crt", "x.key"):
+            if os.path.exists(t.path(f)):
+                os.unlink(t.path(f))
+        r = t.run(t.bok_cert, "sign", "-ca-crt", f"{t.pki}/ca.crt", "-ca-key", f"{t.pki}/ca.key", "-name", "n" * (n + 1),
+                  "-networks", "10.99.0.1/24", "-out-crt", t.path("x.crt"), "-out-key", t.path("x.key"))
+        t.need(r.returncode == 0, f"bok-cert sign: {r.err}")
+        with open(t.path("x.crt")) as f:
+            pem = f.read().strip()
+        lengths.add(len(pem.splitlines()[-2]))
+        head = re.sub(r"cert: [^,]+", lambda _: "cert: " + repr_yaml(pem), c.head).replace(f"{t.pki}/node-alpha.key", t.path("x.key"))
+        t.check(pem in printed(head), f"certificate with a name of {n + 1} characters is complete")
+    t.note(lengths_of_last_line=sorted(lengths))
+    t.check(44 in lengths, "precondition: a last line of 44 characters, as long as a key")
+    ssh = [f"ssh-ed25519 {base64.b64encode(b'\0\0\0\x0bssh-ed25519\0\0\0 ' + os.urandom(32)).decode()} a@example.com",
+           "ecdsa-sha2-nistp256 " + base64.b64encode(b"\0\0\0\x13ecdsa-sha2-nistp256\0\0\0\x08nistp256\0\0\0A" + os.urandom(65)).decode(),
+           "ssh-rsa " + base64.b64encode(b"\0\0\0\x07ssh-rsa\0\0\0\x03\1\0\1\0\0\1\1" + os.urandom(257)).decode()]
+    t.check(any(x.endswith("=") for x in ssh), "precondition: an SSH key that ends with =")
+    out = printed(c.head + "sshd: {enabled: false, authorized_users: [{user: a, keys: [" + ", ".join(repr_yaml(x) for x in ssh) + "]}]}\n")
+    for x in ssh:
+        t.check(x in out, f"public key is complete: {x[:24]}")
+    others = {"sha256": os.urandom(32).hex(), "43 characters without =": "a" * 43, "42 characters and =": "b" * 42 + "=",
+              "text": "a normal sentence = with an equals sign", "path": "/srv/" + "c" * 60}
+    out = printed(c.head + "extra: {" + ", ".join(f"k{i}: {repr_yaml(x)}" for i, x in enumerate(others.values())) + "}\n")
+    for name, x in others.items():
+        t.check(x in out, f"not a key: {name}")
+
+
+def repr_yaml(text):
+    return '"' + text.replace("\n", "\\n") + '"'
+
+
+@test(secs=2, namespace=False)
+def stats_path(t):
+    """An invalid stats.path, which would crash Nebula later, is an error at the start"""
+    c = Checker(t)
+    stats = "stats: {{type: prometheus, listen: 127.0.0.1:0, interval: 10s, path: {}}}\n"
+    for path in BAD_STATS_PATHS:
+        c.section(KEYED, c.head + stats.format(repr_yaml(path)))
+        for args in (["-test"], []):
+            r = t.run(t.bok, *args, "-config", c.path, timeout=10)
+            t.equal((r.returncode, r.err), (1, "bok: stats.path: not a valid path\n"), f"path {path!r}, {args}")
+    for path in ("/metrics", "/", "/a/b"):
+        c.section(KEYED, c.head + stats.format(repr_yaml(path)))
+        c.valid(f"path {path!r}")
+
+
+# No leading slash, wildcards that are open or used twice, a method that is none.
+BAD_STATS_PATHS = ("metrics", "/a{", "/{x}/{x}", "GET  x")
 
 
 @test(secs=2, namespace=False)
@@ -337,13 +496,15 @@ def test_mode(t):
     t.check("subsystem=bok" in r.out, "subsystem=bok")
 
 
-@test(secs=3, namespace=False)
+@test(secs=4)
 def warnings(t):
     """Every warning of DESIGN 5.7 appears when it should, and only then"""
+    # In a namespace, so that no name is really looked up.
     c = Checker(t)
     text = {"public": "bok.public_addrs is not set on a lighthouse or relay, handshakes copied from other nodes will be answered",
             "port": "listen.port 4242 is known as the port of Nebula, use another one",
             "send": 'listen.send_recv_error is not \\"always\\", recovery after a crash takes longer',
+            "names": "static_host_map contains host names, their DNS queries are not disguised",
             "accept": 'listen.accept_recv_error is not \\"always\\", recovery after a crash takes longer'}
 
     def case(what, head, *expected, bok=KEYED):
@@ -359,11 +520,15 @@ def warnings(t):
     case("lighthouse", lh, "public")
     case("lighthouse with public_addrs", lh, bok=KEYED + "  public_addrs: [192.0.2.1]\n")
     case("relay", h + "relay: {am_relay: true}\n", "public")
+    for value, warn in (('"node.example.com:23817"', 1), ('"192.0.2.10:23817", "node.example.com:23817"', 1), ('"localhost:23817"', 1),
+                        ('"192.0.2.10:23817", "[2001:db8::1]:23817"', 0)):
+        case(f"static_host_map: {value}", h.replace('"192.0.2.10:23817"', value), *["names"] * warn)
+    case("port beyond 16 bits", h.replace("23817}", f"{65536 + 4242}}}"), "port")
     case("port", h.replace("23817}", "4242}"), "port")
     for value, warn in (("always", 0), ("never", 1), ("private", 1), ("true", 0), ("yes", 0), ("false", 1), ("no", 1)):
         for name in ("send", "accept"):
             case(f"{name}_recv_error: {value}", h.replace("23817}", f"23817, {name}_recv_error: {value}}}"), *[name] * warn)
-    case("everything at once", lh.replace("23817}", "4242, send_recv_error: never, accept_recv_error: never}"), *text)
+    case("everything at once", lh.replace('"192.0.2.10:23817"', '"node.example.com:23817"').replace("23817}", "4242, send_recv_error: never, accept_recv_error: never}"), *text)
 
 
 @test(secs=12)

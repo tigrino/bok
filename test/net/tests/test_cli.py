@@ -65,7 +65,6 @@ def keygen(t):
     t.write("keys", t.run(t.bok, "keygen").stdout + t.run(t.bok, "keygen").stdout, 0o640)
     c.section(KEYED)
     c.valid("two generated keys as key file")
-    t.outputs.clear()  # keygen is the one command whose output is a secret
 
 
 @test(secs=1, namespace=False)
@@ -74,6 +73,10 @@ def static_binary(t):
     for path in (t.bok, t.bok_cert):
         with open(path, "rb") as f:
             head = f.read(4096)
+            race = b"-race=true" in f.read()
+        if race:  # the race detector needs the C library, such a build is never published
+            t.note(built_with_race_detector=os.path.basename(path))
+            continue
         t.need(head[:5] == b"\x7fELF\x02", f"{path} is a 64-bit ELF program")
         at, size, count = struct.unpack_from("<Q", head, 32)[0], *struct.unpack_from("<HH", head, 54)
         kinds = {struct.unpack_from("<I", head, at + i * size)[0] for i in range(count)}
@@ -99,6 +102,15 @@ def control_client(t):
         t.check(r.returncode == 0 and "bok-status" in r.out and "list-hostmap" in r.out, f"ctl {args} lists the commands")
     r = n.ctl("nonsense")
     t.check(r.returncode == 1 and "nonsense" in r.err and r.out == "", f"unknown command: {r.returncode} {r.err!r}")
+    # -- behind the command ends the search for -socket and -config.
+    r = t.run(bok, "ctl", "-socket", n.socket, "bok-status", "--", "-socket", "/run/none.sock", "-config", "/nonexistent")
+    t.check(r.returncode == 0 and "bok.nonces" in r.out, f"flags behind -- are operands: {r.returncode} {r.err!r}")
+    r = t.run(bok, "ctl", "-socket", n.socket, "bok-status", "-socket", "/run/none.sock")
+    t.equal(r.returncode, 1, "without --, the last -socket counts")
+    r = n.ctl("log-level", "nonsense")
+    t.check(r.returncode == 1 and r.err and r.out == "", f"refusal as text: {r.out!r} {r.err!r}")
+    r = n.ctl("log-level", "-json", "nonsense")
+    t.check(r.returncode == 1 and r.err == "" and isinstance(json.loads(r.out or "0"), dict), f"refusal as JSON: {r.out!r} {r.err!r}")
     r = n.ctl("version", "-nonsense")
     t.check(r.returncode == 1 and r.err, f"unknown flag of a command: {r.err!r}")
     t.write("off.yml", json.dumps({"local_api": {"control": {"enabled": False, "socket": n.socket}}}))
@@ -305,3 +317,94 @@ def version_command(t):
     t.check(want[1] in lab.L.ctl("version").out, f"{lab.L.ctl('version').out!r} contains {want[1]!r}")
     t.equal(lab.L.stop(signal.SIGINT), 0, "exit code after SIGINT")
     t.check(lab.L.grep("Goodbye"), "Goodbye")
+
+
+@test(secs=6)
+def ssh(t):
+    """bok-status through Nebula's SSH server gives the same as bok ctl"""
+    lab = Lab(t, "L")
+    n = lab.L
+    for name in ("host", "user"):
+        r = t.run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "test", "-f", t.path(name))
+        t.need(r.returncode == 0, f"ssh-keygen: {r.err}")
+    with open(t.path("user.pub")) as f:
+        n.config["sshd"] = {"enabled": True, "listen": "127.0.0.1:2222", "host_key": t.path("host"),
+                            "authorized_users": [{"user": "operator", "keys": [f.read().strip()]}]}
+    n.start()
+
+    def remote(*command):
+        return t.run("ip", "netns", "exec", "L", "ssh", "-F", "/dev/null", "-p", "2222", "-i", t.path("user"), "-o", "BatchMode=yes",
+                     "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+                     "-o", "LogLevel=ERROR", "operator@127.0.0.1", *command)
+    r = remote("bok-status")
+    t.equal((r.returncode, r.out.replace("\r", "").strip()), (0, n.ctl("bok-status").out.strip()), "text")
+    r = remote("bok-status", "-json")
+    t.equal((r.returncode, json.loads(r.out)), (0, n.status()), "JSON")
+    t.check("bok-status" in remote("help").out, "the help lists the command")
+
+
+@test(secs=8)
+def certificates(t):
+    """bok ctl prints certificates completely, whatever the length of their last line"""
+    lab = Lab(t, "LA").start()
+    n = lab.A
+    t.need(lab.connected(n, lab.L), "the nodes reach each other")
+    lengths = set()
+    for size in range(1, 49):
+        r = t.run(t.bok_cert, "sign", "-ca-crt", f"{t.pki}/ca.crt", "-ca-key", f"{t.pki}/ca.key", "-name", "n" * size,
+                  "-networks", "10.99.0.1/24", "-out-crt", t.path(f"{size}.crt"), "-out-key", t.path(f"{size}.key"))
+        t.need(r.returncode == 0, f"bok-cert sign: {r.err}")
+        with open(t.path(f"{size}.crt")) as f:
+            pem = f.read().strip()
+        if len(pem.splitlines()[-2]) in lengths:
+            continue
+        lengths.add(len(pem.splitlines()[-2]))
+        n.config["pki"].update(cert=t.path(f"{size}.crt"), key=t.path(f"{size}.key"))
+        n.write()
+        t.equal(n.ctl("reload").returncode, 0, "reload with another certificate")
+        t.equal(n.ctl("print-cert", "-raw").out.strip(), pem, f"print-cert -raw, last line of {len(pem.splitlines()[-2])} characters")
+        for flag in ("-json", "-raw"):
+            t.equal(n.ctl("print-cert", flag).stdout, n.ctl("print-cert", flag, client=t.nebula).stdout, f"print-cert {flag} as in Nebula")
+    t.note(lengths_of_last_line=sorted(lengths))
+    t.check(44 in lengths, "precondition: a last line of 44 characters, as long as a key")
+
+
+# Commands for a terminal: change the title, delete the screen, colours in the 8-bit form, DEL.
+HOSTILE = "a\x1b]0;title\x07b\x1b[2Jc\u009b31md\x7fe\rf\bg"
+
+
+def controls(output):
+    """Control characters except newline and tab, which a terminal could obey."""
+    return sorted({hex(ord(c)) for c in output.decode(errors="replace") if c not in "\n\t" and (ord(c) < 32 or 127 <= ord(c) < 160)})
+
+
+@test(secs=6)
+def control_characters(t):
+    """The name of a hostile peer cannot send commands to the terminal of an administrator"""
+    r = t.run(t.bok_cert, "sign", "-ca-crt", f"{t.pki}/ca.crt", "-ca-key", f"{t.pki}/ca.key", "-name", HOSTILE,
+              "-networks", "10.99.0.1/24", "-out-crt", t.path("h.crt"), "-out-key", t.path("h.key"))
+    t.need(r.returncode == 0, f"a certificate with such a name: {r.err}")
+    lab = Lab(t, "LA")
+    lab.A.config["pki"].update(cert=t.path("h.crt"), key=t.path("h.key"))
+    lab.start()
+    t.need(lab.connected(lab.A, lab.L), "the nodes reach each other")
+    raw, replaced = set(), 0
+    for command in (["list-hostmap"], ["print-cert", lab.A.vpn], ["print-tunnel", lab.A.vpn], ["query-lighthouse", lab.A.vpn],
+                    ["list-lighthouse-addrmap"], ["print-relays"], ["bok-status"]):
+        for flags in ([], ["-json"], ["-pretty"]):
+            raw.update(controls(lab.L.ctl(*command, *flags, client=t.nebula).stdout))
+            r = lab.L.ctl(*command, *flags)
+            t.equal(controls(r.stdout + r.stderr), [], f"control characters in the output of {command[0]} {flags}")
+            replaced += r.out.count("\ufffd")
+    t.note(controls_from_plain_client=sorted(raw), replaced=replaced)
+    # Nebula escapes 0x1b itself, but not 0x9b, which means the same as 0x1b and [.
+    t.check("0x9b" in raw, "precondition: Nebula's own client prints characters that a terminal obeys")
+    t.check(replaced > 0, "U+FFFD stands in their place")
+    with open(lab.L.log_path, "rb") as f:
+        log = f.read()
+    t.check(b"title" in log, "precondition: the name is in the log")
+    t.equal(controls(log), [], "control characters in the log")
+    for args in ([HOSTILE], ["-" + HOSTILE], ["-config", "/" + HOSTILE], ["ctl", "-socket", lab.L.socket, HOSTILE],
+                 ["ctl", "-socket", "/" + HOSTILE, "version"]):
+        r = t.run(t.bok, *args)
+        t.equal((r.returncode, controls(r.stdout + r.stderr)), (1, []), "control characters in an error message")

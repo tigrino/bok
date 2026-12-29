@@ -23,7 +23,7 @@ import harness  # noqa: E402
 
 NAMESPACES = ["unshare", "--user", "--map-root-user", "--net", "--mount", "--pid", "--fork",
               "--kill-child", "--mount-proc"]
-TOOLS = ["unshare", "ip", "bridge", "ping", "timeout"]
+TOOLS = ["unshare", "ip", "bridge", "ping", "timeout", "nsenter", "setpriv", "ssh", "ssh-keygen"]
 
 
 def load_tests():
@@ -250,6 +250,10 @@ def main():
     shutil.rmtree(work, ignore_errors=True)
 
     slots = args.jobs or max(2, min(14, (os.cpu_count() or 2) * 3 // 4))
+    with open(args.bok, "rb") as f:
+        if b"-race=true" in f.read():  # such a build is several times slower
+            for t in tests:
+                t.timeout *= 3
     waiting = sorted((t for t in tests for _ in range(args.repeat)), key=lambda t: -t.secs)
     alone = [t for t in waiting if t.cost > 50]
     waiting = [t for t in waiting if t.cost <= 50]

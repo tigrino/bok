@@ -11,6 +11,7 @@ import (
 	"github.com/slackhq/nebula/commands"
 	"github.com/slackhq/nebula/config"
 	"github.com/slackhq/nebula/localapi"
+	bokconfig "github.com/tigrino/bok/internal/config"
 )
 
 const ctlUsage = `Usage: bok ctl [-config PATH] [-socket PATH] COMMAND [ARGUMENTS]
@@ -105,6 +106,10 @@ func splitLine(fs *flag.FlagSet, args []string) ([]string, error) {
 // configuredSocket returns the control socket that a node with this configuration uses.
 func configuredSocket(path string) (string, error) {
 	if path != "" {
+		// Reading a pipe could wait forever.
+		if err := bokconfig.CheckPath(path); err != nil {
+			return "", err
+		}
 		return socketFrom(path, true)
 	}
 	path, err := defaultConfigPath()

@@ -46,6 +46,7 @@ class Target:
 
     def start(self, wait=0):
         """Packets stamped in the second of the start are rejected, so that one must pass."""
+        self.started = time.time()
         self.node.start()
         time.sleep(1.1 + wait)
 
@@ -175,8 +176,10 @@ def time_check(t):
     x.expect("time 0", [x.seal(age=time.time())], time=1)
     x.expect("the last possible time", [x.seal(age=time.time() - 0xFFFFFFFF)], time=1)
     x.expect("2 s old, after the start", [x.seal(age=2)], opened=1)
-    x.expect("20 s old, before the start", [x.seal(age=20)], time=1)
-    x.expect("decoy with a wrong time", [x.seal(b"", kind=2, age=-200), x.seal(b"", kind=2, age=20)], time=2)
+    before = time.time() - x.started + 2
+    t.need(before < 100, "the node has not been running for long")
+    x.expect("from 2 s before the start", [x.seal(age=before)], time=1)
+    x.expect("decoys with a wrong time", [x.seal(b"", kind=2, age=-200), x.seal(b"", kind=2, age=before + 5)], time=2)
     wrong = x.node.grep("Dropped a packet with a wrong time")
     early = x.node.grep("Dropped a packet from before the start")
     t.equal((len(wrong), len(early)), (1, 1), "log lines about wrong times and about the start")

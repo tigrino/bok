@@ -720,7 +720,7 @@ namespaces: a lighthouse, two nodes, a relay and an attacker. It is not project 
 | Replay directly after a restart | No reply if clocks agree. 1 reply if the sender's clock is 60 s ahead |
 | Node started with a clock 60 s wrong, corrected afterwards | No reply to replayed packets, peers connect |
 | Replay of 17 captured packets to a dead peer, to another node without `public_addrs` | 15 replies, one per handshake copy. None when repeated |
-| Replay after the clock was set back | No reply for a step of 5 s. 1 reply for a large step after the nonces had expired (tolerance shortened to 5 s for the test) |
+| Replay after the clock was set back | No reply for a step of 5 s on a node that has been running for a while. 1 reply per handshake copy for a large step after the nonces had expired, and for any step shortly after a start |
 | Two nodes with `public_addrs`, packets replayed to the other one | No reply |
 | Crash recovery | See section 5.6 |
 | Key rotation by reload, under traffic | No loss, longest gap 0.06 s |
@@ -811,8 +811,12 @@ Accepted for now:
   that lists the same private address as the intended receiver
 - the same from a node that restarted within the last two minutes, if the sender's
   clock is ahead of the node's
-- the same after a node's clock was set back. If the sender's clock is ahead of the
-  node's, a step of a few seconds can be enough
+- the same after a node's clock was set back, for a small step only shortly after a
+  start. If the sender's clock is ahead of the node's, a step of a few seconds can be
+  enough
+- in the three cases above, the node can also send its packets for the copied peer to the
+  address of the attacker until the tunnel recovers, 11 seconds in one test. This
+  interrupts the tunnel. The attacker receives only encrypted packets
 - an active attacker on the path, who can hold back a packet and deliver it first
   from another address. As in plain Nebula, the tunnel then follows to that address
 - Nebula's other listeners, such as the lighthouse DNS server, which Bok does not cover

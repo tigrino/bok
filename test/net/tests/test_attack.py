@@ -202,15 +202,39 @@ def start_clock_ahead(t):
 
 @test(secs=16)
 def clock_step_back(t):
-    """A clock that is set back by 5 s or 60 s does not make copies valid again"""
+    """A clock that is set back by 5 s or 60 s does not make packets valid that were accepted before"""
     lab = Lab(t)
     lab.B.offset = 0
     lab.start()
+    # Packets stamped in the second of the start are rejected, so the cache does not know
+    # them. clock_step_back_after_restart covers those.
+    time.sleep(1.2)
     packets = record(lab, lab.A, lab.B)
     for step in (-5, -60, 0):
         lab.B.set_clock(step)
         t.equal(len(lab.attack(lab.B, packets)), 0, f"replies with the clock at {step} s")
     t.check(len(lab.A.ping(lab.B, 2)) > 5, "the tunnel survived the steps")
+
+
+@test(secs=16)
+def clock_step_back_after_restart(t):
+    """The accepted gap: a restart empties the cache, then the clock is set back by 20 s. The
+    calculated start moves back as well. One reply per handshake copy, only once"""
+    lab = Lab(t)
+    lab.B.offset = 0
+    lab.start()
+    packets = record(lab, lab.A, lab.B)
+    copies = handshakes(lab, packets)
+    t.need(copies, "the recording contains a handshake")
+    restart(lab, lab.B)
+    t.equal(len(lab.attack(lab.B, packets)), 0, "replies after the restart")
+    log = len(lab.B.log())
+    lab.B.set_clock(-20)
+    first, second = len(lab.attack(lab.B, packets)), len(lab.attack(lab.B, packets))
+    t.note(handshake_copies=copies, replies=first, replies_to_second_attempt=second,
+           tunnels_moved_to_attacker=len(lab.B.grep("Host roamed.*newAddr=" + re.escape(lab.attacker), log)))
+    t.check(first <= copies, f"{first} replies to {copies} copies of handshakes")
+    t.equal(second, 0, "replies to the second attempt")
 
 
 @test(secs=268, timeout=330, cost=0)

@@ -566,7 +566,7 @@ func TestPipeAsConfig(t *testing.T) {
 	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
 		t.Skip("cannot create a named pipe:", err)
 	}
-	for _, args := range [][]string{{"-config", pipe}, {"-test", "-config", pipe}} {
+	for _, args := range [][]string{{"-config", pipe}, {"-test", "-config", pipe}, {"ctl", "-config", pipe, "help"}} {
 		stdout, stderr, code := bok(t, args...)
 		if code != 1 || stdout != "" || stderr != "bok: "+pipe+": not a regular file or directory\n" {
 			t.Errorf("exit code %d, stdout %q, stderr %q", code, stdout, stderr)

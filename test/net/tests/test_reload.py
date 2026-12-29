@@ -3,11 +3,18 @@ import json
 import os
 import signal
 import time
+import urllib.request
 
 import wire
 from harness import test
 from lab import Lab
+from test_config import BAD_STATS_PATHS, hidden, misplaced
 from test_inject import Target, data, unknown_tunnel
+
+
+def yaml_head(config):
+    """Block style on the top level, so that a section in YAML can follow."""
+    return "".join(f"{k}: {json.dumps(v)}\n" for k, v in config.items())
 
 
 def unchanged(x, what):
@@ -164,5 +171,77 @@ def warnings_repeat(t):
     t.equal(len(n.grep("bok.public_addrs is not set on a lighthouse")), 1, "at the start")
     n.reload()
     t.equal(len(n.grep("bok.public_addrs is not set on a lighthouse")), 2, "after a reload")
+    n.config["static_host_map"] = {"10.99.0.77": ["node.example.com:23817"]}
+    n.reload()
+    t.equal(len(n.grep("static_host_map contains host names")), 1, "a new cause")
+    n.config["static_host_map"] = {}
     lab.public("L").L.reload()
-    t.equal(len(n.grep("bok.public_addrs is not set on a lighthouse")), 2, "after the cause is gone")
+    t.equal(len(n.grep("static_host_map contains host names")), 1, "host names are gone")
+    t.equal(len(n.grep("bok.public_addrs is not set on a lighthouse")), 3, "no more after the cause is gone")
+
+
+@test(secs=8)
+def misplaced_keys(t):
+    """A failed reload never shows a key, neither in the log nor in the answer to bok ctl"""
+    x = Target(t)
+    n, key = x.node, t.add_key(wire.Key())
+    config = {k: v for k, v in n.config.items() if k != "bok"}
+    good = json.dumps(n.config)
+    for name, text, quoted in misplaced(key.text, f"bok:\n  key_file: {n.key_path}\n"):
+        t.write("L.yml", yaml_head(config) + text)
+        since = len(n.log())
+        n.send_signal(signal.SIGHUP)
+        t.wait(lambda: n.grep("level=ERROR", since), 5, f"{name}: the reload fails")
+        r = n.ctl("reload")
+        t.equal(r.returncode, 1, f"{name}: exit code of bok ctl reload")
+        hidden(t, f"{name}, answer", r.out + r.err)
+        hidden(t, f"{name}, log", n.log()[since:], quoted)
+    unchanged(x, "after all failed reloads")
+    t.write("L.yml", good)
+    t.equal(n.ctl("reload").returncode, 0, "a correct reload works afterwards")
+
+
+def fetch(lab, path):
+    """The answer of the statistics server, or the error."""
+    def get():
+        try:
+            return urllib.request.urlopen(f"http://127.0.0.1:9100{path}", timeout=3).read().decode()
+        except OSError as e:
+            return f"error: {e}"
+    return lab.inside("L", get)
+
+
+@test(secs=12)
+def stats_path(t):
+    """An invalid stats.path in a reload is refused, the old one stays, and the node runs on"""
+    x = Target(t)
+    n, lab = x.node, x.lab
+    stats = {"type": "prometheus", "listen": "127.0.0.1:9100", "interval": "1s", "path": "/one"}
+    message = "stats.path is not a valid path, the previous value stays active"
+    # Without statistics before, there is no previous value to return to.
+    n.config["stats"] = {**stats, "path": BAD_STATS_PATHS[0]}
+    n.write()
+    t.equal(n.ctl("reload").returncode, 1, "exit code without a previous path")
+    time.sleep(1.5)
+    t.need(n.proc.poll() is None, "the node runs on after an invalid path without a previous one")
+    n.config["stats"] = stats
+    n.write()
+    t.equal(n.ctl("reload").returncode, 0, "a valid path")
+    t.check(t.wait(lambda: "bok_nonces" in fetch(lab, "/one"), 5, "statistics at the first path"), "statistics at the first path")
+    for bad in BAD_STATS_PATHS:
+        since = len(n.log())
+        n.config["stats"] = {**stats, "path": bad}
+        n.config["logging"]["level"] = "debug" if bad == BAD_STATS_PATHS[0] else "info"
+        n.write()
+        t.equal(n.ctl("reload").returncode, 1, f"path {bad!r}: exit code of bok ctl reload")
+        lines = n.grep(message, since)
+        t.check(len(lines) == 1 and "level=ERROR" in lines[0], f"path {bad!r}: log line {lines}")
+        time.sleep(1.2)
+        t.need(n.proc.poll() is None, f"path {bad!r}: the node runs on")
+        t.check("bok_nonces" in fetch(lab, "/one"), f"path {bad!r}: the old path still answers")
+        t.check(("debug" if bad == BAD_STATS_PATHS[0] else "info") in n.ctl("log-level").out, f"path {bad!r}: the rest was applied")
+    n.config["stats"] = {**stats, "path": "/two"}
+    n.write()
+    t.equal(n.ctl("reload").returncode, 0, "another valid path")
+    t.check(t.wait(lambda: "bok_nonces" in fetch(lab, "/two"), 5, "statistics at the second path"), "statistics at the second path")
+    unchanged(x, "at the end")

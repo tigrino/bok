@@ -23,6 +23,7 @@ def observer_direct(t):
     lab.B.kill()
     lab.A.ctl("close-tunnel", lab.B.vpn, "-local-only")
     lab.A.ping(lab.B, 3, 0.5)
+    lab.capture.stop()  # the nodes still send, and all counts must refer to the same packets
     marks = observer.stranger(lab.capture.packets)
     t.note(**{k.replace(" ", "_"): v for k, v in marks.items()}, datagrams=len(lab.capture.packets))
     t.equal(marks["nebula header"] + sum(len(p.data) <= 1 for p in lab.capture.packets),
@@ -181,6 +182,23 @@ def recovery(t):
     g = gap(ping.join())
     t.note(interruption=round(g, 1))
     t.check(0.2 < g < 4, f"interruption of {g:.1f} s")
+
+
+@test(secs=4)
+def stats_path(t):
+    """Plain Nebula panics with the values that Bok refuses"""
+    from test_config import BAD_STATS_PATHS
+    lab = Lab(t, "L", plain=True)
+    for bad in BAD_STATS_PATHS:
+        lab.L.config["stats"] = {"type": "prometheus", "listen": "127.0.0.1:9100", "interval": "1s", "path": bad}
+        lab.L.start(wait=False)
+        try:
+            code = lab.L.proc.wait(4)
+        except Exception:
+            code = None
+            lab.L.kill()
+        t.check(code not in (None, 0) and "panic" in lab.L.log(), f"path {bad!r}: exit code {code}")
+        os.unlink(lab.L.log_path)
 
 
 @test(secs=6)
