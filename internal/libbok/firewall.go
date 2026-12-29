@@ -15,18 +15,26 @@ import (
 // than half a gigabyte.
 const maxPorts = 1 << 16
 
-func tooManyPorts(c *config.C) bool {
-	ports := 0
+// maxRules limits the number of rules. Nebula appends each one to a text and copies all of it
+// each time.
+const maxRules = 1024
+
+// checkFirewall limits the rules for both directions together.
+func checkFirewall(c *config.C) error {
+	ports, count := 0, 0
 	for _, table := range []string{"firewall.inbound", "firewall.outbound"} {
 		rules, _ := c.Get(table).([]any)
+		if count += len(rules); count > maxRules {
+			return fmt.Errorf("firewall: more than %d rules", maxRules)
+		}
 		for _, r := range rules {
 			rule, _ := r.(map[string]any)
 			if ports += portsOf(rule); ports > maxPorts {
-				return true
+				return fmt.Errorf(`firewall: the port ranges of all rules contain more than %d ports, use "any"`, maxPorts)
 			}
 		}
 	}
-	return false
+	return nil
 }
 
 // portsOf returns how many entries Nebula makes for a rule. It reads the rule as Nebula does

@@ -2005,11 +2005,13 @@ log.
    change nothing. Everything else, also an unknown field, is the error
    `pki: not a JSON object with the texts ca, cert and key`. The message of the JSON decoder is
    not used, because it can quote the input.
-2. `ParseSection`, then `config.C.LoadString` into a new `config.C`. Errors have the form
+2. The text is parsed into `yaml.Node` and checked against the limits of section 12.7, before
+   anything else reads it. A syntax error is left to the next step. Then `ParseSection`, then
+   `config.C.LoadString` into a new `config.C`. Errors have the form
    of section 4.4 with `config` instead of the file: `config:7: bok.junk: must be a mapping`,
    `no bok section in config`, also for an empty text.
 3. The options from `pki` are set. Misplaced keys are hidden (section 4.4). Sections are removed and values checked as in section 12.7.
-   Then `CheckValues`.
+   Then `CheckValues`, then the limits for values in section 12.7.
 4. `ParseKeys`. Errors have the form `keys: line 2: not a bok1 key`, otherwise as for a key file.
 5. The certificates, in the order `ca`, `cert`, `key`. Each option must be a text that contains
    `-----BEGIN`, which is the condition by which Nebula distinguishes a PEM text from a file
@@ -2024,7 +2026,9 @@ log.
 
 `Check` and `Reload` then call `nebula.Main` in test mode with a logger that discards
 everything, because Nebula logs the complete configuration there. For `Check`, this
-configuration still contains the `dns` section, so that Nebula checks it.
+configuration still contains the `dns` section, so that Nebula checks it. In both cases, host
+names in `static_host_map` are replaced by an address with the same port. Nebula would look them up
+otherwise, and the author of a configuration could find out who examines it.
 
 The checked settings are used as they are and never written as text again. YAML does not
 survive this: a quoted key `"<<"` is ordinary text at first, is written without quotes, and
@@ -2059,13 +2063,42 @@ Errors in addition to those of the program, all with the code `config`:
 | Text | Reason |
 |---|---|
 | `listen.host: must be an address, not a name` | Nebula resolves it during the start without a time limit |
-| `config: larger than 4 MiB when its aliases are expanded` | Nebula writes the configuration as text to check it. 80 KB of YAML with many aliases took 1.4 GB |
 | `lighthouse.advertise_addrs: entry N is not address:port` | the same, also in a reload |
-| `firewall: the port ranges of all rules contain more than 65536 ports, use "any"` | Nebula keeps an entry of 0.7 to 2 KB for each port. Both directions count together, and a rule with `ca_name` and `ca_sha` counts twice |
 | `tun.mtu: must be at least 576` | |
 
 `listen.host` may have the value `[::]`, as in Nebula. Names in `static_host_map` are allowed with
-the warning of section 5.7. Nebula resolves them in the background.
+the warning of section 5.7. The running node resolves them in the background, a check does not.
+
+**Limits.** A configuration can come from somebody else, and a small text can cost gigabytes or
+minutes: YAML aliases stand for copies, the decoder compares all names of a mapping with each
+other, and Nebula writes the whole configuration as text to check it. The library therefore
+refuses, with the code `config` unless noted:
+
+| Text | Reason |
+|---|---|
+| `config: larger than 1 MiB` | |
+| `config: larger than 4 MiB when its aliases are expanded` | 80 KB with many aliases took 1.4 GB |
+| `config:LINE: more than 4096 names in one section` | the time grows with the square |
+| `config: too many names in all sections together` | the same |
+| `config:LINE: more than 32 levels` | |
+| `config:LINE: NAME: repeats the name in line N` | the decoder writes a line for each pair. Without `NAME: ` if it could be a key. Comes before errors in the `bok` section |
+| `firewall: the port ranges of all rules contain more than 65536 ports, use "any"` | Nebula keeps an entry of 0.7 to 2 KB for each port. Both directions count together, and a rule with `ca_name` and `ca_sha` counts twice |
+| `firewall: more than 1024 rules` | the time grows with the square |
+| `lighthouse.local_allow_list.interfaces: more than 64 expressions` | |
+| `lighthouse.local_allow_list.interfaces: an expression has more than 256 characters` | a compiled expression can be 20000 times as long as its text |
+| `lighthouse.local_allow_list.interfaces: an expression contains "{", "\p" or "\P"` | the same |
+| `static_host_map: more than 64 addresses for one host` | each attempt of a handshake goes to all of them |
+| `static_host_map: more than 256 host names` | each one is looked up at the interval `static_map.cadence` |
+| `static_map.cadence: must be at least 1s` | only with host names |
+| `handshakes.try_interval: must be at least 10ms` | runs all the time |
+| `firewall.conntrack.routine_cache_timeout: must be 0 or at least 100ms` | the same |
+| `OPTION: must be at least 1s` | `firewall.conntrack.tcp_timeout`, `udp_timeout`, `default_timeout`, `timers.requery_wait_duration` |
+| `OPTION: must be between 0 and 1m` | `punchy.delay`, `punchy.respond_delay` |
+| `OPTION: must be at least 10` | `counters.try_promote`, `counters.requery_every_packets` |
+| `pki: larger than 1 MiB` | code `internal` |
+
+These checks of values come after those of section 5.9, whose texts apply to zero and negative
+values. The program has no such limits, because its configuration comes from the administrator.
 
 With these rules the library opens the VPN socket, short-lived sockets for the list of local
 addresses and for DNS queries, and no listener. It writes no files. `logging` applies as in the
@@ -2096,7 +2129,8 @@ a goroutine can remain for a few seconds after a stop if `static_host_map` conta
 ### 12.9 Log
 
 The log has the format of the program (`logging.level`, `logging.format`) and also contains the
-text of a failed start. Each line passes `Clean`. Writing must never block, because every
+text of a failed start. Each line passes `Clean`. A line longer than 64 KiB is cut and ends with
+` [...]`, because the filter would hold up the node. Writing must never block, because every
 goroutine of the node may log:
 
 1. Before each write, `poll` with a timeout of 0 asks whether the descriptor accepts data. If
@@ -2120,6 +2154,8 @@ the file.
 
 - All texts that come from Nebula, from errors and from certificates pass `Clean` one by one,
   before the JSON is built. The finished JSON is not filtered, because this could damage it.
+- Such a text has at most 4 KiB. A longer one is cut and ends with ` [...]`. A key at the cut is
+  removed as a whole.
 - Only these functions return secrets: `bok_generate_network_key`, `bok_generate_node_keys`,
   `bok_enroll_request` in `state`, and `bok_enroll_open` in `keys` and `pki.key`. These values
   do not pass `Clean`, which would destroy them. The error texts of the functions do.

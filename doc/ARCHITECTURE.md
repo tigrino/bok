@@ -1141,8 +1141,6 @@ Accepted for now:
 - a reload that changes the section `firewall` or the networks of the node replaces the firewall
   while other goroutines read it. This is the same in plain Nebula. No effect has been observed.
   A change of only the network keys does not replace the firewall
-- in the library, a check of a configuration with host names in `static_host_map` can already
-  send DNS queries
 - request and reply of an enrolment are recognisable, and show the name and the public node
   key of the phone to whoever carries them
 - codes that are compared over a channel of the attacker, or not at all

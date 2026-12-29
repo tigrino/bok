@@ -16,7 +16,6 @@ import (
 
 	"github.com/slackhq/nebula/overlay"
 
-	bokconfig "github.com/tigrino/bok/internal/config"
 	"github.com/tigrino/bok/internal/node"
 )
 
@@ -44,12 +43,6 @@ func catch(handle func(text string)) {
 	if p := recover(); p != nil {
 		handle(clean(fmt.Sprintf("internal error: %v", p)))
 	}
-}
-
-// clean makes a text safe that contains parts of a configuration, a certificate or an
-// error of somebody else.
-func clean(text string) string {
-	return string(bokconfig.Clean([]byte(text)))
 }
 
 // Version returns the versions of Bok, Nebula and the interface as JSON.

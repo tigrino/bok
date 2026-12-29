@@ -17,11 +17,16 @@ import (
 	"github.com/slackhq/nebula/config"
 )
 
+const maxPKI = 1 << 20
+
 // parsePKI reads the argument pki. The result has the names of the options in the section
 // of the same name.
 func parsePKI(text string) (map[string]string, error) {
 	if text == "" {
 		return nil, nil
+	}
+	if len(text) > maxPKI {
+		return nil, coded(codeInternal, errors.New("pki: larger than 1 MiB"))
 	}
 	// The message of the decoder is not used, because it can quote the input.
 	refused := coded(codeInternal, errors.New("pki: not a JSON object with the texts ca, cert and key"))

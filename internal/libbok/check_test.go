@@ -7,7 +7,6 @@ import (
 	"os"
 	"reflect"
 	"regexp"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -112,8 +111,8 @@ func TestConfigErrors(t *testing.T) {
 		"bok:\n  junk: 1\n":        "config:2: bok.junk: must be a mapping",
 		with("bok", "{x: 1}"):      "config:1: bok.x: unknown option",
 		"a: [":                     "config: yaml: ",
-		"bok: {}\na: {b: 1, b: 2}": "config: yaml: ",
-		"bok: {public_addrs: [203.0.113.10]}\na: {b: 1, b: 2}": "config: yaml: ",
+		"bok: {}\na: {b: 1, b: 2}": "config:2: b: repeats the name in line 2",
+		"bok: {public_addrs: [203.0.113.10]}\na: {b: 1, b: 2}": "config:2: b: repeats the name in line 2",
 		with("bok", "{public_addrs: [203.0.113.10]}"):          "config:1: bok.public_addrs: entry 1 has no port and listen.port is 0",
 
 		with("listen", "{host: vpn.example.com}"):                               "listen.host: must be an address, not a name",
@@ -168,32 +167,6 @@ func TestFirstError(t *testing.T) {
 	checkFails(t, text(nil), "", bad, "keys", "keys: ")
 	checkFails(t, with("tun", "{routes: 1}"), newNetworkKey(), bad, "ca", "pki.ca")
 	checkFails(t, with("tun", "{routes: 1}"), newNetworkKey(), identity{newIdentity(t).ca, "x", "x"}.pki(), "cert", "pki.cert")
-}
-
-func TestLimitOfExpansion(t *testing.T) {
-	id := newIdentity(t)
-	const want = "config: larger than 4 MiB when its aliases are expanded"
-	for name, config := range map[string]string{
-		"aliases": text(nil) + "a: &a " + strings.Repeat("x", 20000) + "\nb: [" + strings.Repeat("*a,", 20000) + "]\n",
-		"depth":   text(nil) + "a: " + strings.Repeat("{a: ", 5000) + "1" + strings.Repeat("}", 5000) + "\n",
-		"keys":    text(nil) + "a: &a {1: " + strings.Repeat("x", 20000) + "}\nb: [" + strings.Repeat("*a,", 20000) + "]\n",
-	} {
-		t.Run(name, func(t *testing.T) {
-			var before, after runtime.MemStats
-			runtime.ReadMemStats(&before)
-			checkFails(t, config, newNetworkKey(), id.pki(), "config", want)
-			runtime.ReadMemStats(&after)
-			if used := (after.TotalAlloc - before.TotalAlloc) >> 20; used > 200 {
-				t.Errorf("%d MB for a text of %d KB", used, len(config)>>10)
-			}
-		})
-	}
-	// A long list as it occurs in practice.
-	var list strings.Builder
-	for range 5000 {
-		list.WriteString(strings.Repeat("ab", 32) + ",")
-	}
-	checkOK(t, id, with("pki", "{blocklist: ["+list.String()+"]}"))
 }
 
 // TestGatewayWeights uses a sum that is 0 in 32 bits. Nebula panics there on such systems,
@@ -316,6 +289,11 @@ func TestIgnoredEverywhere(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestCheckComputerCalledBok1: an address like bok1:4000 looks like the beginning of a key.
+func TestCheckComputerCalledBok1(t *testing.T) {
+	checkOK(t, newIdentity(t), with("static_host_map", `{10.99.0.1: ["bok1:4000", "vpn-bok1:4000"]}`))
 }
 
 // TestHeader keeps the number of the interface in one step with the header.

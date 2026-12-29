@@ -13,54 +13,6 @@ import (
 	"github.com/slackhq/nebula/config"
 )
 
-// maxExpanded limits the size of a configuration after its YAML aliases were expanded.
-// Nebula writes all of it as text to check it, and needs a multiple of that in memory. A
-// text of 80 KB with many aliases would take more than a gigabyte.
-const maxExpanded = 4 << 20
-
-// checkExpanded must come before everything that prints a part of the configuration.
-func checkExpanded(settings map[string]any) error {
-	if expandedSize(settings, 0, maxExpanded) > maxExpanded {
-		return errors.New("config: larger than 4 MiB when its aliases are expanded")
-	}
-	return nil
-}
-
-// expandedSize estimates the length of value as text. depth is the number of mappings and
-// lists around it, because each of them indents every line. The search ends when the
-// result is above limit.
-func expandedSize(value any, depth, limit int) int {
-	const indent = 4
-	size := indent*depth + 1
-	add := func(key, inner any) bool {
-		size += len(fmt.Sprint(key)) + expandedSize(inner, depth+1, limit-size)
-		return size <= limit
-	}
-	switch v := value.(type) {
-	case map[string]any:
-		for key, inner := range v {
-			if !add(key, inner) {
-				break
-			}
-		}
-	case map[any]any:
-		for key, inner := range v {
-			if !add(key, inner) {
-				break
-			}
-		}
-	case []any:
-		for _, inner := range v {
-			if !add("", inner) {
-				break
-			}
-		}
-	case string:
-		size += len(v)
-	}
-	return size
-}
-
 // removeSections takes out what would open a listener, change the system or is decided by
 // the library, and returns the warnings about it. The maps belong to c alone, so they can
 // be changed in place.
@@ -114,9 +66,6 @@ func checkValues(c *config.C) error {
 		if err != nil || !isAddr(host) {
 			return fmt.Errorf("lighthouse.advertise_addrs: entry %d is not address:port", i+1)
 		}
-	}
-	if tooManyPorts(c) {
-		return fmt.Errorf(`firewall: the port ranges of all rules contain more than %d ports, use "any"`, maxPorts)
 	}
 	// Android would not accept or could not use such a device.
 	if mtu(c) < 576 {

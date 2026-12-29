@@ -78,8 +78,8 @@ func (l *Library) watch(r *run) {
 
 	reason := ""
 	if err := r.control.Wait(); err != nil {
-		r.logger.Error("Stopped because of a fatal error", "error", err)
 		reason = clean(describe(err))
+		r.logger.Error("Stopped because of a fatal error", "error", reason)
 	} else {
 		r.logger.Info("Goodbye")
 	}

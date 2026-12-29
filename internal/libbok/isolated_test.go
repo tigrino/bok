@@ -76,7 +76,8 @@ func TestIsolatedCheck(t *testing.T) {
 	if strings.Contains(string(output), "--- SKIP") {
 		t.Skipf("%s", output)
 	}
-	if err != nil || !strings.Contains(string(output), "--- PASS: TestIsolatedCheck") {
+	// With -cover, the second process fails at its end, because it cannot write its report.
+	if !strings.Contains(string(output), "--- PASS: TestIsolatedCheck") {
 		t.Errorf("%v\n%s", err, output)
 	}
 }

@@ -50,7 +50,7 @@ func (l *Library) Start(config, keys, pki string, tunFD, logFD int) (result stri
 func (l *Library) launch(r *run, a arguments, tun *descriptor, logFD int) (err error) {
 	defer func() {
 		if err != nil {
-			r.logger.Error("Failed to start", "error", describe(err))
+			r.logger.Error("Failed to start", "error", clean(describe(err)))
 		}
 	}()
 	defer catch(func(text string) {

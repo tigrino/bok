@@ -46,6 +46,9 @@ func check(a arguments) (*checked, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := checkText(a.config); err != nil {
+		return nil, coded(codeConfig, err)
+	}
 	c := config.NewC(slog.New(slog.DiscardHandler))
 	bok, err := load(c, a.config)
 	if err != nil {
@@ -65,6 +68,9 @@ func check(a arguments) (*checked, error) {
 		return nil, coded(codeConfig, err)
 	}
 	if err := node.CheckValues(c); err != nil {
+		return nil, coded(codeConfig, err)
+	}
+	if err := checkCost(c); err != nil {
 		return nil, coded(codeConfig, err)
 	}
 	if bok.Keys, err = bokconfig.ParseKeys([]byte(a.keys)); err != nil {
@@ -97,17 +103,18 @@ func load(c *config.C, text string) (*transport.Settings, error) {
 	if loadErr != nil {
 		return nil, fmt.Errorf("config: %w", loadErr)
 	}
-	return bok, checkExpanded(c.Settings)
+	return bok, nil
 }
 
 // test lets Nebula check the configuration. Its log is discarded, because it contains the
-// complete configuration.
+// complete configuration. Nebula would look up the host names in static_host_map, and the
+// author of the configuration could find out who examines it, so it gets addresses instead.
 func (n *checked) test(withDNS bool) error {
 	l := slog.New(slog.DiscardHandler)
 	c := config.NewC(l)
-	c.Settings = n.settings
+	c.Settings, _, _ = withoutHostNames(n.settings)
 	if withDNS && n.dnsSection != nil {
-		c.Settings = maps.Clone(n.settings)
+		c.Settings = maps.Clone(c.Settings)
 		c.Settings["dns"] = n.dnsSection
 	}
 	_, err := nebula.Main(c, true, "", l, nil)

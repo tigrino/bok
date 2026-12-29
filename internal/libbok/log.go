@@ -9,12 +9,14 @@ import (
 	"sync/atomic"
 
 	"golang.org/x/sys/unix"
-
-	bokconfig "github.com/tigrino/bok/internal/config"
 )
 
 // maxLogWrite is what a pipe can take without blocking if poll reports it as writable.
 const maxLogWrite = 4096
+
+// maxLogLine limits a line. The filter needs 50 ms for this length, and Nebula can log a whole
+// list of the configuration at once.
+const maxLogLine = 64 << 10
 
 // logWriter writes the log to a descriptor of the app. Every goroutine of the node may
 // log, so a write must not wait for the reader. What cannot be written at once is lost
@@ -44,7 +46,10 @@ func openLog(fd int) (*logWriter, error) {
 // Write writes one line. It never returns an error, because the logger could do nothing
 // about it.
 func (w *logWriter) Write(line []byte) (int, error) {
-	text := bokconfig.Clean(line)
+	text := cleanBytes(line, maxLogLine)
+	if len(text) == 0 || text[len(text)-1] != '\n' {
+		text = append(text, '\n') // the end was cut off
+	}
 
 	w.mu.Lock()
 	defer w.mu.Unlock()

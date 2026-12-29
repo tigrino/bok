@@ -55,6 +55,6 @@ func TestLimitOfPorts(t *testing.T) {
 	}
 	checkFails(t, above, n.key, n.id.pki(), "config", refused)
 	// Rules for single ports and "any" do not come near the limit.
-	many := strings.Repeat("{port: 80, proto: tcp, host: any}, {port: any, proto: any, host: any}, ", 3000)
+	many := strings.Repeat("{port: 80, proto: tcp, host: any}, {port: any, proto: any, host: any}, ", 256)
 	checkOK(t, n.id, rules(many, many))
 }
