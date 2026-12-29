@@ -14,7 +14,10 @@ type Clock interface {
 	// Now returns the wall clock without a monotonic reading. With one,
 	// time.Time.Sub would use it and hide every change of the clock.
 	Now() time.Time
-	// Uptime is monotonic and counts from any fixed point before New.
+	// Uptime is not affected by changes of the wall clock and never goes back. It counts
+	// from any fixed point before New. Where the system allows it, it includes the time
+	// during which the system sleeps, so that nonces expire together with their packets
+	// and the calculated start of the node does not move.
 	Uptime() time.Duration
 }
 
@@ -27,12 +30,21 @@ type Random interface {
 }
 
 // SystemClock returns the clock of the operating system. Its uptime starts at 0 now.
-func SystemClock() Clock { return systemClock{start: time.Now()} }
+func SystemClock() Clock { return systemClock{newUptime()} }
 
-type systemClock struct{ start time.Time }
+type systemClock struct{ uptimer }
 
-func (systemClock) Now() time.Time          { return time.Now().Round(0) }
-func (c systemClock) Uptime() time.Duration { return time.Since(c.start) }
+func (systemClock) Now() time.Time { return time.Now().Round(0) }
+
+// uptimer is the part of the system clock that depends on the platform.
+type uptimer interface{ Uptime() time.Duration }
+
+// goUptime uses the monotonic clock of Go. On some systems it stops during sleep.
+type goUptime struct{ start time.Time }
+
+func newGoUptime() uptimer { return goUptime{start: time.Now()} }
+
+func (u goUptime) Uptime() time.Duration { return time.Since(u.start) }
 
 // SystemRandom returns the random numbers of the operating system for nonces, and
 // faster ones for sizes and counts, which are visible on the wire anyway.
