@@ -634,6 +634,7 @@ with `logging.RateLimited` and one limiter per line. Nebula's helper adds
 | `recv_error` held | debug | `Held back a recv_error` | `udpAddr` |
 | cache full | warn | `Replay cache is full, dropped the oldest entries` | `dropped` |
 | clock step | warn | `The local clock was changed or the system was suspended` | `seconds` |
+| `LocalAddr` failed | error | `Cannot find out the port of the socket, entries of bok.public_addrs without a port match nothing` | `error`. Only at the start, no limit |
 
 `udpAddr` is the address of the peer, as in Nebula's messages. `seconds` is the time in
 the packet minus the local time, or the size of the step, positive if the clock moved
@@ -717,7 +718,9 @@ port.
 alphabetical order, the options in the order of the table in section 4.2, key file.
 
 `FILE` is an absolute path, `LINE` a line number, `NAME` the option, with the prefix
-`junk.` where it applies.
+`junk.` where it applies. `LINE` is the line of the value. For an unknown option it is the
+line of its name, and for a missing option or a wrong combination the line of the name of
+the section.
 
 | Text | Case |
 |---|---|
@@ -742,17 +745,21 @@ alphabetical order, the options in the order of the table in section 4.2, key fi
 | `key file PATH: line N: repeats the key in line M` | |
 | `key file PATH: more than four keys` | |
 | `key file PATH: no key` | |
+| `key file PATH: line N: ...` | the Go runtime refuses an algorithm, for example in FIPS mode |
 
 An error never contains the value of an option, because somebody may have put the key
 there by mistake. The name of an unknown option is only printed if it consists of at most
 32 characters `a-z`, `0-9` and `_`. Otherwise the text is `FILE:LINE: bok: unknown
 option`.
 
-Nebula loads the files first (section 5.3), so for syntax errors and duplicate keys the
-user sees the message of Nebula's loader, which has the form `FILE: yaml: ...`. The YAML
-decoder can quote the first 7 characters of a value and a repeated mapping key in full.
-If somebody names the key file as the configuration, that shows two characters of the key.
-The same messages reach the log of a running node when a reload fails.
+Nebula loads the files first (section 5.3), so for unreadable files, syntax errors and
+duplicate keys the user sees the message of Nebula's loader, for example
+`FILE: yaml: ...` or `open FILE: permission denied`.
+
+The YAML decoder quotes parts of the file in some errors, which can include a key that was
+put in the wrong place. Bok replaces everything after `bok1:` in its error output by
+`(hidden)`. This is not possible for the line that Nebula itself logs when it cannot read
+the files in a reload.
 
 ## 5. Program
 
@@ -871,7 +878,9 @@ and assigns the copy to `c.Settings`. `c.Settings` is nil after an empty file wa
 - The command line goes to `localapi.Client.InvokeLine` with the program name `bok ctl`.
   Without a command, it is `help`.
 - `-config` and `-socket` are accepted before and after the command.
-- Output goes to stdout and errors to stderr, exit code 0 or 1. A refusal by the node is
+- `--` behind the command ends the search for these two flags.
+- Output goes to stdout and errors to stderr, exit code 0 or 1. A refusal in JSON form goes
+  to stdout, as in Nebula. A refusal by the node is
   printed as received, all other errors with the prefix `bok: `.
 
 The socket belongs to the user of the service and accepts this user and root. Nebula's
@@ -920,6 +929,12 @@ A lighthouse has `lighthouse.am_lighthouse` true, a relay `relay.am_relay`. The
 true returns true.
 
 The warnings appear at the start, with `-test`, and after each successful reload.
+
+Without the attribute, as in Nebula's own command: `Failed to start`, `Error while running`,
+`Stopped because of a fatal error`, `Failed to notify systemd`,
+`Failed to reconfigure logger on reload` and `Goodbye`.
+
+`listen.port` is cut to 16 bits before all checks, as Nebula does it.
 
 ### 5.8 systemd
 
@@ -1002,6 +1017,7 @@ was written.
 | `test-net` | builds, then runs `test/net/run`, the tests with real nodes in network namespaces. Fails if it cannot run them |
 | `deb` | the Debian package in `build/`, built without network access after `vendor` |
 | `clean` | removes `build/` and `vendor/`, nothing else |
+| `help` | lists the targets |
 
 All targets set `CGO_ENABLED=0` (except for the race detector) and `GOTOOLCHAIN=local`,
 return a non-zero exit code on failure, and write only below `build/` and `vendor/`.

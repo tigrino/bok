@@ -8,10 +8,8 @@ find nothing to recognise.
 The name comes from Bok globules, small and dense dark nebulae that block the light
 behind them.
 
-> **Status:** the design is complete and reviewed, and was tried out with a throwaway
-> prototype in a small lab network. It has not been tested in real networks or against
-> real filters. There is no code in this repository yet. The commands and configuration
-> below show how Bok will be used.
+> **Status:** the program is complete and tested in lab networks. It has not been tested
+> in real networks or against real filters yet. No release has been published.
 
 ## Why
 
@@ -73,8 +71,8 @@ it, because Nebula's own keys are not affected.
 
 ## Building
 
-Bok is developed for Linux. The prototype also compiled for Windows, macOS and FreeBSD,
-but has not been run there.
+Bok is developed for Linux. It also compiles for Windows, macOS and FreeBSD, but has not
+been run there.
 
 You need Go 1.27.3 or newer, `make` and `patch`. Debian 13 has a suitable Go version
 in backports.

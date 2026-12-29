@@ -1,7 +1,7 @@
 # Bok architecture
 
 Author: Albert 'Tigr' Zenkoff
-Status: Reviewed. The decisions in section 11 are settled, implementation has not started
+Status: Reviewed, the decisions in section 11 are settled
 Date: 2026-12-29
 
 This document defines what Bok must achieve, reports how Nebula behaves on the wire,
