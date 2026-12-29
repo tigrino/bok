@@ -589,6 +589,9 @@ console program in this phase. Windows has no reload signal, so key rotation the
 `bok ctl reload`. An apt repository can follow later.
 
 **Continuous integration** runs the build, the tests and the package build on every push.
+The repository uses SHA-256 object names. `actions/checkout` supports them from version
+6.0.3, and contributors need Git 2.30 or newer. Cloning, pushing and the Go module tools
+work with this repository. Other GitHub features have not been tested with it.
 
 Bok is published under the MIT licence. The sources of Nebula and the other
 dependencies are not part of the repository, but binaries contain them.
@@ -720,8 +723,8 @@ Taken on 2026-12-29:
 8. **Clocks** of all nodes must agree within 120 seconds.
 9. **Relayed bodies are encrypted**, at a cost of about 18% of relayed throughput in the
    lab.
-10. **SHA-1 repository.** SHA-256 object names are still a preview feature on GitHub and
-    cause problems with some tools.
+10. **SHA-256 repository.** The GitHub repository keeps its SHA-256 object names, although
+    GitHub still calls them a preview feature and some tools do not support them.
 
 ## 12. Remaining exposure
 
