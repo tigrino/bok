@@ -812,6 +812,8 @@ Accepted for now:
 - an active attacker on the path, who can hold back a packet and deliver it first
   from another address. As in plain Nebula, the tunnel then follows to that address
 - Nebula's other listeners, such as the lighthouse DNS server, which Bok does not cover
+- DNS queries for host names in `static_host_map`, which Nebula repeats every 30 seconds
+  by default. Bok logs a warning. Configurations should contain addresses
 
 Avoid port 4242 in Bok deployments.
 

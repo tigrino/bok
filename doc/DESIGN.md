@@ -752,6 +752,7 @@ Nebula loads the files first (section 5.3), so for syntax errors and duplicate k
 user sees the message of Nebula's loader, which has the form `FILE: yaml: ...`. The YAML
 decoder can quote the first 7 characters of a value and a repeated mapping key in full.
 If somebody names the key file as the configuration, that shows two characters of the key.
+The same messages reach the log of a running node when a reload fails.
 
 ## 5. Program
 
@@ -911,6 +912,7 @@ All with `subsystem=bok`. They contain fingerprints, never keys.
 | warn | `listen.port 4242 is known as the port of Nebula, use another one` | |
 | warn | `listen.send_recv_error is not "always", recovery after a crash takes longer` | |
 | warn | `listen.accept_recv_error is not "always", recovery after a crash takes longer` | |
+| warn | `static_host_map contains host names, their DNS queries are not disguised` | |
 
 A lighthouse has `lighthouse.am_lighthouse` true, a relay `relay.am_relay`. The
 `recv_error` options count as "always" under the same rules as in Nebula: the text

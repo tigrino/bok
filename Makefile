@@ -14,9 +14,20 @@ export GOFLAGS := -buildvcs=false
 nebula := github.com/slackhq/nebula
 nebula_version := $(shell sed -n 's|^[[:space:]]*$(nebula) v||p' go.mod)
 
+# The version and the names of the patches end up in shell commands, so other characters
+# are refused. The names are only counted here and never passed to a shell.
+version_chars := A-Za-z0-9.+~_-
+quote = '$(subst ','\'',$(1))'
+ifneq ($(value BOK_VERSION),$(shell printf %s $(call quote,$(value BOK_VERSION)) | tr -cd '$(version_chars)'))
+$(error BOK_VERSION may contain only the characters $(version_chars))
+endif
+ifneq ($(shell find patches -name '*[!A-Za-z0-9._-]*' -exec printf x \;),)
+$(error the file names in patches/ may contain only the characters A-Za-z0-9._-)
+endif
+
 # BOK_VERSION takes precedence, for example in packages. Git is only asked if this
 # directory is itself a checkout, not if it was unpacked inside another one.
-git_version = $(shell git describe --tags --match 'v*' --always --dirty 2>/dev/null | tr -cd 'A-Za-z0-9.+~_-')
+git_version = $(shell git describe --tags --match 'v*' --always --dirty 2>/dev/null | tr -cd '$(version_chars)')
 version := $(patsubst v%,%,$(or $(BOK_VERSION),$(if $(wildcard .git),$(git_version)),0.0.0-unknown))
 
 exe := $(if $(filter windows,$(GOOS)),.exe)

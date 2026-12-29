@@ -67,8 +67,9 @@ it, because Nebula's own keys are not affected.
 - An observer who copies a handshake and sends it within two minutes to a different node
   gets an answer, unless that node has its public address configured. The
   [architecture document](doc/ARCHITECTURE.md) lists this and all other known gaps.
-- Other services of a node, for example Nebula's DNS server on a lighthouse, are not
-  disguised.
+- Other traffic of a node is not disguised, for example Nebula's DNS server on a
+  lighthouse. If `static_host_map` contains a host name, the node looks it up again and
+  again through normal DNS, which reveals the name. Use addresses.
 
 ## Building
 
@@ -113,7 +114,7 @@ Create the certificates and the network key once, on a computer you trust:
 bok-cert ca -name "example-net"
 bok-cert sign -name "lighthouse" -networks "10.99.0.1/24"
 bok-cert sign -name "laptop" -networks "10.99.0.2/24"
-bok keygen > keys
+(umask 077; bok keygen > keys)
 ```
 
 `bok-cert` is Nebula's certificate tool, and the certificates are normal Nebula
