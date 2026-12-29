@@ -11,6 +11,9 @@ removes a file or section.
 | `doc/ARCHITECTURE.md` | Goals, threat model, Nebula analysis, design, tests, phases, decisions |
 | `doc/DESIGN.md` | Implementation: packages, signatures, exact formats, test vectors, errors, messages, commands, counters, definition of done |
 | `cmd/bok/` | The `bok` program |
+| `cmd/libbok/` | The library for apps: C interface and header (planned) |
+| `internal/node/` | Start, reload, stop, shared by program and library (planned) |
+| `internal/libbok/` | The library without its C interface (planned) |
 | `internal/codec/` | Wire formats and keys |
 | `internal/transport/` | Socket wrapper, replay cache, decoys, counters |
 | `internal/config/` | The `bok` section and the key file |
@@ -40,6 +43,7 @@ Section numbers refer to `doc/ARCHITECTURE.md`. Its rules are implemented as des
 | Keys, configuration, counters, MTU | sections 5.8 to 5.11 |
 | Buffers, concurrency, performance | section 6 |
 | Nebula module, patch, `bok` program | section 7 |
+| Library for the Android app | section 7.1, `doc/DESIGN.md` sections 1.5, 1.6, 6.3 and 12 |
 | Repository layout, build, Debian package | section 8 |
 | Alternatives that were rejected | section 9 |
 | Test results, required tests, phases | section 10 |

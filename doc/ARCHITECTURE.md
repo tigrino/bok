@@ -33,6 +33,8 @@ certificates.
   so those networks are out of reach until a TCP/TLS carrier exists.
 - Nebula is used as a pinned Go module. A patch of a few lines and one small added
   file gives Bok access to the socket.
+- The same code is also available as a library with a small C interface, made for an
+  Android app (section 7.1).
 - All nodes need clocks that agree within two minutes.
 
 ## 2. Goals and threat model
@@ -60,6 +62,9 @@ easily. Section 3 has the details.
 7. Throughput of direct tunnels drops by less than 5% on a current processor.
 8. The code is portable to all platforms Nebula supports, and small enough to audit.
    Codec, wrapper, configuration and program have about 2050 lines without comments.
+9. A mobile app can run a node inside its own process. Program and library share one
+   implementation of start, reload and stop, so that both have the same disguise and the
+   same checks.
 
 ### 2.3 Adversary
 
@@ -74,6 +79,12 @@ The adversary
 - does not have the network key. Whoever gets it, for example from a seized device, can
   recognise the traffic but not decrypt it
 
+On a phone, a second adversary matters: another app, a shared log file or a backup. The app
+therefore stores all keys encrypted and passes them in memory. The library writes no files,
+opens no listener except the VPN socket, and gives out no secrets in results and logs. The
+only exceptions are the two functions that create keys. Whoever controls the process of the
+app or the system of the phone can read the keys from memory, and nothing here prevents it.
+
 ### 2.4 Outside the scope
 
 - **Traffic analysis**: timing, volume, sizes of data packets, and who talks to whom.
@@ -83,6 +94,8 @@ The adversary
   Nebula nodes cannot talk to each other, and a mixed network is two networks. The peer
   sees a handshake timeout, as with an unreachable node.
 - **Post-quantum protection** belongs in Nebula's handshake, not in the disguise.
+- **The app.** User interface, storage of secrets, the tun device and its routes belong to
+  the app, which has its own repository. Bok provides the library and its C interface.
 
 ### 2.5 Possible later work
 
@@ -90,7 +103,7 @@ The adversary
 - padding of tunnel data, which needs changes on Nebula's send path or larger packets
 - random variation of Nebula's timers
 - traffic that imitates QUIC, if evidence shows that it helps
-- mobile applications and a Windows service
+- a library for iOS and a Windows service
 
 A plugin interface for exchangeable disguises is not planned. One scheme that is
 maintained and reviewed is better than an interface nobody audits.
@@ -355,6 +368,18 @@ VPN. Whoever controls a node's time source can cut it off, so authenticated time
 for replay to other nodes, a longer one locks out fewer devices. It is a constant, to
 keep one hard-to-judge option out of the configuration.
 
+**Sleep.** The uptime in these checks must include the time a device sleeps. On Linux and
+Android, Bok uses `CLOCK_BOOTTIME`. Go's own monotonic clock stops during sleep, with these
+effects: every longer sleep would look like a changed clock, the calculated start would move
+towards the present, so that the start check would refuse valid packets, and old nonces would
+stay in memory for longer than needed. With `CLOCK_BOOTTIME`, the start stays where it was. Nonces
+expire during sleep, which is safe, because the time stamps of their packets become invalid
+at the same moment. Other systems keep Go's clock.
+
+**Repeated starts.** A library can start many nodes in one process. Each start counts as the
+start of a new node with an empty nonce cache. The start check protects it like a restarted
+program, at the price described above for a peer whose clock is behind.
+
 **Recovery time.** Interruption after a peer crashes and restarts within a second,
 measured in at least three runs each:
 
@@ -438,8 +463,19 @@ bok:
 | `junk` counts | 0-16, minimum not above maximum |
 | `junk` sizes | 52 to `max_datagram`, minimum not above maximum |
 
-The padding and junk defaults are starting points to be tuned from captures. Keys are
-only read from a file, so they cannot appear in printed configurations.
+The padding and junk defaults are starting points to be tuned from captures. The program
+reads keys only from a file, so they cannot appear in printed configurations. The library
+gets them as a separate text and does not read `key_file` (section 7.1).
+
+**Secrets in output.** All output of program and library passes a filter that hides network
+keys and PEM blocks with a private key. Nebula allows private keys inside the configuration
+and prints the complete configuration in test mode.
+
+**Values that end the node.** Nebula v1.12.0 accepts some values with which it panics or uses
+up the memory, partly minutes later or after a reload that was reported as successful. Bok
+refuses them at the start and with `-test`. In a reload, the program keeps the previous
+value, reports the reload as failed and continues to run. Only values with this effect are
+refused, all others are Nebula's business. [DESIGN.md](DESIGN.md) section 5.9 has the list.
 
 **Strictness.** Bok refuses to start if the section is missing or broken. Broken
 means: not a mapping, an unknown option, a wrong type, a value outside the table, or a
@@ -588,8 +624,8 @@ Nebula security fix, since users cannot update the module on their own.
 **Consequences for `cmd/bok`:**
 
 - In test mode Nebula v1.12.0 prints the complete configuration, including a Nebula
-  private key written directly into it. Bok's own keys are only in the key file. The
-  documentation must recommend files for Nebula's keys as well.
+  private key written directly into it. Bok hides such keys (section 5.9). The documentation
+  should still recommend files for them, because other tools do not hide them.
 - `nebula ctl`, the client for a running node, is in an internal package that Bok
   cannot import. The interfaces it uses are public, so `bok ctl` needs a small
   implementation of its own. The daemon must also start the control socket itself,
@@ -609,13 +645,65 @@ the existing device factory. That is a general feature for programs embedding
 Nebula, unlike obfuscation itself, which a maintainer has described as unlikely
 to be built into the protocol [7].
 
+### 7.1 The library
+
+`libbok` runs a node inside another process. It is made for an Android app, whose service
+runs it in a process of its own. A build for Linux serves the tests.
+
+```
+ app (Kotlin, JNI)            VpnService, tun device, stored secrets
+        |
+ C interface                  11 functions, texts and JSON
+        |
+ cmd/libbok                   conversion of arguments and results, nothing else
+        |
+ internal/libbok              states, configuration from memory, results
+        |
+ internal/node                start, reload, stop, shared with cmd/bok
+        |
+ Nebula, internal/transport
+```
+
+- **Interface.** Texts are UTF-8, structured results are JSON. There are no callbacks: a
+  thread of the app waits in `bok_wait` until the node ends. All functions may be called from
+  any thread. At most one node runs at a time, with any number of starts per process.
+- **Configuration from memory.** The app passes the YAML text, the network keys, and
+  optionally the PEM texts of the certificates and the private key, which replace the options
+  of the same name. Afterwards only PEM texts are accepted there. The library never opens a
+  file that is named by a configuration.
+- **Checks.** Everything is checked as strictly as in the program. A refused reload changes
+  nothing.
+- **Only the VPN socket.** Sections that would open other listeners or change the system are
+  removed before Nebula sees them, with a warning: `sshd`, `stats`, `local_api`, the DNS server
+  of a lighthouse, and Nebula's `dns` section, whose content is handed to the app instead.
+  This makes configurations usable that were written for computers.
+- **The tun descriptor** belongs to the library from the call of `bok_start` on. It is closed
+  exactly once, also if the start fails. Nebula closes it only if the start gets as far as the
+  device, so the library has to handle the earlier failures. It also makes the descriptor
+  non-blocking, because Nebula could not stop otherwise.
+- **The log** goes to a descriptor of the app. A slow, full or closed one must never block the
+  node, so the library drops lines instead and counts them.
+- **Panics.** The library catches a panic in a call. A panic in one of Nebula's goroutines
+  ends the process, and Go offers no way to prevent this. The refused values in section 5.9
+  remove the known causes. The app should run the library in a process of its own.
+- **Signals.** The library handles no signals. It does not reload on SIGHUP and does not stop
+  on SIGTERM.
+- **Stability.** `BOK_INTERFACE` is the version of the interface. New fields in JSON results
+  do not change it. The names of Bok's counters are part of the interface.
+
+The app must keep the UDP socket of the library outside the VPN, on Android by excluding
+itself. Otherwise a default route through the VPN would carry the packets of the VPN itself.
+
 ## 8. Repository, build and packages
 
 ```
 cmd/bok/              the bok program, including "bok keygen" and "bok ctl"
+cmd/libbok/           the C interface of the library and its header
 internal/codec/       wire formats, keys
 internal/transport/   socket wrapper, replay cache, decoys, counters
 internal/config/      the bok section and the key file
+internal/node/        start, reload and stop of a node, for program and library
+internal/libbok/      the library without its C interface
 patches/              the Nebula patch
 test/                 network tests with real binaries
 debian/               Debian packaging
@@ -669,6 +757,17 @@ version from it. In addition, a Debian package is published. Nothing is built on
 
 Before publishing, the maintainer runs `make test` and the network tests, since no
 automatic build does it.
+
+**Library.** `make libbok` builds it for the local system and needs a C compiler. `make android
+NDK=...` builds it for the four ABIs of Android with the Android NDK, which has to be
+installed separately. After `make vendor`, neither needs network access or git. The same source,
+version, Go and NDK give identical files, wherever they are built. The build
+checks that the 64-bit libraries are aligned for pages of 16 KB, and adds a file with the
+licences of everything they contain. The app builds the library itself, nothing is published
+in binary form.
+
+**Releases** are signed Git tags `vX.Y.Z`. The app pins the tag together with the full commit
+hash. The version of the interface changes independently of the version of Bok.
 
 Other systems build from source. On Windows, Bok also needs the `wintun.dll` driver file
 and runs only as a console program for now. Windows has no reload signal, so key
@@ -745,7 +844,8 @@ Debian 13 system.
 **Not tested:** real networks and real filters, NAT and NAT64 gateways, a suspended
 computer, operation on Windows, macOS, BSD and mobile systems, ARM hardware, more than five
 nodes, the package on a real host, and whether the padding and junk defaults are good
-choices.
+choices. The library is tested on Linux only. Its build with the NDK, its use from an app and
+its behaviour during the sleep of a phone are tested by the developers of the app.
 
 ### Required tests
 
@@ -759,6 +859,12 @@ The permanent test suite must contain at least:
 - Bok against plain Nebula in both directions: a clean failure, no hang
 - key rotation, restart, address change and wrong clocks
 - throughput and latency compared with plain Nebula
+- the library, loaded into a foreign process on Linux: every function, 20 starts and stops
+  without lost descriptors or goroutines, a failed start at every stage, a stop during the
+  start, a tun descriptor that is blocking, invalid or not a tun device, a log that is closed,
+  full or not read, and a search of all results and logs for planted keys
+- every value from section 5.9 that ends a node: refused at the start, and survived in a
+  reload
 
 ### Phases
 
@@ -769,6 +875,8 @@ The permanent test suite must contain at least:
    completeness and security.
 5. **Field test** in real networks that filter VPN traffic, next. The results decide when a
    TCP/TLS carrier is needed.
+6. **Library** for the Android app: shared code, interface, build, tests on Linux. The app
+   itself is developed elsewhere.
 
 Nebula's in-memory test network parses packet headers in transit, so it can only run
 with a hook that returns the sockets unchanged.
@@ -794,6 +902,15 @@ Taken on 2026-12-29:
     still a preview feature on GitHub and some tools do not support it.
 11. **No builds on GitHub.** The repository is for the source. Others build their own
     version, and the maintainer publishes a Debian package.
+12. **Library in this repository.** The Android app is developed elsewhere and builds the
+    library from a pinned commit.
+13. **Values that end a node** are refused by program and library. A running node survives a
+    reload that contains one.
+14. **`CLOCK_BOOTTIME`** measures the uptime on Linux and Android.
+15. **The start check stays** for the library as well. Every start is a new node.
+16. **Tests on Linux only.** The project neither needs nor downloads an NDK or emulator. The
+    developers of the app test on Android.
+17. **No new options** in the `bok` section for the library.
 
 ## 12. Remaining exposure
 
@@ -820,6 +937,11 @@ Accepted for now:
 - Nebula's other listeners, such as the lighthouse DNS server, which Bok does not cover
 - DNS queries for host names in `static_host_map`, which Nebula repeats every 30 seconds
   by default. Bok logs a warning. Configurations should contain addresses
+- on a phone, a network key can be taken from the memory of the app, for example after the
+  system was compromised. Go gives no guarantee that secrets are wiped from memory
+- unknown faults in Nebula can still end the process of the app
+- in the library, a check of a configuration with host names in `static_host_map` can already
+  send DNS queries
 
 Avoid port 4242 in Bok deployments.
 
