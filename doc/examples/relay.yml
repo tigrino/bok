@@ -1,0 +1,42 @@
+# Relay: a node with a fixed public address that passes on the packets of nodes that
+# cannot reach each other directly.
+#
+# Its address in the VPN is 10.99.0.5, its public address 198.51.100.20. The lighthouse
+# is 10.99.0.1 at 203.0.113.10. Copy this file to /etc/bok/config.yml and change the
+# addresses. See bok-config(5).
+
+pki:
+  ca: /etc/bok/ca.crt
+  cert: /etc/bok/relay.crt
+  key: /etc/bok/relay.key
+
+static_host_map:
+  "10.99.0.1": ["203.0.113.10:23817"]
+
+lighthouse:
+  hosts:
+    - 10.99.0.1
+
+relay:
+  am_relay: true
+
+listen:
+  port: 23817
+  # Bok listens on IPv4 only unless this is set.
+  #host: "::"
+
+tun:
+  dev: bok0
+
+# These rules apply to connections with the relay itself, not to the packets that it
+# passes on.
+firewall:
+  outbound:
+    - {port: any, proto: any, host: any}
+  inbound:
+    - {proto: icmp, host: any}
+
+bok:
+  key_file: /etc/bok/keys
+  public_addrs:
+    - 198.51.100.20

@@ -150,7 +150,7 @@ deb: $(vendor_stamp)
 	rm -rf build/deb
 	mkdir -p build/deb
 	cp -a $(deb_files) vendor build/deb/
-	cd build/deb && MAKEFLAGS= BOK_VERSION='$(version)' dpkg-buildpackage -us -uc -b
+	cd build/deb && MAKEFLAGS= BOK_VERSION='$(version)' dpkg-buildpackage -us -uc -b $(if $(GOARCH),-a$(GOARCH))
 	rm -rf build/deb
 
 clean:
@@ -163,7 +163,7 @@ help:
 	@echo 'make test         vet and test Bok'
 	@echo 'make test-nebula  run the tests of Nebula itself on the patched source'
 	@echo 'make test-net     test real nodes in network namespaces'
-	@echo 'make deb          build a Debian package in build/'
+	@echo 'make deb          build a Debian package in build/, with GOARCH=arm64 for arm64'
 	@echo 'make clean        remove build/ and vendor/'
 	@echo
 	@echo 'Variables: GO (go command), GOOS and GOARCH (target system),'

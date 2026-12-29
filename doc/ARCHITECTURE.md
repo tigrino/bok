@@ -647,7 +647,11 @@ beforehand, since the VPN may be the administrator's only way in
 created through `sysusers.d`, `/etc/bok` through `tmpfiles.d`, and `/run/bok` by
 `RuntimeDirectory=bok` in the service. The user must be created first. Debhelper level
 13 does not call `dh_installsysusers` by itself, so `debian/rules` calls it before
-`dh_installtmpfiles`. The package is built with `debhelper` from vendored and
+`dh_installtmpfiles`. With `--no-start`, the debhelper of Debian 13 does not stop the
+service on removal either, so `bok.prerm` does. `systemctl reload` uses `bok ctl reload`,
+which reports a configuration that cannot be used, while SIGHUP cannot. A purge keeps
+`/etc/bok` unless it is empty, because it contains private keys. The package recommends a
+time service. The package is built with `debhelper` from vendored and
 patched sources without network access. Static linking needs a lintian override.
 
 **Distribution.** The repository contains the source, and everyone can build their own
@@ -660,8 +664,8 @@ version from it. In addition, a Debian package is published. Nothing is built on
   module cache.
 - *Published package:* built by the maintainer with `make deb`, signed, and published
   with a checksum. It declares everything it needs, so that `apt` installs it. That is
-  little: the program is static and calls no other programs, so the only dependency
-  so far is the systemd tool that creates the user.
+  little: the program is static and calls no other programs, so the only dependencies
+  are the systemd tools that create the user and the directory.
 
 Before publishing, the maintainer runs `make test` and the network tests, since no
 automatic build does it.

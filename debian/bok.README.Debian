@@ -1,0 +1,69 @@
+Bok on Debian
+=============
+
+Setting up
+----------
+
+The package creates the system user and group "bok" and the empty directory /etc/bok.
+It installs no configuration, and the service is neither enabled nor started.
+
+ 1. Put the configuration into /etc/bok/config.yml, and the certificates and keys into
+    the same directory. There are examples in /usr/share/doc/bok/examples.
+ 2. Set the permissions:
+      sudo sh -c 'chown root:bok /etc/bok/* && chmod 640 /etc/bok/*'
+ 3. Check the configuration:
+      sudo -u bok bok -test -config /etc/bok/config.yml
+ 4. Start the service:
+      sudo systemctl enable --now bok
+
+See bok(1), bok-cert(1) and bok-config(5).
+
+The owner and mode of /etc/bok itself (root:bok, 0750) are set again at every start of
+the system and every upgrade.
+
+Time
+----
+
+Nodes whose clocks differ by more than two minutes cannot connect. The computer needs a
+time service that works without the VPN. The Bok service starts after time-sync.target,
+but this only waits for a correct clock if you enable the matching service:
+
+  systemd-timesyncd:  sudo systemctl enable systemd-time-wait-sync
+  chrony:             sudo systemctl enable chrony-wait
+
+systemd-time-wait-sync waits without a limit. Do not enable it if Bok must also start
+when no time server can be reached.
+
+Reloading
+---------
+
+"systemctl reload bok" fails if the new configuration cannot be used. It needs Bok's
+control socket. If you have switched it off in the configuration, use
+"systemctl kill -s HUP bok" and look into the log.
+
+Restrictions of the service
+---------------------------
+
+The service cannot read files in home directories and cannot write anywhere except to
+/run/bok. "systemctl edit bok" changes this, see systemd.exec(5).
+
+Upgrades, removal, purge
+------------------------
+
+An upgrade restarts the service at its end if it is running. The VPN is interrupted for
+a few seconds. A stopped service stays stopped.
+
+"apt remove bok" stops the service and keeps /etc/bok.
+
+"apt purge bok" removes /etc/bok only if it is empty, because it contains private keys
+that cannot be restored. Remove it yourself if you no longer need them.
+
+The user and group "bok" always remain, so that their numbers are not given to another
+user who could then read files that were left behind.
+
+Together with Nebula
+--------------------
+
+The packages bok and nebula have no files in common and can be installed together. A
+network uses either Bok or Nebula, not both. If both run on one computer, they need
+different ports and different names for the network device (tun.dev).

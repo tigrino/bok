@@ -1,0 +1,11 @@
+#!/bin/sh
+set -e
+
+#DEBHELPER#
+
+# The directory contains only files that the administrator has put there, among them
+# private keys that nobody can restore. It is removed only if it is empty.
+if [ "$1" = purge ] && [ -d "$DPKG_ROOT/etc/bok" ]; then
+	rmdir "$DPKG_ROOT/etc/bok" 2>/dev/null ||
+		echo "bok: /etc/bok is not empty and was kept. It may contain keys."
+fi

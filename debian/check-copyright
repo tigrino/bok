@@ -1,0 +1,154 @@
+#!/usr/bin/perl
+# Usage: debian/check-copyright PROGRAM...
+#
+# Fails if a Go module that is linked into one of the programs is missing from
+# debian/copyright, or if a licence, copyright holder or NOTICE text of such a module
+# does not appear there. Run it from the top directory of the source.
+#
+# The modules come from the build information in the programs, so that nothing depends
+# on what happens to be in vendor/. Notices inside source files are not checked.
+use strict;
+use warnings;
+use utf8;
+use open qw(:std :encoding(UTF-8));
+use File::Find;
+
+my $errors = 0;
+sub problem { print STDERR "check-copyright: @_\n"; $errors++ }
+
+sub slurp {
+    my ($path) = @_;
+    open my $fh, '<', $path or die "check-copyright: $path: $!\n";
+    local $/;
+    return <$fh>;
+}
+
+sub norm { my $s = shift // ''; $s =~ s/\s+/ /g; $s =~ s/^ | $//g; return $s }
+
+# The names after the word "copyright", without years and what follows the name.
+sub holders {
+    my @names;
+    for (split /copyright/i, $_[0]) {
+        s/^\s*(?:\(c\)|©)?[-,\s\d]*//i;
+        s/\.(?:\s.*)?$//s;
+        push @names, $_ if /\w/;
+    }
+    return @names;
+}
+
+# debian/copyright
+
+my (@stanzas, %licences);
+for my $paragraph (split /\n\s*\n/, slurp('debian/copyright')) {
+    my (%f, $key);
+    for (split /\n/, $paragraph) {
+        if (/^(\S+?):\s*(.*)/) { $key = $1; $f{$key} = $2 }
+        elsif (defined $key) { s/^ \.?//; $f{$key} .= "\n$_" }
+    }
+    if (defined $f{Files}) {
+        for (split ' ', $f{Files}) {
+            my $re = join '', map { $_ eq '*' ? '.*' : $_ eq '?' ? '.' : quotemeta } split //;
+            push @stanzas, { pattern => $_, re => qr/^$re$/, %f };
+        }
+    }
+    elsif (defined $f{License}) {
+        my ($name, $text) = split /\n/, $f{License}, 2;
+        $licences{$name} = norm($text);
+    }
+}
+
+# As the format defines it, the last matching pattern counts. The pattern for the whole
+# source does not, because it describes Bok itself.
+sub stanza {
+    my ($path) = @_;
+    my ($found) = grep { $_->{pattern} ne '*' and $path =~ $_->{re} } reverse @stanzas;
+    return $found;
+}
+
+for my $s (@stanzas) {
+    for (split / and | or /, $s->{License}) {
+        problem("licence $_ of $s->{pattern} has no text") unless $licences{$_};
+    }
+}
+
+# Programs
+
+die "usage: debian/check-copyright PROGRAM...\n" unless @ARGV;
+my ($own) = slurp('go.mod') =~ /^module\s+(\S+)/m or die "check-copyright: no module in go.mod\n";
+my %modules;
+for my $program (@ARGV) {
+    open my $go, '-|', 'go', 'version', '-m', $program or die "check-copyright: go: $!\n";
+    my $found = 0;
+    while (<$go>) {
+        next unless /^\t(?:mod|dep)\t(\S+)/;
+        $found++;
+        $modules{$1} = 1 unless $1 eq $own;
+    }
+    close $go or die "check-copyright: go version -m $program failed\n";
+    die "check-copyright: $program has no build information\n" unless $found;
+}
+die "check-copyright: no linked modules found\n" unless %modules;
+
+problem('the Go standard library (build/bin/*) is missing') unless stanza('build/bin/bok');
+
+my %used;
+for my $module (sort keys %modules) {
+    my $dir = "vendor/$module";
+    my $main = stanza("$dir/LICENSE");
+    unless ($main) { problem("$module is missing"); next }
+    $used{ $main->{pattern} } = 1;
+
+    my @files;
+    find({ no_chdir => 1, wanted => sub {
+        push @files, $_ if -f and m{/(?:LICEN[CS]E|COPYING|COPYRIGHT|NOTICE)[^/]*$}i and !/\.go$/;
+    } }, $dir) if -d $dir;
+    problem("$dir has no licence file") unless grep { m{^\Q$dir\E/[^/]+$} } @files;
+
+    for my $file (sort @files) {
+        my $s = stanza($file);
+        my $comment = norm($s->{Comment});
+        my $text = slurp($file);
+
+        # A licence file can describe several groups of files below its directory.
+        my ($below) = $file =~ m{^(.*/)};
+        my @group = ($s, grep { index($_->{pattern}, $below) == 0 } @stanzas);
+        my $holders = join ' ', map { norm($_->{Copyright}) } @group;
+        my $known = join ' ', map { norm($_->{Comment}) } @group;
+        $known .= " $licences{$_}" for grep { $licences{$_} } map { split / and | or /, $_->{License} } @group;
+
+        if ($file =~ m{/NOTICE[^/]*$}i) {
+            problem("the text of $file is not in the comment of $s->{pattern}")
+                if index($comment, norm($text)) < 0;
+            next;
+        }
+        # The full Apache licence is on every Debian system.
+        if ($text =~ /Apache License\s+Version 2\.0, January 2004/) {
+            problem("$file is Apache-2.0, $s->{pattern} is not") unless $s->{License} =~ /Apache-2\.0/;
+            $text = join "\n\n", $text =~ /^\s*(Copyright \d{4}.*)$/mg;
+        }
+        for my $paragraph (split /\n\s*\n/, $text) {
+            $paragraph =~ s/^#+\s*|\s*#+$//mg;
+            $paragraph = norm($paragraph);
+            next if $paragraph eq '' or $paragraph =~ /^[\w\s-]{0,30}licen[cs]e$/i;
+            if ($paragraph =~ /^copyright/i) {
+                for (holders($paragraph)) {
+                    problem("$file: copyright holder \"$_\" is not in $s->{pattern}")
+                        if index($holders, $_) < 0;
+                }
+            }
+            elsif (index($known, $paragraph) < 0) {
+                problem("$file: not in the licence or comment of $s->{pattern}: "
+                    . substr($paragraph, 0, 60) . '...');
+            }
+        }
+    }
+}
+
+for my $s (@stanzas) {
+    my ($module) = $s->{pattern} =~ m{^vendor/(.*)/\*$} or next;
+    next if $used{ $s->{pattern} } or grep { index($module, "$_/") == 0 } keys %modules;
+    print "check-copyright: note: $module is not in these programs\n";
+}
+
+exit 1 if $errors;
+printf "check-copyright: %d linked modules are covered\n", scalar keys %modules;

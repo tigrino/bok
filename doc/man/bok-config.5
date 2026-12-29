@@ -1,0 +1,240 @@
+.Dd December 29, 2026
+.Dt BOK-CONFIG 5
+.Os
+.Sh NAME
+.Nm bok-config
+.Nd configuration and key file of Bok
+.Sh DESCRIPTION
+The configuration of
+.Xr bok 1
+is a Nebula configuration in YAML with an additional section
+.Va bok .
+The default is the file
+.Pa /etc/bok/config.yml .
+.Pp
+If the configuration is a directory, all files in it and its subdirectories whose names end in
+.Pa .yml
+or
+.Pa .yaml
+are read in alphabetical order of their paths and merged.
+The section
+.Va bok
+must be in exactly one of them.
+.Ss The section bok
+.Bd -literal -offset indent
+bok:
+  key_file: /etc/bok/keys
+  public_addrs: []
+  max_datagram: 1232
+  padding_max: 512
+  junk: {count_min: 2, count_max: 5, size_min: 64, size_max: 512}
+.Ed
+.Pp
+Only
+.Va key_file
+is required.
+The example shows the defaults of the other options.
+.Bl -tag -width Ds
+.It Va key_file
+Absolute path of the file with the network keys, see below.
+.It Va public_addrs
+List of all addresses under which other nodes reach this one.
+An entry is an IP address, or an address with a port, as in
+.Ql 203.0.113.10:23817
+or
+.Ql [2001:db8::10]:23817 .
+An entry without a port means the port on which the node listens, and is an error if
+.Va listen.port
+is 0.
+Host names are not possible.
+.Pp
+If the list is not empty, the node rejects handshakes and other control packets that were
+sent to any other address.
+A peer that uses an address missing from the list cannot connect.
+The list must therefore contain IPv4 and IPv6 addresses, private addresses that are used
+inside a local network, and the outer address and port of a port forwarding.
+Do not list a globally routable address on two nodes.
+.Pp
+The option is recommended for lighthouses and relays.
+Without it, an observer who copies a handshake and sends it to this node within two
+minutes gets an answer, and the node recovers more slowly when it has crashed.
+Nodes behind NAT normally leave it empty.
+.It Va max_datagram
+Largest size in bytes to which Bok pads a packet, from 576 to 1452.
+Larger packets are sent without padding.
+Tunnel data is never padded.
+.It Va padding_max
+Largest number of bytes added to a packet as padding, from 0 to 1024.
+.It Va junk
+Decoy packets sent before a connection is established.
+.Va count_min
+and
+.Va count_max
+limit their number, from 0 to 16.
+.Va size_min
+and
+.Va size_max
+limit the size of all decoys, including those that keep a connection through NAT open, from
+52 to the value of
+.Va max_datagram .
+.El
+.Pp
+Bok refuses to start if the section is missing, contains an unknown option or an invalid
+value, or if the key file cannot be used.
+There is no option to run without the disguise.
+.Ss The key file
+The key file contains one to four network keys, one on each line, as printed by
+.Ql bok keygen :
+.Bd -literal -offset indent
+bok1:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=
+.Ed
+.Pp
+This key is an example.
+Never use it.
+.Pp
+The first key is used for sending and all keys are accepted for receiving, which allows a
+change of the key without an interruption, see
+.Xr bok 1 .
+Empty lines and lines that start with
+.Ql #
+are ignored.
+.Pp
+Bok refuses a key file that all users can read or write.
+The owner should be root, the group
+.Sy bok ,
+and the mode 0640.
+.Ss Nebula's sections
+Everything outside the section
+.Va bok
+is described in the Nebula documentation.
+A node needs at least these sections:
+.Bl -tag -width Ds
+.It Va pki
+The files with the certificate of the authority
+.Pq Va ca ,
+the certificate of the node
+.Pq Va cert
+and its private key
+.Pq Va key .
+Do not write the private key directly into the configuration, because
+.Ql bok -test
+prints it.
+.It Va static_host_map
+Maps the VPN addresses of the lighthouses to their public addresses and ports.
+.It Va lighthouse
+.Va am_lighthouse
+is true on a lighthouse.
+All other nodes list the VPN addresses of the lighthouses in
+.Va hosts .
+.It Va listen
+.Va port
+is the UDP port.
+Lighthouses and relays need a fixed one, other nodes use 0.
+Avoid 4242, which is known as the port of Nebula.
+.Va host
+is 0.0.0.0 by default, so that the node uses IPv4 only.
+The value
+.Ql \&"::"
+allows IPv6 as well.
+Leave
+.Va send_recv_error
+and
+.Va accept_recv_error
+at their default, otherwise the recovery after a crash takes longer.
+.It Va firewall
+The connections that are allowed.
+Without rules, everything is blocked.
+.El
+.Pp
+These options differ from Nebula or matter especially for Bok:
+.Bl -tag -width Ds
+.It Va local_api.control.socket
+Path of the control socket.
+The default is
+.Pa /run/bok/ctl.sock ,
+not that of Nebula.
+.It Va tun.mtu
+Size of the packets inside the VPN, 1300 by default.
+Packets become up to 64 bytes larger on their way through a relay, plus 48 bytes for the UDP
+and IPv6 headers.
+Reduce the value if the path between nodes carries less than about 1400 bytes per packet.
+.It Va stats
+Exports Nebula's statistics, including the counters of Bok, whose names start with
+.Ql bok. .
+.El
+.Ss Reloading
+.Ql systemctl reload bok
+or
+.Ql bok ctl reload
+reads the configuration and the key file again.
+All options of the section
+.Va bok
+can be changed this way.
+If the section or the key file cannot be used, the reload fails and the old settings of
+the section stay in force, while changes to Nebula's sections still apply.
+A file that is not valid YAML changes nothing.
+.Pp
+Some of Nebula's options, among them
+.Va listen.port ,
+need a restart.
+.Ss The Debian service
+The service runs as the user
+.Sy bok
+with restricted rights.
+These need attention in the configuration:
+.Bl -bullet
+.It
+All files must be readable for the user or group
+.Sy bok .
+Files in home directories are not accessible.
+.It
+Sockets of
+.Va local_api
+belong into
+.Pa /run/bok ,
+the only directory the service can write to.
+.It
+.Va local_api.control.group
+only works with a group to which the service belongs.
+Add it with
+.Ql systemctl edit bok :
+.Bd -literal -offset indent
+[Service]
+SupplementaryGroups=GROUP
+.Ed
+.It
+If
+.Va local_api.control.enabled
+is false,
+.Ql systemctl reload bok
+fails.
+Use
+.Ql systemctl kill -s HUP bok
+and look for the result in the log.
+The same applies to the first reload after a change of
+.Va local_api.control.socket ,
+because the running node still uses the old path.
+.El
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa /etc/bok/config.yml
+Default configuration.
+.It Pa /usr/share/doc/bok/examples/lighthouse.yml
+.It Pa /usr/share/doc/bok/examples/relay.yml
+.It Pa /usr/share/doc/bok/examples/node.yml
+Example configurations.
+.El
+.Sh EXAMPLES
+Set the permissions of all files in
+.Pa /etc/bok
+and check the configuration:
+.Bd -literal -offset indent
+sudo sh -c 'chown root:bok /etc/bok/* && chmod 640 /etc/bok/*'
+sudo -u bok bok -test -config /etc/bok/config.yml
+.Ed
+.Sh SEE ALSO
+.Xr bok 1 ,
+.Xr bok-cert 1
+.Pp
+Nebula documentation:
+.Lk https://nebula.defined.net/docs/

@@ -1,0 +1,48 @@
+#!/usr/bin/make -f
+# The programs are built from vendor/, which "make vendor" has filled and patched
+# before. Nothing is downloaded: an outdated vendor/ stops the build.
+
+include /usr/share/dpkg/architecture.mk
+include /usr/share/dpkg/pkg-info.mk
+
+# Debian and Go use the same names for both architectures of this package.
+export GOOS := linux
+export GOARCH := $(DEB_HOST_ARCH)
+export GOENV := off
+export GOPROXY := off
+export GOCACHE := $(CURDIR)/debian/go-cache
+export GOMODCACHE := $(CURDIR)/debian/go-mod
+
+# "make deb" passes the version from git.
+export BOK_VERSION := $(or $(BOK_VERSION),$(DEB_VERSION_UPSTREAM))
+
+%:
+	dh $@
+
+# "make clean" would delete vendor/, which cannot be created again without network.
+override_dh_auto_clean:
+	rm -rf build/bin build/settings
+
+execute_after_dh_auto_build:
+	debian/check-copyright build/bin/bok build/bin/bok-cert
+
+# The tests cannot run on another architecture.
+override_dh_auto_test:
+ifeq ($(DEB_BUILD_ARCH),$(DEB_HOST_ARCH))
+	dh_auto_test
+endif
+
+# The makefile already leaves out symbols and debugging information, and the programs
+# are static. Without these steps, arm64 packages need no cross tools.
+override_dh_strip override_dh_dwz override_dh_makeshlibs override_dh_shlibdeps:
+
+# Debhelper does not call dh_installsysusers at this compatibility level. It comes
+# first, because the directory in bok.tmpfiles belongs to the group.
+execute_before_dh_installtmpfiles:
+	dh_installsysusers
+
+# There is no configuration after the installation, so nothing is enabled or started.
+# An upgrade restarts a running service at its end and does not stop it before, because
+# the administrator may be connected through the VPN.
+override_dh_installsystemd:
+	dh_installsystemd --no-enable --no-start --restart-after-upgrade

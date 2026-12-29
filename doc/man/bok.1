@@ -1,0 +1,243 @@
+.Dd December 29, 2026
+.Dt BOK 1
+.Os
+.Sh NAME
+.Nm bok
+.Nd mesh VPN whose packets look like random data
+.Sh SYNOPSIS
+.Nm
+.Op Fl config Ar path
+.Op Fl test
+.Nm
+.Cm keygen
+.Nm
+.Cm ctl
+.Op Fl config Ar path
+.Op Fl socket Ar path
+.Op Ar command Op Ar argument ...
+.Nm
+.Fl version | help
+.Sh DESCRIPTION
+.Nm
+runs a node of a mesh VPN.
+It is Nebula with a disguise: the packets that nodes exchange look like random data, so
+that filters which search for known VPN protocols find nothing to recognise.
+Nebula itself is unchanged and provides encryption, certificates, routing, firewall and
+relays.
+.Pp
+All nodes of a network share a network key, which is used only for the disguise.
+Whoever has it can recognise the traffic, but not read it.
+.Nm
+and plain Nebula nodes cannot talk to each other.
+The clocks of all nodes must agree within two minutes.
+.Pp
+The options are:
+.Bl -tag -width Ds
+.It Fl config Ar path
+The configuration, a file or a directory.
+The default is
+.Pa /etc/bok/config.yml .
+See
+.Xr bok-config 5 .
+.It Fl test
+Check the configuration and end.
+This opens neither a socket nor a network device, and does not check whether the port is
+free.
+The check needs read access to the configuration, the certificates and the key file, so
+run it as the user
+.Sy bok .
+The output contains the complete configuration of Nebula, including a private key that is
+written directly into it.
+Keep private keys in files of their own.
+.It Fl version
+Print the versions of
+.Nm
+and Nebula.
+.It Fl help , h
+Print a summary of the options and commands.
+.El
+.Ss Creating a network key
+.Nm Cm keygen
+prints a new random network key as one line of text.
+Every node needs the same key in its key file.
+.Ss Controlling a running node
+.Nm Cm ctl
+sends a command to a running node through its control socket and prints the answer.
+Only root and the user that runs the node may use the socket, unless
+.Va local_api.control.group
+in the configuration names a group.
+.Pp
+The options may stand before or after the command:
+.Bl -tag -width Ds
+.It Fl config Ar path
+Take the path of the control socket from this configuration.
+.It Fl socket Ar path
+Use this control socket.
+This option has priority over
+.Fl config .
+.El
+.Pp
+Without these options,
+.Nm
+reads the default configuration if it can, and otherwise uses the default socket.
+.Pp
+Without a command,
+.Nm Cm ctl
+prints the list of commands.
+Each command explains its own options with
+.Fl h ,
+and prints its result as JSON with
+.Fl json
+or
+.Fl pretty .
+The most important ones are:
+.Bl -tag -width Ds
+.It Cm bok-status
+Show the state of the disguise, see below.
+.It Cm reload
+Read the configuration again.
+Fails if the new configuration cannot be used.
+.It Cm list-hostmap
+List the nodes with which there is a tunnel.
+.It Cm list-pending-hostmap
+List the nodes with which a tunnel is being established.
+.It Cm print-tunnel Ar address
+Show details of the tunnel to the node with this VPN address.
+Needs
+.Fl json
+or
+.Fl pretty .
+.It Cm print-cert Op Ar address
+Show the certificate of this node or of another one.
+.It Cm close-tunnel Ar address
+Close the tunnel to a node.
+.It Cm log-level Op Ar level
+Show or change the log level until the next restart or reload.
+.El
+.Ss Status of the disguise
+.Cm bok-status
+prints one line for each of these items:
+.Bl -tag -width public_addr
+.It Sy version
+The versions of
+.Nm
+and Nebula.
+.It Sy key
+One line for each network key, in the order of the key file, with its fingerprint and the
+number of packets received with it.
+The key marked
+.Sy sending
+is used for sending and receiving, the others only for receiving.
+The fingerprint does not reveal the key.
+.It Sy public_addr
+One line for each entry of
+.Va bok.public_addrs ,
+or
+.Sy none .
+.It Sy bok.*
+The counters.
+These are the most useful ones for finding faults:
+.Bl -tag -width Ds
+.It Sy bok.drop.foreign
+Packets that no key accepts.
+They come from strangers or from nodes with another network key.
+.It Sy bok.drop.time
+Packets with a wrong time.
+Check the clocks of both nodes.
+.It Sy bok.drop.destination
+Packets sent to an address that is missing from
+.Va bok.public_addrs .
+.It Sy bok.drop.replayed
+Packets that were received before.
+.El
+.El
+.Sh SERVICE
+On Debian, the service
+.Sy bok
+runs
+.Nm
+as the user
+.Sy bok
+with the configuration
+.Pa /etc/bok/config.yml .
+It is not enabled after the installation:
+.Pp
+.Dl # systemctl enable --now bok
+.Pp
+.Ql systemctl reload bok
+calls
+.Ql bok ctl reload
+and therefore reports whether the new configuration is in use.
+.Sh SIGNALS
+.Bl -tag -width "SIGTERM, SIGINT"
+.It Dv SIGHUP
+Read the configuration again.
+The result appears only in the log.
+.It Dv SIGTERM , SIGINT
+Close all tunnels and end.
+.El
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa /etc/bok/config.yml
+Default configuration.
+.It Pa /run/bok/ctl.sock
+Default control socket.
+.It Pa /usr/share/doc/bok/examples/
+Example configurations for a lighthouse, a relay and a normal node.
+.El
+.Sh EXIT STATUS
+.Bl -tag -width Ds
+.It 0
+Success, or the node ended after
+.Dv SIGTERM
+or
+.Dv SIGINT .
+.It 1
+Wrong command line, the configuration cannot be used, the start failed, or the node
+refused a command.
+.It 2
+A running node ended because of a fatal error.
+.El
+.Sh EXAMPLES
+Create a network key:
+.Pp
+.Dl $ bok keygen > keys
+.Pp
+Check the configuration as the user of the service:
+.Pp
+.Dl $ sudo -u bok bok -test -config /etc/bok/config.yml
+.Pp
+Replace the network key without an interruption.
+Reload every node after each step, and finish a step on all nodes before starting the
+next one:
+.Bl -enum
+.It
+Add the new key to the key file as the second line.
+.Ql bok ctl bok-status
+shows whether a node has loaded it.
+.It
+Move the new key to the first line.
+Afterwards, the numbers of received packets show whether other nodes still send with the
+old key.
+.It
+Remove the old key.
+.El
+.Pp
+A node that is offline meanwhile is cut off after the last step, until it gets the new key
+by another way.
+.Sh SEE ALSO
+.Xr bok-cert 1 ,
+.Xr bok-config 5
+.Pp
+Nebula documentation:
+.Lk https://nebula.defined.net/docs/
+.Sh AUTHORS
+.An Albert 'Tigr' Zenkoff
+.Sh CAVEATS
+The disguise hides the protocol, not the communication.
+Sizes of data packets and the timing remain visible, as does the fact that two computers
+communicate.
+.Nm
+does not work in networks that block all UDP or admit only known protocols.
+.Pp
+Other services of a node, for example the DNS server of a lighthouse, are not disguised.

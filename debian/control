@@ -1,0 +1,28 @@
+Source: bok
+Section: net
+Priority: optional
+Maintainer: Albert 'Tigr' Zenkoff <albert@tigr.net>
+Build-Depends: debhelper-compat (= 13),
+               golang-any:native (>= 2:1.27~)
+Standards-Version: 4.7.2
+Rules-Requires-Root: no
+Homepage: https://github.com/tigrino/bok
+
+Package: bok
+Architecture: amd64 arm64
+Depends: systemd | systemd-standalone-tmpfiles | systemd-tmpfiles,
+         ${misc:Depends}
+Recommends: systemd-timesyncd | time-daemon
+Description: mesh VPN whose packets look like random data
+ Bok is Nebula with a disguise. Nebula connects computers directly with each
+ other and encrypts everything between them, but its packets are easy to
+ recognise. Bok changes them so that filters which search for known VPN
+ protocols find nothing to recognise. Nebula's encryption, certificates,
+ firewall and relays stay as they are.
+ .
+ All nodes of a network must run Bok, because Bok and plain Nebula nodes cannot
+ talk to each other. The clocks of all nodes must agree within two minutes.
+ .
+ The package contains the programs bok and bok-cert, which creates the
+ certificates, and a systemd service. The service does not start until it has
+ been configured. The package can be installed next to the package nebula.

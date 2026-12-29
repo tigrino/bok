@@ -81,7 +81,7 @@ in backports.
 git clone https://github.com/tigrino/bok.git
 cd bok
 make            # the program
-make deb        # a Debian package, needs the Debian packaging tools
+make deb        # a Debian package, needs the packages in debian/control
 make test
 ```
 
@@ -170,7 +170,8 @@ to offer. Everything outside the `bok` section is described in the
 
 `public_addrs` lists all addresses under which other nodes reach this one. It is
 recommended for lighthouses and relays. A peer that uses an address missing from the
-list cannot connect. Avoid port 4242, which is known as Nebula's. Keep Nebula's private
+list cannot connect. Nodes use IPv4 only, unless `listen.host` is set to `"::"`. Avoid
+port 4242, which is known as Nebula's. Keep Nebula's private
 keys in files as shown and not in the configuration itself, because the configuration
 test prints it. If the path between nodes carries less than about 1400 bytes per packet,
 set a lower `tun.mtu`.
@@ -198,6 +199,10 @@ rounds is cut off until it gets the new key by another way.
 3. Remove the old key.
 
 ## Documentation
+
+The manual pages bok(1), bok-cert(1) and bok-config(5) describe the commands and the
+configuration, [doc/examples](doc/examples) contains configurations for a lighthouse, a
+relay and a normal node.
 
 [doc/ARCHITECTURE.md](doc/ARCHITECTURE.md) contains the goals and threat model, the
 analysis of Nebula's packets, the complete design with its test results, and the

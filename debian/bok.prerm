@@ -1,0 +1,11 @@
+#!/bin/sh
+set -e
+
+# With --no-start, the debhelper of Debian 13 does not stop the service on removal. It
+# would run on without its program and unit file. Newer versions stop it as well, which
+# does no harm.
+if [ -z "$DPKG_ROOT" ] && [ "$1" = remove ] && [ -d /run/systemd/system ]; then
+	deb-systemd-invoke stop bok.service >/dev/null || true
+fi
+
+#DEBHELPER#

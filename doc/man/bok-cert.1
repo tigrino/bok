@@ -1,0 +1,178 @@
+.Dd December 29, 2026
+.Dt BOK-CERT 1
+.Os
+.Sh NAME
+.Nm bok-cert
+.Nd create and check the certificates of a Bok network
+.Sh SYNOPSIS
+.Nm
+.Cm ca
+.Fl name Ar name
+.Op Ar options
+.Nm
+.Cm sign
+.Fl name Ar name
+.Fl networks Ar list
+.Op Ar options
+.Nm
+.Cm keygen
+.Fl out-key Ar file
+.Fl out-pub Ar file
+.Op Fl curve Ar curve
+.Nm
+.Cm print
+.Fl path Ar file
+.Op Fl json
+.Op Fl out-qr Ar file
+.Nm
+.Cm verify
+.Fl ca Ar file
+.Fl crt Ar file
+.Nm
+.Fl version | help
+.Sh DESCRIPTION
+.Nm
+is Nebula's program
+.Sy nebula-cert
+under another name.
+It creates the certificate authority of a network and the certificates of its nodes.
+A certificate contains the name of the node, its addresses in the VPN and its groups.
+.Pp
+Instead of a file name,
+.Ql -
+stands for the standard input or output.
+New files are readable only by their owner.
+A
+.Ar list
+is separated by commas.
+A
+.Ar duration
+is a number with a unit: s, m or h, for example 8760h.
+.Pp
+Each command prints its options with
+.Fl help .
+.Ss ca
+Create a certificate authority.
+The file with its private key makes it possible to add nodes to the network.
+Keep it on a computer you trust, not on the nodes.
+.Bl -tag -width Ds
+.It Fl name Ar name
+Name of the authority.
+Required.
+.It Fl out-crt Ar file , Fl out-key Ar file
+Files for the certificate and the private key.
+The defaults are
+.Pa ca.crt
+and
+.Pa ca.key .
+.It Fl duration Ar duration
+Validity, 8760h (one year) by default.
+All certificates signed by the authority end with it at the latest.
+.It Fl encrypt
+Ask for a passphrase and encrypt the private key with it.
+The passphrase can also be given in the environment variable
+.Ev NEBULA_CA_PASSPHRASE .
+.It Fl argon-memory Ar KiB , Fl argon-iterations Ar number , Fl argon-parallelism Ar number
+Parameters for deriving the encryption key from the passphrase.
+The defaults are 2097152, 1 and 4.
+.It Fl networks Ar list , Fl unsafe-networks Ar list , Fl groups Ar list
+Limit what the certificates signed by this authority may contain.
+.It Fl curve Ar curve
+.Sy 25519
+(default) or
+.Sy P256 .
+.It Fl version Ar number
+Version of the certificate format, 1 or 2 (default).
+.It Fl out-qr Ar file
+Also write the certificate as a QR code (PNG).
+.El
+.Ss sign
+Create a certificate for a node.
+.Bl -tag -width Ds
+.It Fl name Ar name
+Name of the node, usually its host name.
+Required.
+.It Fl networks Ar list
+Addresses of the node in the VPN with the length of the network prefix, for example
+10.99.0.2/24.
+Required.
+.It Fl groups Ar list
+Groups of the node, to which firewall rules can refer.
+.It Fl unsafe-networks Ar list
+Networks outside the VPN for which the node may be a router.
+.It Fl ca-crt Ar file , Fl ca-key Ar file
+Certificate and private key of the authority.
+The defaults are
+.Pa ca.crt
+and
+.Pa ca.key .
+.It Fl out-crt Ar file , Fl out-key Ar file
+Files for the certificate and the private key.
+The defaults are
+.Ar name Ns Pa .crt
+and
+.Ar name Ns Pa .key .
+.It Fl in-pub Ar file
+Sign this public key instead of creating a new key pair.
+Cannot be combined with
+.Fl out-key .
+.It Fl duration Ar duration
+Validity.
+By default, the certificate ends one second before that of the authority.
+.It Fl version Ar number
+Version of the certificate format.
+The default is the version of the authority.
+.It Fl out-qr Ar file
+Also write the certificate as a QR code (PNG).
+.El
+.Ss keygen
+Create a key pair, so that the private key need not leave the node.
+Transfer only the public key to the computer with the authority, and sign it there with
+.Fl in-pub .
+.Pp
+.Fl curve
+is
+.Sy 25519
+(default) or
+.Sy P256
+and must be the same as that of the authority.
+.Ss print
+Show the content of a certificate, with
+.Fl json
+as JSON.
+.Ss verify
+Check that a certificate has not expired and was signed by one of the authorities in the
+file named by
+.Fl ca .
+.Sh ENVIRONMENT
+.Bl -tag -width Ds
+.It Ev NEBULA_CA_PASSPHRASE
+Passphrase of an encrypted private key of the authority.
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Sh EXAMPLES
+Create an authority and the certificates of two nodes:
+.Bd -literal -offset indent
+bok-cert ca -name "example-net"
+bok-cert sign -name "lighthouse" -networks "10.99.0.1/24"
+bok-cert sign -name "laptop" -networks "10.99.0.2/24"
+.Ed
+.Pp
+Create the private key on the node and sign the public key elsewhere:
+.Bd -literal -offset indent
+bok-cert keygen -out-key laptop.key -out-pub laptop.pub
+bok-cert sign -name "laptop" -networks "10.99.0.2/24" -in-pub laptop.pub
+.Ed
+.Sh SEE ALSO
+.Xr bok 1 ,
+.Xr bok-config 5
+.Pp
+Nebula documentation:
+.Lk https://nebula.defined.net/docs/
+.Sh AUTHORS
+.An The Nebula authors
+.Sh NOTES
+The network key for the disguise is not part of the certificates.
+.Ql bok keygen
+creates it.

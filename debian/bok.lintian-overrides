@@ -1,0 +1,4 @@
+# Go programs without cgo use no C library. A static program needs no particular
+# version of Debian.
+bok: statically-linked-binary [usr/bin/bok]
+bok: statically-linked-binary [usr/bin/bok-cert]

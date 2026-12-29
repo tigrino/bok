@@ -1,0 +1,36 @@
+# Lighthouse: a node with a fixed public address that helps the others find each other.
+#
+# Its address in the VPN is 10.99.0.1, its public address 203.0.113.10. Copy this file
+# to /etc/bok/config.yml and change the addresses. See bok-config(5).
+
+pki:
+  ca: /etc/bok/ca.crt
+  cert: /etc/bok/lighthouse.crt
+  key: /etc/bok/lighthouse.key
+
+lighthouse:
+  am_lighthouse: true
+
+# The other nodes must know the port, so it is fixed. Port 4242 is known as Nebula's.
+listen:
+  port: 23817
+  # Bok listens on IPv4 only unless this is set.
+  #host: "::"
+
+tun:
+  dev: bok0
+
+# Allows all outgoing connections of this node, and only ping as incoming ones.
+firewall:
+  outbound:
+    - {port: any, proto: any, host: any}
+  inbound:
+    - {proto: icmp, host: any}
+
+bok:
+  key_file: /etc/bok/keys
+  # All addresses under which other nodes reach this one, also private ones and the
+  # outer side of a port forwarding. A node that uses another address cannot connect.
+  public_addrs:
+    - 203.0.113.10
+    #- 2001:db8::10
