@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -297,6 +298,8 @@ func TestConfigErrors(t *testing.T) {
 		"syntax": {"bok: [\n", "bok: CONFIG: yaml: line 1: did not find expected node content\n"},
 		"statistics": {n.section("") + base + "stats: {type: prometheus, listen: '127.0.0.1:0', path: metrics, interval: 1s}\n",
 			"bok: stats.path: not a valid path\n"},
+		"value that stops the node": {n.section("") + base + "lighthouse: {interval: -1}\n",
+			"bok: lighthouse.interval: must be between 0 and 9223372036\n"},
 		"logging": {n.section("") + base + "logging: {level: x}\n", "bok: not a valid logging level: \"x\"\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -400,6 +403,19 @@ func TestConfigTest(t *testing.T) {
 	}
 	if after, _ := os.ReadDir(n.dir); len(after) != len(before) {
 		t.Errorf("-test created a file: %v", after)
+	}
+
+	// Nebula prints a private key in the configuration, Bok hides it.
+	private, err := os.ReadFile(filepath.Join(n.dir, "node.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inline := strings.Replace(n.base("port: 0", "{}"), n.dir+"/node.key", strconv.Quote(string(private)), 1)
+	n.write("config.yml", n.section("")+inline)
+	stdout, stderr, code = bok(t, "-config", n.config, "-test")
+	if code != 0 || stderr != "" || !strings.Contains(stdout, "(private key hidden)") ||
+		strings.Contains(stdout, strings.Split(string(private), "\n")[1]) || !strings.Contains(stdout, "node.crt") {
+		t.Errorf("private key in the configuration: exit code %d, stderr %q, or the key is not hidden", code, stderr)
 	}
 
 	// An error that only Nebula finds goes to the log.

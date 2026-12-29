@@ -20,42 +20,70 @@ func Load(path string, listenPort int) (*transport.Settings, error) {
 	if err != nil {
 		return nil, err
 	}
-
-	// A junk section that cannot be used is reported when its turn comes.
-	junk, junkErr := bok.subsection("junk")
-	if err := checkNames(bok, junk); err != nil {
+	if err := bok.checkNames(); err != nil {
 		return nil, err
 	}
-
 	keyFile, err := bok.keyFile()
 	if err != nil {
 		return nil, err
 	}
-	var s transport.Settings
-	if s.PublicAddrs, err = bok.publicAddrs(listenPort); err != nil {
+	s, err := bok.settings(listenPort)
+	if err != nil {
 		return nil, err
 	}
-	if s.MaxDatagram, err = bok.integer("max_datagram", 1232, 576, 1452); err != nil {
-		return nil, err
-	}
-	if s.PaddingMax, err = bok.integer("padding_max", 512, 0, 1024); err != nil {
-		return nil, err
-	}
-	if junkErr != nil {
-		return nil, junkErr
-	}
-	j := &s.Junk
-	if j.CountMin, j.CountMax, err = junk.limits("count", 2, 5, 0, 16); err != nil {
-		return nil, err
-	}
-	if j.SizeMin, j.SizeMax, err = junk.limits("size", 64, 512, codec.Overhead, s.MaxDatagram); err != nil {
-		return nil, err
-	}
-
 	if s.Keys, err = loadKeys(keyFile); err != nil {
 		return nil, fmt.Errorf("key file %s: %w", HideKeys([]byte(keyFile)), err)
 	}
-	return &s, nil
+	return s, nil
+}
+
+// ParseSection reads the bok section from the text of one YAML file. The settings have no
+// keys. The option key_file is neither required nor checked. Errors are those of Load,
+// with "config" in place of the file.
+func ParseSection(text []byte, listenPort int) (*transport.Settings, error) {
+	const name = "config"
+	root, err := parseFile(name, text)
+	if err != nil {
+		return nil, err
+	}
+	if _, ok := root.options["bok"]; !ok {
+		return nil, noSection(name)
+	}
+	bok, err := root.subsection("bok")
+	if err != nil {
+		return nil, err
+	}
+	if err := bok.checkNames(); err != nil {
+		return nil, err
+	}
+	return bok.settings(listenPort)
+}
+
+// settings reads all options except key_file.
+func (s *section) settings(listenPort int) (*transport.Settings, error) {
+	var t transport.Settings
+	var err error
+	if t.PublicAddrs, err = s.publicAddrs(listenPort); err != nil {
+		return nil, err
+	}
+	if t.MaxDatagram, err = s.integer("max_datagram", 1232, 576, 1452); err != nil {
+		return nil, err
+	}
+	if t.PaddingMax, err = s.integer("padding_max", 512, 0, 1024); err != nil {
+		return nil, err
+	}
+	junk, err := s.subsection("junk")
+	if err != nil {
+		return nil, err
+	}
+	j := &t.Junk
+	if j.CountMin, j.CountMax, err = junk.limits("count", 2, 5, 0, 16); err != nil {
+		return nil, err
+	}
+	if j.SizeMin, j.SizeMax, err = junk.limits("size", 64, 512, codec.Overhead, t.MaxDatagram); err != nil {
+		return nil, err
+	}
+	return &t, nil
 }
 
 func (s *section) keyFile() (string, error) {

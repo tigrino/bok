@@ -574,6 +574,23 @@ func TestPipeAsConfig(t *testing.T) {
 	}
 }
 
+// TestRefusedValueReload uses SIGHUP, because "bok ctl reload" survives a panic in Nebula.
+func TestRefusedValueReload(t *testing.T) {
+	n := newTestNode(t)
+	n.writeKeys(1)
+	base := n.section("") + n.base("port: 0", n.ownSocket())
+	n.write("config.yml", base)
+	p := n.start()
+	n.write("config.yml", base+"lighthouse: {interval: -1}\n")
+	p.signal(t, syscall.SIGHUP)
+	p.await(t, `level=ERROR msg="An option would stop the node, its previous value stays active" subsystem=bok `+
+		`error="lighthouse.interval: must be between 0 and 9223372036"`)
+	p.await(t, `msg="Disguise settings reloaded"`)
+	p.await(t, `msg="Config reload completed with errors, review the logs"`)
+	p.status(t)
+	p.stop(t, syscall.SIGTERM)
+}
+
 func TestLoggingReload(t *testing.T) {
 	n := newTestNode(t)
 	n.writeKeys(1)

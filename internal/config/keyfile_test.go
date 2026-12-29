@@ -52,9 +52,14 @@ func TestKeyFileContent(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			path := write(t, filepath.Join(t.TempDir(), "keys"), c.content)
 			s, err := loadKeyFile(t, path)
+			parsed, parseErr := ParseKeys([]byte(c.content))
 			if c.err != "" {
 				wantError(t, err, "key file "+path+": "+c.err)
+				wantError(t, parseErr, c.err)
 				return
+			}
+			if parseErr != nil || len(parsed) != len(c.keys) {
+				t.Errorf("ParseKeys: %d keys, error %v", len(parsed), parseErr)
 			}
 			if err != nil {
 				t.Fatal(err)

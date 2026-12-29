@@ -52,11 +52,15 @@ func findSection(path string) (*section, error) {
 	}
 	switch len(found) {
 	case 0:
-		return nil, fmt.Errorf("no bok section in %s", path)
+		return nil, noSection(path)
 	case 1:
 		return root.subsection("bok")
 	}
 	return nil, fmt.Errorf("bok section in more than one file: %s", strings.Join(found, ", "))
+}
+
+func noSection(place string) error {
+	return fmt.Errorf("no bok section in %s", place)
 }
 
 // CheckPath refuses a pipe or a device as the value of -config. It has to be called before
@@ -70,13 +74,18 @@ func CheckPath(path string) error {
 	return fmt.Errorf("%s: not a regular file or directory", path)
 }
 
-// readFile returns the whole file as a section without a name.
 func readFile(path string) (*section, error) {
 	text, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, reason(err))
 	}
-	root := &section{file: path}
+	return parseFile(path, text)
+}
+
+// parseFile returns the whole text as a section without a name. file is its name in
+// errors.
+func parseFile(file string, text []byte) (*section, error) {
+	root := &section{file: file}
 	var document yaml.Node
 	if err := yaml.Unmarshal(text, &document); err != nil {
 		return nil, root.yamlError(err)
@@ -194,9 +203,9 @@ var (
 // printableName excludes everything that could be a key.
 var printableName = regexp.MustCompile(`^[a-z0-9_]{1,32}$`)
 
-// checkNames reports the alphabetically first unknown option. junk is nil if that
-// section cannot be used.
-func checkNames(bok, junk *section) error {
+// checkNames reports the alphabetically first unknown option of the bok section. A junk
+// section that cannot be used is reported later, when its turn comes.
+func (s *section) checkNames() error {
 	type option struct {
 		section *section
 		name    string
@@ -209,8 +218,8 @@ func checkNames(bok, junk *section) error {
 			}
 		}
 	}
-	collect(bok, bokOptions)
-	if junk != nil {
+	collect(s, bokOptions)
+	if junk, err := s.subsection("junk"); err == nil {
 		collect(junk, junkOptions)
 	}
 	if len(unknown) == 0 {
@@ -222,7 +231,7 @@ func checkNames(bok, junk *section) error {
 
 	line := first.section.lineOf(first.name)
 	if !printableName.MatchString(first.name) {
-		return bok.errorAt(line, "", "unknown option")
+		return s.errorAt(line, "", "unknown option")
 	}
 	return first.section.errorAt(line, first.name, "unknown option")
 }

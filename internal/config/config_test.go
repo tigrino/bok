@@ -218,6 +218,11 @@ func TestOptionErrors(t *testing.T) {
 		t.Run("", func(t *testing.T) {
 			t.Log(c.content)
 			wantError(t, err, path+":"+c.want)
+			// ParseSection has the same errors, except for the option that it ignores.
+			if !strings.Contains(c.want, "key_file") {
+				_, err := ParseSection([]byte(c.content), 0)
+				wantError(t, err, "config:"+c.want)
+			}
 		})
 	}
 }
@@ -285,6 +290,31 @@ bok: broken
 			}
 		})
 	}
+}
+
+func TestParseSection(t *testing.T) {
+	for _, keyFile := range []string{"", "key_file: ,", "key_file: 5,", "key_file: relative,", "key_file: {a: 1},"} {
+		s, err := ParseSection([]byte("bok: {"+keyFile+" public_addrs: [203.0.113.10], max_datagram: 1300, junk: {count_max: 9}}"), 23817)
+		if err != nil {
+			t.Errorf("%s: %v", keyFile, err)
+			continue
+		}
+		if s.Keys != nil || len(s.PublicAddrs) != 1 || s.MaxDatagram != 1300 || s.PaddingMax != 512 || s.Junk.CountMax != 9 {
+			t.Errorf("%s: wrong settings: %+v", keyFile, s)
+		}
+	}
+	text, _ := newKey(t)
+	for content, want := range map[string]string{
+		"":                            "no bok section in config",
+		"a: 1":                        "no bok section in config",
+		"bok:":                        "config:1: bok: must be a mapping",
+		text + ": 1\n" + text + ": 2": "config: yaml: unmarshal errors:\n  line 2: mapping key \"bok1:(hidden)\" already defined at line 1",
+	} {
+		_, err := ParseSection([]byte(content), 0)
+		wantError(t, err, want)
+	}
+	_, err := ParseSection([]byte("bok: {public_addrs: [203.0.113.10]}"), 0)
+	wantError(t, err, "config:1: bok.public_addrs: entry 1 has no port and listen.port is 0")
 }
 
 func TestYAMLErrors(t *testing.T) {

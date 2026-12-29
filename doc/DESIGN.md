@@ -217,12 +217,6 @@ package config
 // Load reads the bok section and the key file. path is the value of -config.
 // listenPort is Nebula's listen.port, 0 if it is dynamic or not set.
 func Load(path string, listenPort int) (*transport.Settings, error)
-
-// CheckPath refuses a -config that is neither a regular file nor a directory.
-func CheckPath(path string) error
-
-// HideKeys replaces everything that looks like a network key by bok1:(hidden).
-func HideKeys(text []byte) []byte
 ```
 
 ```go
@@ -1010,12 +1004,16 @@ SIGHUP, `bok ctl reload` and the `reload` command of Nebula's SSH server all cal
 their registration. Bok's callback comes before all of Nebula's and those of `localapi`.
 It does this:
 
-1. Set the default control socket again, because the settings are new.
-2. Call `bokconfig.Load` with the original path and the new `listen.port`.
-3. On an error: log `The bok section cannot be used, the previous settings stay active` as
+1. Call `Prepare`. In the program it sets the default control socket again, because the
+   settings are new.
+2. Apply the `logging` section.
+3. Check the values of section 5.9 and restore the previous ones where necessary.
+4. Call `Load`, in the program `bokconfig.Load` with the original path and the new
+   `listen.port`.
+5. On an error: log `The bok section cannot be used, the previous settings stay active` as
    an error with the field `error`, and call `r.Failed()`. Nebula then reports the reload
    as completed with errors, and `bok ctl reload` ends with exit code 1.
-4. Otherwise call `Transport.Apply`, log `Disguise settings reloaded`, and log the
+6. Otherwise call `Transport.Apply`, log `Disguise settings reloaded`, and log the
    warnings.
 
 There is one callback for all sockets. The `ReloadConfig` method of the wrapped sockets
@@ -1136,6 +1134,7 @@ default is not refused.
 | `firewall.conntrack.routine_cache_timeout` | `must not be negative` | panic |
 | `listen.batch` | `must not be above 1024` | memory. The kernel reads at most 1024 at once |
 | `routines`, `tun.routines`, `listen.routines` | `must not be above 256` | too many threads or memory. The kernel allows 256 queues for a tun device |
+| `tun.routines` and `listen.routines` both below 1, if `routines` is not set | `tun.routines: must be at least 1` | panic |
 | `tun.tx_queue`, only with `tun.disabled` | `must be between 0 and 1048576` | panic or memory |
 | `stats.path`, only for Prometheus | `not a valid path` | panic, also after a reload |
 | `stats.namespace`, `stats.subsystem`, only for Prometheus | `not valid UTF-8` | panic, also after a reload. Possible with `!!binary` |
@@ -1164,6 +1163,11 @@ row that is violated it
 
 The node continues, and all other changes apply. This applies also to options that Nebula
 reads only at the start.
+
+An accepted value can be without effect at first, and a reload can activate it, for example
+`static_map.cadence: 0` when `static_host_map` gets its first name. The previous value does not
+help then, so the option that activates it is restored as well (`static_host_map`,
+`stats.type`, `tun.disabled`).
 
 - All output of the program except that of `keygen` shows control characters other than
   newline and tab as U+FFFD. Otherwise a compromised node could send commands to the terminal

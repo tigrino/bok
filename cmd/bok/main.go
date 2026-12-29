@@ -2,7 +2,6 @@
 package main
 
 import (
-	"bytes"
 	"crypto/rand"
 	"errors"
 	"flag"
@@ -10,19 +9,15 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"runtime/debug"
-	"strings"
-	"unicode"
 
 	"github.com/rcrowley/go-metrics"
-	"github.com/slackhq/nebula"
 	"github.com/slackhq/nebula/config"
 	"github.com/slackhq/nebula/localapi"
 	"github.com/slackhq/nebula/logging"
-	"github.com/slackhq/nebula/udp"
 	"github.com/slackhq/nebula/util"
 	"github.com/tigrino/bok/internal/codec"
 	bokconfig "github.com/tigrino/bok/internal/config"
+	"github.com/tigrino/bok/internal/node"
 	"github.com/tigrino/bok/internal/transport"
 )
 
@@ -53,20 +48,13 @@ var (
 	stderr io.Writer = safeWriter{os.Stderr}
 )
 
-// safeWriter hides keys that somebody put into the wrong place of the configuration,
-// because Nebula and the YAML decoder can quote it in their messages. It also replaces
-// control characters, with which a compromised node could attack the terminal of the
-// administrator who runs "bok ctl". It expects whole lines or messages in each call.
+// safeWriter hides secrets, because Nebula and the YAML decoder can quote the configuration
+// in their messages, and makes text from a node safe for the terminal. It expects whole
+// lines or messages in each call.
 type safeWriter struct{ w io.Writer }
 
 func (s safeWriter) Write(p []byte) (int, error) {
-	printable := bytes.Map(func(r rune) rune {
-		if unicode.IsControl(r) && r != '\n' && r != '\t' {
-			return unicode.ReplacementChar
-		}
-		return r // the replacement character also for bytes that are not UTF-8
-	}, p)
-	if _, err := s.w.Write(bokconfig.HideKeys(printable)); err != nil {
+	if _, err := s.w.Write(bokconfig.Clean(p)); err != nil {
 		return 0, err
 	}
 	return len(p), nil
@@ -87,7 +75,7 @@ func run(args []string) int {
 	}
 
 	if *printVersion {
-		fmt.Fprintln(stdout, "bok "+fullVersion())
+		fmt.Fprintln(stdout, "bok "+node.Version(version))
 		return 0
 	}
 	// Ignoring an unknown word would start a node, for example after "bok clt".
@@ -103,7 +91,7 @@ func run(args []string) int {
 	if fs.NArg() > 0 {
 		return usageError("unknown command %q", fs.Arg(0))
 	}
-	return node(*configPath, *test)
+	return runNode(*configPath, *test)
 }
 
 // fail reports an error on stderr and returns the exit code for it.
@@ -127,20 +115,8 @@ func keygen() int {
 	return 0
 }
 
-func fullVersion() string {
-	nebulaVersion := "unknown"
-	if info, ok := debug.ReadBuildInfo(); ok {
-		for _, dep := range info.Deps {
-			if dep.Path == "github.com/slackhq/nebula" {
-				nebulaVersion = strings.TrimPrefix(dep.Version, "v")
-			}
-		}
-	}
-	return fmt.Sprintf("%s (nebula %s)", version, nebulaVersion)
-}
-
-// node runs a node until it is stopped and returns the exit code.
-func node(path string, test bool) int {
+// runNode runs a node until it is stopped and returns the exit code.
+func runNode(path string, test bool) int {
 	if path == "" {
 		var err error
 		if path, err = defaultConfigPath(); err != nil {
@@ -155,59 +131,36 @@ func node(path string, test bool) int {
 	if err := c.Load(path); err != nil {
 		return fail(err)
 	}
-	if err := logging.ApplyConfig(l, c); err != nil {
-		return fail(err)
-	}
-	// Before nebula.Main, which prints the configuration in test mode.
-	settings, err := bokconfig.Load(path, listenPort(c))
-	if err != nil {
-		return fail(err)
-	}
-	if !validStatsPath(c) {
-		return fail(errors.New("stats.path: not a valid path"))
-	}
-	setDefaultSocket(c)
-
-	t := transport.New(settings, transport.Deps{
+	n, err := node.New(node.Options{
+		Config:  c,
 		Log:     l,
 		Metrics: metrics.DefaultRegistry,
-		Clock:   transport.SystemClock(),
-		Random:  transport.SystemRandom(),
+		Version: node.Version(version),
+		Load: func(c *config.C) (*transport.Settings, error) {
+			return bokconfig.Load(path, node.ListenPort(c))
+		},
+		Prepare: setDefaultSocket,
 	})
-	udp.WrapListener = t.Wrap
-
-	c.RegisterReloadCallback(func(c *config.C, r *config.Reload) {
-		if err := logging.ApplyConfig(l, c); err != nil {
-			l.Error("Failed to reconfigure logger on reload", "error", err)
-			r.Failed()
-		}
-	})
-	bokLog := l.With("subsystem", "bok")
-	previous := statsPath(c)
-	c.RegisterReloadCallback(func(c *config.C, r *config.Reload) {
-		previous = keepStatsPath(bokLog, previous, c, r)
-		reload(bokLog, path, t, c, r)
-	})
-	logWarnings(bokLog, c, settings)
-	logSettings(bokLog, "Disguise is active", c, t)
-
-	ctrl, err := nebula.Main(c, test, fullVersion(), l, nil)
 	if err != nil {
+		return fail(err)
+	}
+
+	if err := n.Create(test); err != nil {
 		util.LogWithContextIfNeeded("Failed to start", err, l)
 		return 1
 	}
 	if test {
 		return 0
 	}
-	ctrl.Commands().Register(statusCommand(t))
-	if err := ctrl.Start(); err != nil {
+	if err := n.Start(); err != nil {
 		util.LogWithContextIfNeeded("Error while running", err, l)
 		return 1
 	}
-	local := localapi.Wire(ctrl.Context(), l, c, ctrl.Commands(), ctrl.InfoHandler())
-	go ctrl.ShutdownBlock()
+	control := n.Control()
+	local := localapi.Wire(control.Context(), l, c, control.Commands(), control.InfoHandler())
+	go control.ShutdownBlock()
 	notifyReady(l)
-	return finish(l, ctrl.Wait, local)
+	return finish(l, control.Wait, local)
 }
 
 // finish waits for the end of the node and returns the exit code. Nebula also removes the
@@ -221,24 +174,4 @@ func finish(l *slog.Logger, wait func() error, local *localapi.Endpoints) int {
 	}
 	l.Info("Goodbye")
 	return 0
-}
-
-// reload applies the new configuration, or keeps the old settings if it is not valid.
-// It runs before the callbacks of Nebula, which see the default control socket.
-func reload(l *slog.Logger, path string, t *transport.Transport, c *config.C, r *config.Reload) {
-	setDefaultSocket(c)
-	settings, err := bokconfig.Load(path, listenPort(c))
-	if err != nil {
-		l.Error("The bok section cannot be used, the previous settings stay active", "error", err)
-		r.Failed()
-		return
-	}
-	t.Apply(settings)
-	logSettings(l, "Disguise settings reloaded", c, t)
-	logWarnings(l, c, settings)
-}
-
-// listenPort returns the port that Nebula opens. Nebula cuts off the upper bits.
-func listenPort(c *config.C) int {
-	return int(uint16(c.GetInt("listen.port", 0)))
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/slackhq/nebula/config"
 	"github.com/slackhq/nebula/localapi"
 	bokconfig "github.com/tigrino/bok/internal/config"
+	"github.com/tigrino/bok/internal/node"
 )
 
 const ctlUsage = `Usage: bok ctl [-config PATH] [-socket PATH] COMMAND [ARGUMENTS]
@@ -143,6 +144,6 @@ func socketFrom(path string, named bool) (string, error) {
 // repeated there.
 func setDefaultSocket(c *config.C) {
 	if c.GetString(localapi.CtlSocketKey, "") == "" {
-		setOption(c, localapi.CtlSocketKey, defaultSocketPath)
+		node.SetOption(c, localapi.CtlSocketKey, defaultSocketPath)
 	}
 }

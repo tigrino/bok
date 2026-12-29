@@ -50,13 +50,14 @@ func loadKeys(path string) ([]*codec.Key, error) {
 	if err != nil {
 		return nil, reason(err)
 	}
+	return ParseKeys(text)
+}
+
+// ParseKeys reads the content of a key file and returns the keys in its order.
+func ParseKeys(text []byte) ([]*codec.Key, error) {
 	if len(text) > maxKeyFileSize {
 		return nil, errors.New("larger than 64 KiB")
 	}
-	return parseKeys(text)
-}
-
-func parseKeys(text []byte) ([]*codec.Key, error) {
 	var keys []*codec.Key
 	seen := make(map[[codec.KeyLen]byte]int)
 	number := 0
