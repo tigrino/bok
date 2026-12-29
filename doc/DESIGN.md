@@ -1210,7 +1210,7 @@ for future versions, so the experiment must be repeated when Nebula is upgraded.
 
 ### 6.1 Patch
 
-`patches/nebula-v1.12.0.patch` changes the three files listed in A 7 and nothing else:
+`patches/nebula-v1.12.0.patch` changes the four files listed in A 7 and nothing else:
 
 ```diff
 --- a/interface.go
@@ -1264,6 +1264,33 @@ for future versions, so the experiment must be repeated when Nebula is upgraded.
 +	}
 +	return out
 +}
+--- a/remote_list.go
++++ b/remote_list.go
+@@ -208,6 +208,11 @@
+ 	wg.Wait()
+ }
+ 
++// maxDNSRemotes caps how many addresses Bok keeps from one DNS answer for a static_host_map
++// name. Without it a hostile or misconfigured server could return thousands, and Nebula would
++// send handshakes and junk to every one of them.
++const maxDNSRemotes = 8
++
+ // applyLookup returns the addresses to use for a hostname given the previous ones and a lookup result.
+ // Only a not found answer clears them, a stale lighthouse address costs a handshake but an empty set costs everything.
+ // darwin also reports not found while offline, that's harmless since nothing is reachable and the next handshake
+@@ -225,6 +230,12 @@
+ 	for _, a := range addrs {
+ 		out = append(out, netip.AddrPortFrom(a.Unmap(), port))
+ 	}
++	// Sort before capping so the kept set does not change when the server rotates its answers,
++	// which would otherwise log a change on every lookup.
++	if len(out) > maxDNSRemotes {
++		slices.SortFunc(out, netip.AddrPort.Compare)
++		out = out[:maxDNSRemotes]
++	}
+ 	return out
+ }
+ 
 ```
 
 When Nebula is upgraded, also check that `Shutdown` is still the only method that Nebula
@@ -2090,14 +2117,21 @@ refuses, with the code `config` unless noted:
 | `lighthouse.local_allow_list.interfaces: an expression has more than 256 characters` | a compiled expression can be 20000 times as long as its text |
 | `lighthouse.local_allow_list.interfaces: an expression contains "{", "\p" or "\P"` | the same |
 | `static_host_map: more than 64 addresses for one host` | each attempt of a handshake goes to all of them |
-| `static_host_map: more than 256 host names` | each one is looked up at the interval `static_map.cadence` |
-| `static_map.cadence: must be at least 1s` | only with host names |
-| `handshakes.try_interval: must be at least 10ms` | runs all the time |
+| `static_host_map: more than 256 addresses in total` | many hosts could share the address of a victim. Each name counts as one |
+| `static_host_map: more than 32 host names` | each one is looked up at the interval `static_map.cadence` and can yield 8 addresses (section 6.1) |
+| `lighthouse.hosts: more than 16 entries` | the node contacts them without being asked |
+| `relay.relays: more than 16 entries` | |
+| `static_map.cadence: must be at least 10s` | only with host names |
+| `handshakes.try_interval: must be at least 100ms` | runs all the time. This is Nebula's default |
+| `handshakes.retries: must not be above 100` | each one is sent to all addresses, with junk |
 | `firewall.conntrack.routine_cache_timeout: must be 0 or at least 100ms` | the same |
 | `OPTION: must be at least 1s` | `firewall.conntrack.tcp_timeout`, `udp_timeout`, `default_timeout`, `timers.requery_wait_duration` |
 | `OPTION: must be between 0 and 1m` | `punchy.delay`, `punchy.respond_delay` |
 | `OPTION: must be at least 10` | `counters.try_promote`, `counters.requery_every_packets` |
 | `pki: larger than 1 MiB` | code `internal` |
+
+With these limits, a configuration made for this purpose could cause at most about 2 Mbit/s towards
+a single address in our measurements, with the largest junk. Before, it was 84 Mbit/s.
 
 These checks of values come after those of section 5.9, whose texts apply to zero and negative
 values. The program has no such limits, because its configuration comes from the administrator.

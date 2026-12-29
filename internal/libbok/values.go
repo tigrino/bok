@@ -17,10 +17,16 @@ import (
 // Limits for values with which Nebula works, but which would use up the processor and the
 // battery, or let the author of a configuration use the device to flood others.
 const (
-	maxExpressions   = 64
-	maxExpression    = 256
-	maxHostAddresses = 64  // each attempt of a handshake is sent to all of them
-	maxHostNames     = 256 // each one is looked up at the interval static_map.cadence
+	maxExpressions = 64
+	maxExpression  = 256
+	maxHostNames   = 32 // each one is looked up at the interval static_map.cadence
+
+	// Each attempt of a handshake is sent to all addresses of the host, and the node contacts
+	// its lighthouses without being asked. Many hosts could share the address of a victim.
+	maxHostAddresses  = 64
+	maxTotalAddresses = 256 // of all hosts, each name counts as one
+	maxLighthouses    = 16
+	maxRelays         = 16
 )
 
 // interval describes an option that contains a duration.
@@ -33,7 +39,7 @@ type interval struct {
 
 var intervals = []interval{
 	// These run a clock at the interval, even if the node has nothing to do.
-	{option: "handshakes.try_interval", preset: 100 * time.Millisecond, lowest: 10 * time.Millisecond},
+	{option: "handshakes.try_interval", preset: 100 * time.Millisecond, lowest: 100 * time.Millisecond},
 	{option: "firewall.conntrack.routine_cache_timeout", lowest: 100 * time.Millisecond, zero: true},
 	// Nebula steps through a table at the rate of the shortest one with each packet.
 	{option: "firewall.conntrack.tcp_timeout", preset: 12 * time.Minute, lowest: time.Second},
@@ -86,24 +92,40 @@ func checkCost(c *config.C) error {
 			return fmt.Errorf("%s: must be at least 10", option)
 		}
 	}
+	// Each retry sends a handshake and its junk to every address of the peer.
+	if c.GetInt("handshakes.retries", 10) > 100 {
+		return errors.New("handshakes.retries: must not be above 100")
+	}
 	if err := checkFirewall(c); err != nil {
 		return err
 	}
 	if err := checkExpressions(c); err != nil {
 		return err
 	}
+	if len(c.GetStringSlice("lighthouse.hosts", nil)) > maxLighthouses {
+		return fmt.Errorf("lighthouse.hosts: more than %d entries", maxLighthouses)
+	}
+	if len(c.GetStringSlice("relay.relays", nil)) > maxRelays {
+		return fmt.Errorf("relay.relays: more than %d entries", maxRelays)
+	}
+	return checkHosts(c)
+}
 
-	_, names, longest := withoutHostNames(c.Settings)
+// checkHosts limits static_host_map.
+func checkHosts(c *config.C) error {
+	_, count := withoutHostNames(c.Settings)
 	switch {
-	case longest > maxHostAddresses:
+	case count.longest > maxHostAddresses:
 		return fmt.Errorf("static_host_map: more than %d addresses for one host", maxHostAddresses)
-	case names > maxHostNames:
+	case count.addresses > maxTotalAddresses:
+		return fmt.Errorf("static_host_map: more than %d addresses in total", maxTotalAddresses)
+	case count.names > maxHostNames:
 		return fmt.Errorf("static_host_map: more than %d host names", maxHostNames)
-	case names > 0:
+	case count.names > 0:
 		// Nebula reports a text that is not a duration.
 		cadence, err := time.ParseDuration(c.GetString("static_map.cadence", "30s"))
-		if err == nil && cadence < time.Second {
-			return errors.New("static_map.cadence: must be at least 1s")
+		if err == nil && cadence < 10*time.Second {
+			return errors.New("static_map.cadence: must be at least 10s")
 		}
 	}
 	return nil
@@ -129,14 +151,20 @@ func checkExpressions(c *config.C) error {
 	return nil
 }
 
+// hostCount describes the size of static_host_map.
+type hostCount struct {
+	addresses int // of all hosts, names included
+	longest   int // addresses of one host
+	names     int
+}
+
 // withoutHostNames returns a copy of the settings in which static_host_map has an address in
-// place of each host name, with the same port. It also returns the number of names, and the
-// length of the longest list. It reads the option as Nebula does.
-func withoutHostNames(settings map[string]any) (copied map[string]any, names, longest int) {
+// place of each host name, with the same port. It reads the option as Nebula does.
+func withoutHostNames(settings map[string]any) (copied map[string]any, count hostCount) {
 	const placeholder = "192.0.2.1"
 	hosts, ok := settings["static_host_map"].(map[string]any)
 	if !ok {
-		return settings, 0, 0
+		return settings, count
 	}
 	replaced := make(map[string]any, len(hosts))
 	for vpnAddr, value := range hosts {
@@ -144,7 +172,8 @@ func withoutHostNames(settings map[string]any) (copied map[string]any, names, lo
 		if !ok {
 			list = []any{value}
 		}
-		longest = max(longest, len(list))
+		count.longest = max(count.longest, len(list))
+		count.addresses += len(list)
 		addrs := make([]any, len(list))
 		for i, entry := range list {
 			addrs[i] = entry
@@ -155,12 +184,12 @@ func withoutHostNames(settings map[string]any) (copied map[string]any, names, lo
 			}
 			if _, err := netip.ParseAddr(host); err != nil {
 				addrs[i] = net.JoinHostPort(placeholder, port)
-				names++
+				count.names++
 			}
 		}
 		replaced[vpnAddr] = addrs
 	}
 	copied = maps.Clone(settings)
 	copied["static_host_map"] = replaced
-	return copied, names, longest
+	return copied, count
 }

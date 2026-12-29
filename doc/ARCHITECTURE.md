@@ -604,10 +604,16 @@ without it are not exported. Bok therefore carries one patch:
 | `main.go` | Pass each new socket through `udp.WrapListener`, and fail if it is not set (4 added lines) |
 | `interface.go` | Give the statistics code the unwrapped sockets (1 changed line) |
 | `udp/wrap.go` | New file with the `WrapListener` hook and `Unwrap` |
+| `remote_list.go` | Keep at most 8 addresses from a DNS reply for a name in `static_host_map` |
 
 The second change is mandatory on Linux. `NewUDPStatsEmitter` contains an unchecked
 type assertion to the concrete socket type and panics at startup if it receives a
 wrapper.
+
+The last change has nothing to do with the sockets. Nebula sends handshakes, and Bok its junk, to
+every address of a host. Without a limit, a hostile DNS server could use a node to flood
+others. If a name has more than 8 addresses, the 8 lowest are used, so that the selection does
+not change when the server rotates them.
 
 **Build.** `make vendor` runs `go mod verify` and `go mod vendor`, then applies the
 patch without tolerance for changed context (`patch -F0`). `go build` uses the result.

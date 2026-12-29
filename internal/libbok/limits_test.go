@@ -3,10 +3,12 @@
 package libbok
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"runtime"
 	"strings"
@@ -143,6 +145,25 @@ func TestLimitsOfLists(t *testing.T) {
 			return fmt.Sprintf("10.99.1.%d: 'h%d.example.com:1', ", i, i)
 		})+"}")
 	}
+	// Names count as well, one for each host.
+	total := func(count int) string {
+		return with("static_host_map", "{"+numbered((count+63)/64, func(i int) string {
+			size := min(64, count-64*i)
+			return fmt.Sprintf("10.99.1.%d: ['a.example.com:1', %s], ", i, numbered(size-1, address))
+		})+"}")
+	}
+	vpnAddrs := func(count int) string {
+		return "[" + numbered(count, func(i int) string { return fmt.Sprintf("10.99.0.%d, ", i+10) }) + "]"
+	}
+	lighthouses := func(count int) string {
+		return text(map[string]string{
+			"lighthouse": "{hosts: " + vpnAddrs(count) + "}",
+			"static_host_map": "{" + numbered(count, func(i int) string {
+				return fmt.Sprintf("10.99.0.%d: ['192.0.2.1:%d'], ", i+10, i+1)
+			}) + "}",
+		})
+	}
+	relays := func(count int) string { return with("relay", "{relays: "+vpnAddrs(count)+"}") }
 	rules := func(in, out int) string {
 		const rule = "{port: 1, proto: tcp, host: any}, "
 		return with("firewall", "{inbound: ["+repeat(rule, in)+"], outbound: ["+repeat(rule, out)+"]}")
@@ -156,7 +177,10 @@ func TestLimitsOfLists(t *testing.T) {
 		{"class", expressions(1, `\w`), expressions(1, repeat(`\pL`, 80)), forbidden},
 		{"other class", expressions(1, `\W`), expressions(1, `\PL`), forbidden},
 		{"addresses", hosts(64, address), hosts(65, address), "static_host_map: more than 64 addresses for one host"},
-		{"host names", manyNames(256), manyNames(257), "static_host_map: more than 256 host names"},
+		{"host names", manyNames(32), manyNames(33), "static_host_map: more than 32 host names"},
+		{"addresses in total", total(256), total(257), "static_host_map: more than 256 addresses in total"},
+		{"lighthouses", lighthouses(16), lighthouses(17), "lighthouse.hosts: more than 16 entries"},
+		{"relays", relays(16), relays(17), "relay.relays: more than 16 entries"},
 		{"rules", rules(1000, 24), rules(1000, 25), "firewall: more than 1024 rules"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -188,7 +212,8 @@ func TestLimitsOfValues(t *testing.T) {
 		good, bad []string
 		want      string
 	}{
-		{"handshakes.try_interval", []string{"10ms", "1h", "text"}, []string{"9999us", "1ns"}, "must be at least 10ms"},
+		{"handshakes.try_interval", []string{"100ms", "1h", "text"}, []string{"99ms", "10ms", "1ns"}, "must be at least 100ms"},
+		{"handshakes.retries", []string{"100", "0", "50"}, []string{"101", "1000"}, "must not be above 100"},
 		{"firewall.conntrack.routine_cache_timeout", []string{"0", "0s", "100ms", "24h"}, []string{"99ms", "1ns"}, "must be 0 or at least 100ms"},
 		{"firewall.conntrack.tcp_timeout", []string{"1s", "24h"}, []string{"999ms", "0s", "-1s"}, "must be at least 1s"},
 		{"firewall.conntrack.udp_timeout", []string{"1s", "24h"}, []string{"999ms", "0s", "-1s"}, "must be at least 1s"},
@@ -208,8 +233,8 @@ func TestLimitsOfValues(t *testing.T) {
 	}
 	// Without host names, the interval is not used.
 	checkOK(t, id, section("static_map.cadence", "1ns"))
-	checkOK(t, id, names+section("static_map.cadence", "1s"))
-	checkFails(t, names+section("static_map.cadence", "999ms"), key, id.pki(), "config", "static_map.cadence: must be at least 1s")
+	checkOK(t, id, names+section("static_map.cadence", "10s"))
+	checkFails(t, names+section("static_map.cadence", "9999ms"), key, id.pki(), "config", "static_map.cadence: must be at least 10s")
 	// The program refuses these as well and has its own texts.
 	checkFails(t, section("handshakes.try_interval", "0s"), key, id.pki(), "config", "handshakes.try_interval: must be greater than 0 and at most 1h")
 	checkFails(t, names+section("static_map.cadence", "0s"), key, id.pki(), "config", "static_map.cadence: must be greater than 0")
@@ -310,4 +335,150 @@ func TestLongLogLine(t *testing.T) {
 	if lines := strings.Split(got, "\n"); len(lines) != 3 || len(lines[0]) > maxLogLine || !strings.HasSuffix(lines[0], " [...]") || lines[1] != "next" {
 		t.Errorf("%d bytes, %d lines", len(got), len(lines))
 	}
+}
+
+// TestDNSAddressLimit checks that a patch in Nebula keeps at most maxDNSRemotes addresses
+// from a DNS reply for a static_host_map name. Without it, a hostile resolver turns the node
+// into a flooder. The test counts the handshake packets, which go to every resolved address,
+// and so fails if a Nebula update loses the patch.
+func TestDNSAddressLimit(t *testing.T) {
+	const addresses = 150
+	original := net.DefaultResolver
+	defer func() { net.DefaultResolver = original }()
+	net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: fakeDNS(t, "flood.example.", addresses)}
+
+	n := newTestNode(t, hooks{})
+	// The only peer is a lighthouse whose name resolves to many addresses. Each handshake
+	// round is sent to all of them, so the sealed counter grows with their number.
+	n.config = text(map[string]string{
+		"static_host_map": `{10.99.0.9: ["flood.example:4242"]}`,
+		"lighthouse":      "{hosts: [10.99.0.9], interval: 10}",
+		"handshakes":      "{try_interval: 100ms}",
+	})
+	n.mustStart()
+	time.Sleep(1500 * time.Millisecond)
+	sealed := n.running().node.Status().Counters["bok.tx.sealed"]
+	n.Stop()
+	// With the cap, a round reaches 8 addresses, so a handful of rounds stay well below 100.
+	// Without it, a round reaches 150 and the count passes 400 within a second.
+	if sealed > 100 {
+		t.Errorf("%d sealed handshake packets, the DNS address limit is missing from the Nebula patch", sealed)
+	}
+	if sealed == 0 {
+		t.Error("no handshakes were sent, the test proves nothing")
+	}
+}
+
+// fakeDNS runs a UDP and TCP DNS server on loopback that answers A queries for name with
+// count addresses in 198.51.100.0/22, and returns a Dial that reaches it. A UDP answer that
+// does not fit is marked truncated so the resolver retries over TCP.
+var gotDNS atomic.Int64
+
+func fakeDNS(t *testing.T, name string, count int) func(context.Context, string, string) (net.Conn, error) {
+	t.Helper()
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	must(t, err)
+	t.Cleanup(func() { pc.Close() })
+	go func() {
+		b := make([]byte, 1500)
+		for {
+			n, from, err := pc.ReadFrom(b)
+			if err != nil {
+				return
+			}
+			gotDNS.Add(1)
+			if answer := answerDNS(b[:n], name, count); answer != nil {
+				if len(answer) > 1232 {
+					answer = truncatedDNS(b[:n])
+				}
+				pc.WriteTo(answer, from)
+			}
+		}
+	}()
+	tl, err := net.Listen("tcp", pc.LocalAddr().String())
+	must(t, err)
+	t.Cleanup(func() { tl.Close() })
+	go func() {
+		for {
+			conn, err := tl.Accept()
+			if err != nil {
+				return
+			}
+			go serveTCPDNS(conn, name, count)
+		}
+	}()
+	addr := pc.LocalAddr().String()
+	return func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	}
+}
+
+func serveTCPDNS(c net.Conn, name string, count int) {
+	defer c.Close()
+	for {
+		var h [2]byte
+		if _, err := io.ReadFull(c, h[:]); err != nil {
+			return
+		}
+		q := make([]byte, int(h[0])<<8|int(h[1]))
+		if _, err := io.ReadFull(c, q); err != nil {
+			return
+		}
+		answer := answerDNS(q, name, count)
+		if answer == nil {
+			return
+		}
+		if _, err := c.Write(append([]byte{byte(len(answer) >> 8), byte(len(answer))}, answer...)); err != nil {
+			return
+		}
+	}
+}
+
+// truncatedDNS returns a well-formed answer with the TC bit set and no records, so the
+// resolver retries over TCP.
+func truncatedDNS(q []byte) []byte {
+	p := bytes.IndexByte(q[12:], 0) + 12
+	if p < 13 || p+5 > len(q) {
+		return nil
+	}
+	a := append([]byte{}, q[:12]...)
+	a[2], a[3] = 0x83, 0x80 // response, truncated
+	a[6], a[7], a[8], a[9], a[10], a[11] = 0, 0, 0, 0, 0, 0
+	return append(a, q[12:p+5]...)
+}
+
+// answerDNS builds an answer for an A query, or nil if it does not match.
+func answerDNS(q []byte, name string, count int) []byte {
+	if len(q) < 17 {
+		return nil
+	}
+	p := bytes.IndexByte(q[12:], 0) + 12 // the root label of the question
+	if p < 13 || p+5 > len(q) || !bytes.Equal(q[12:p], labels(name)) {
+		return nil
+	}
+	end := p + 5 // plus qtype and qclass
+	answer := append([]byte{}, q[:2]...)
+	answer = append(answer, 0x81, 0x80, 0, 1)
+	var records []byte
+	n := 0
+	if q[end-4] == 0 && q[end-3] == 1 { // type A
+		for i := range count {
+			records = append(records, 0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 30, 0, 4,
+				198, 51, 100+byte(i>>8), byte(i))
+			n++
+		}
+	}
+	answer = append(answer, byte(n>>8), byte(n), 0, 0, 0, 0)
+	answer = append(answer, q[12:end]...)
+	return append(answer, records...)
+}
+
+// labels encodes a DNS name without the trailing root label.
+func labels(name string) []byte {
+	var out []byte
+	for _, part := range strings.Split(strings.TrimSuffix(name, "."), ".") {
+		out = append(out, byte(len(part)))
+		out = append(out, part...)
+	}
+	return out
 }

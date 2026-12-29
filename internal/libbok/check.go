@@ -112,7 +112,7 @@ func load(c *config.C, text string) (*transport.Settings, error) {
 func (n *checked) test(withDNS bool) error {
 	l := slog.New(slog.DiscardHandler)
 	c := config.NewC(l)
-	c.Settings, _, _ = withoutHostNames(n.settings)
+	c.Settings, _ = withoutHostNames(n.settings)
 	if withDNS && n.dnsSection != nil {
 		c.Settings = maps.Clone(c.Settings)
 		c.Settings["dns"] = n.dnsSection

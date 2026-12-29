@@ -49,3 +49,30 @@
 +	}
 +	return out
 +}
+--- a/remote_list.go
++++ b/remote_list.go
+@@ -208,6 +208,11 @@
+ 	wg.Wait()
+ }
+ 
++// maxDNSRemotes caps how many addresses Bok keeps from one DNS answer for a static_host_map
++// name. Without it a hostile or misconfigured server could return thousands, and Nebula would
++// send handshakes and junk to every one of them.
++const maxDNSRemotes = 8
++
+ // applyLookup returns the addresses to use for a hostname given the previous ones and a lookup result.
+ // Only a not found answer clears them, a stale lighthouse address costs a handshake but an empty set costs everything.
+ // darwin also reports not found while offline, that's harmless since nothing is reachable and the next handshake
+@@ -225,6 +230,12 @@
+ 	for _, a := range addrs {
+ 		out = append(out, netip.AddrPortFrom(a.Unmap(), port))
+ 	}
++	// Sort before capping so the kept set does not change when the server rotates its answers,
++	// which would otherwise log a change on every lookup.
++	if len(out) > maxDNSRemotes {
++		slices.SortFunc(out, netip.AddrPort.Compare)
++		out = out[:maxDNSRemotes]
++	}
+ 	return out
+ }
+ 
