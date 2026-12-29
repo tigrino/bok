@@ -1,0 +1,224 @@
+# Bok
+
+Bok is a mesh VPN that does not look like one. It is
+[Nebula](https://github.com/slackhq/nebula) with a disguise: the packets that nodes
+exchange look like random data, so that filters which search for known VPN protocols
+find nothing to recognise.
+
+The name comes from Bok globules, small and dense dark nebulae that block the light
+behind them.
+
+> **Status:** the design is complete and reviewed, and was tried out with a throwaway
+> prototype in a small lab network. It has not been tested in real networks or against
+> real filters. There is no code in this repository yet. The commands and configuration
+> below show how Bok will be used.
+
+## Why
+
+Nebula connects computers directly with each other, wherever they are, and encrypts
+everything between them. Its encryption is good, but its packets are easy to spot: they
+start with a fixed header, the first message carries a readable certificate, and some
+packets always have the same tiny size. National firewalls and company networks that
+filter VPN traffic can block Nebula at first sight.
+
+Bok removes these marks. It does not replace or change Nebula's encryption.
+
+## How it works
+
+Bok sits between Nebula and the network socket. Nebula itself does not notice it.
+
+```
+   applications
+        |
+   Nebula          encryption, certificates, routing, firewall, relays
+        |
+   Bok             disguises outgoing packets, restores incoming ones
+        |
+   UDP socket
+```
+
+All nodes of a network share one **network key**. It is used only for the disguise.
+
+- **Tunnel data** keeps its size. Only the header is encrypted, because the rest already
+  looks random. In the lab this cost about 3% of the speed. If two nodes cannot reach
+  each other directly, a third node can pass their packets on as a relay. Such packets
+  are encrypted again completely, so that their content differs on both sides of the
+  relay. This cost about 18%.
+- **Everything else**, such as handshakes, keepalives and error messages, is encrypted
+  as a whole and filled up to a random size.
+- **Decoy packets** precede a new connection, so that it does not start with a
+  predictable message.
+- **Packets made without the key get no answer.** They are dropped silently. Copies of
+  real packets are recognised by a timestamp and a list of packets already seen, with
+  the exceptions named below.
+
+If the network key leaks, others can recognise the traffic. They still cannot read
+it, because Nebula's own keys are not affected.
+
+## What it does not do
+
+- It does not hide that two computers communicate, how much and when. Sizes of data
+  packets and the timing remain visible.
+- It does not help in networks that block all UDP or admit only known protocols. A
+  carrier that runs over TCP and TLS may follow later.
+- Bok and plain Nebula nodes cannot talk to each other. All nodes of a network must run
+  Bok.
+- All nodes need clocks that agree within two minutes.
+- An observer who copies a handshake and sends it within two minutes to a different node
+  gets an answer, unless that node has its public address configured. The
+  [architecture document](doc/ARCHITECTURE.md) lists this and all other known gaps.
+- Other services of a node, for example Nebula's DNS server on a lighthouse, are not
+  disguised.
+
+## Building
+
+Bok is developed for Linux. The prototype also compiled for Windows, macOS and FreeBSD,
+but has not been run there.
+
+You need Go 1.27.3 or newer, `make` and `patch`. Debian 13 has a suitable Go version
+in backports.
+
+```
+git clone https://github.com/tigrino/bok.git
+cd bok
+make            # the program
+make deb        # a Debian package, needs the Debian packaging tools
+make test
+```
+
+Nebula is not part of this repository. The build downloads a fixed version of it,
+verifies it and applies a small patch, which lets Bok reach the network socket. For
+this reason `go install` does not work. Cloning needs Git 2.30 or newer, because the
+repository uses SHA-256 object names.
+
+## Installing
+
+A Debian package will be published for those who do not want to build their own:
+
+```
+sudo apt install ./bok_VERSION_amd64.deb
+```
+
+It contains the programs `bok` and `bok-cert`, a systemd service and a system user. The
+service does not start before you have configured it.
+
+## Setting up a network
+
+In this example, 10.99.0.1 and 10.99.0.2 are the addresses inside the VPN, and
+203.0.113.10 is the lighthouse's address on the Internet.
+
+Create the certificates and the network key once, on a computer you trust:
+
+```
+bok-cert ca -name "example-net"
+bok-cert sign -name "lighthouse" -networks "10.99.0.1/24"
+bok-cert sign -name "laptop" -networks "10.99.0.2/24"
+bok keygen > keys
+```
+
+`bok-cert` is Nebula's certificate tool, and the certificates are normal Nebula
+certificates. Every node gets `ca.crt`, its own certificate and key, and the file
+`keys`. The file `ca.key` stays where it is.
+
+The configuration in `/etc/bok/config.yml` is a Nebula configuration with an additional
+`bok` section. A lighthouse is a node with a fixed address that helps the others find
+each other:
+
+```yaml
+# lighthouse
+pki:
+  ca: /etc/bok/ca.crt
+  cert: /etc/bok/lighthouse.crt
+  key: /etc/bok/lighthouse.key
+lighthouse:
+  am_lighthouse: true
+listen:
+  port: 23817
+firewall:
+  outbound: [{port: any, proto: any, host: any}]
+  inbound: [{proto: icmp, host: any}]
+bok:
+  key_file: /etc/bok/keys
+  public_addrs: ["203.0.113.10"]
+```
+
+```yaml
+# laptop
+pki:
+  ca: /etc/bok/ca.crt
+  cert: /etc/bok/laptop.crt
+  key: /etc/bok/laptop.key
+static_host_map:
+  "10.99.0.1": ["203.0.113.10:23817"]
+lighthouse:
+  hosts: ["10.99.0.1"]
+listen:
+  port: 0
+punchy:
+  punch: true
+firewall:
+  outbound: [{port: any, proto: any, host: any}]
+  inbound: [{proto: icmp, host: any}]
+bok:
+  key_file: /etc/bok/keys
+```
+
+`static_host_map` tells the laptop where to find the lighthouse on the Internet, and
+`punchy` keeps the connection open through NAT routers. The firewall rules allow all
+outgoing connections but only ping as incoming, so add rules for the services you want
+to offer. Everything outside the `bok` section is described in the
+[Nebula documentation](https://nebula.defined.net/docs/).
+
+`public_addrs` lists all addresses under which other nodes reach this one. It is
+recommended for lighthouses and relays. A peer that uses an address missing from the
+list cannot connect. Avoid port 4242, which is known as Nebula's. Keep Nebula's private
+keys in files as shown and not in the configuration itself, because the configuration
+test prints it. If the path between nodes carries less than about 1400 bytes per packet,
+set a lower `tun.mtu`.
+
+Then set the permissions, check the configuration and start:
+
+```
+sudo sh -c 'chown root:bok /etc/bok/* && chmod 640 /etc/bok/*'
+sudo -u bok bok -test -config /etc/bok/config.yml
+sudo systemctl enable --now bok
+```
+
+Bok refuses to start if the `bok` section is missing or wrong. There is no mode without
+the disguise.
+
+### Changing the network key
+
+This works without an interruption, in three rounds. Run `sudo systemctl reload bok` on
+a node after every change, and finish each round on all nodes before starting the next
+one. `bok ctl` shows which keys a node has loaded. A node that is offline and misses the
+rounds is cut off until it gets the new key by another way.
+
+1. Add the new key to `keys` as the second line.
+2. Move the new key to the first line.
+3. Remove the old key.
+
+## Documentation
+
+[doc/ARCHITECTURE.md](doc/ARCHITECTURE.md) contains the goals and threat model, the
+analysis of Nebula's packets, the complete design with its test results, and the
+decisions taken.
+
+## Contributing
+
+- This repository is public. Never commit keys, tokens, certificates, real configuration
+  files, packet captures, local paths, personal notes, or real host names, network names,
+  addresses and other details of a deployment. Review `git diff --cached` before each
+  commit. `.gitignore` is a safety net, not a check. Examples use 192.0.2.0/24,
+  198.51.100.0/24, 203.0.113.0/24, 2001:db8::/32 and `example.com`.
+- Changes to Nebula go into `patches/` (planned), stay as small as possible and are listed
+  in section 7 of the architecture document. `vendor/` is
+  generated and not committed.
+- Everything builds and is tested locally with `make`. There are no builds on GitHub.
+- Documentation belongs into `doc/`, apart from this file.
+
+## Licence
+
+Bok is published under the [MIT licence](LICENSE), copyright 2026 Albert 'Tigr'
+Zenkoff. Nebula is copyright Slack Technologies, Inc. and also under the MIT licence.
+Bok is an independent project and not connected with the Nebula authors.

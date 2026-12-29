@@ -4,9 +4,9 @@ Author: Albert 'Tigr' Zenkoff
 Status: Reviewed. The decisions in section 11 are settled, implementation has not started
 Date: 2026-12-29
 
-This document reports how Nebula behaves on the wire, what follows from that for
-Bok, and the design. It builds on [REQUIREMENTS.md](REQUIREMENTS.md).
-Where the two differ, section 9 lists the change and the reason.
+This document defines what Bok must achieve, reports how Nebula behaves on the wire,
+and describes the design that follows. For a general introduction see the
+[README](../README.md).
 
 Nebula facts come from the source code: release v1.12.0 (the newest release) and
 master at commit `928dc0c`, 45 commits later. The design itself was tested with a
@@ -24,9 +24,10 @@ certificates.
 - Two wire formats cover everything: a zero-growth *masked* format for tunnel
   data, which encrypts only what is readable or repeated, and a padded, authenticated
   *sealed* format for all other packets.
-- The AmneziaWG 2.0 target is outdated. Version 2.0 does not protect WireGuard's
-  index and counter. Header protection arrived in 3.0 (July 2026). The design
-  below is closer to 3.0 than to 2.0.
+- The nearest comparable protocol is AmneziaWG, an obfuscated WireGuard. Its version
+  2.0 leaves index and counter readable. Header protection arrived in 3.0 (July 2026),
+  at a cost of at least 12 bytes per packet [9]. Bok protects the header without growing
+  data packets.
 - Looking random defeats signature matching. It does not get through networks
   that drop unknown UDP or admit only known protocols. Bok stays on UDP for now,
   so those networks are out of reach until a TCP/TLS carrier exists.
@@ -34,7 +35,68 @@ certificates.
   file gives Bok access to the socket.
 - All nodes need clocks that agree within two minutes.
 
-## 2. What Nebula puts on the wire
+## 2. Goals and threat model
+
+### 2.1 Problem
+
+Nebula can be recognised by its packets: a fixed 16-byte header, a readable
+certificate in the first handshake message, readable inner headers in relayed packets,
+one-byte punch packets, fixed-size error replies and a predictable first packet.
+National firewalls and company networks that look for known VPN protocols can block it
+easily. Section 3 has the details.
+
+### 2.2 Goals
+
+1. An observer who examines the content of packets cannot tell Bok from random UDP
+   data. Relayed packets look like direct ones.
+2. Header structure, fixed packet sizes and the start of a session do not identify the
+   protocol.
+3. An endpoint does not reveal itself to probes that lack the *network key*, the secret
+   that all nodes of a Bok network share for the disguise.
+4. Nebula's cryptography, handshake, routing, firewall and relay logic stay unchanged.
+   If the network key leaks, the disguise is lost but the encryption is not.
+5. Data packets do not grow, which preserves the MTU and Linux packet batching.
+6. Relays work.
+7. Throughput of direct tunnels drops by less than 5% on a current processor.
+8. The code is portable to all platforms Nebula supports, and small enough to audit.
+   The prototype's codec and wrapper took about 430 lines, without configuration checks,
+   counters and logging.
+
+### 2.3 Adversary
+
+The adversary
+
+- sees all packets on some links and inspects headers, lengths and byte patterns in
+  real time
+- blocks what matches a known signature
+- sends crafted, modified or replayed packets to endpoints, also with false source
+  addresses, and watches for replies
+- cannot break Nebula's encryption
+- does not have the network key. Whoever gets it, for example from a seized device, can
+  recognise the traffic but not decrypt it
+
+### 2.4 Outside the scope
+
+- **Traffic analysis**: timing, volume, sizes of data packets, and who talks to whom.
+- **Networks that block all UDP**, or all UDP they do not recognise. Section 4 explains
+  what this means in practice.
+- **Compatibility with plain Nebula.** The disguise is not negotiated. Bok nodes and
+  Nebula nodes cannot talk to each other, and a mixed network is two networks. The peer
+  sees a handshake timeout, as with an unreachable node.
+- **Post-quantum protection** belongs in Nebula's handshake, not in the disguise.
+
+### 2.5 Possible later work
+
+- a TCP/TLS carrier for networks that drop unknown UDP
+- padding of tunnel data, which needs changes on Nebula's send path or larger packets
+- random variation of Nebula's timers
+- traffic that imitates QUIC, if evidence shows that it helps
+- mobile applications and a Windows service
+
+A plugin interface for exchangeable disguises is not planned. One scheme that is
+maintained and reviewed is better than an interface nobody audits.
+
+## 3. What Nebula puts on the wire
 
 Each packet starts with a 16-byte cleartext header: version and type (1 byte),
 subtype (1), reserved (2, always zero), remote index (4), counter (8).
@@ -82,7 +144,7 @@ the IPv6 minimum MTU. Any growth breaks that limit. When Bok moves to a release
 containing them, the fragment size constant must shrink by the sealed-format
 overhead (52 bytes).
 
-## 3. What obfuscation can achieve
+## 4. What obfuscation can achieve
 
 | Filter behaviour | Does looking random help? |
 |---|---|
@@ -116,9 +178,9 @@ imitation is sufficient.
 So: build the random-looking format first, keep the packet format code separate
 from the socket wrapper, and leave a TCP/TLS carrier for later.
 
-## 4. Design
+## 5. Design
 
-### 4.1 Placement
+### 5.1 Placement
 
 ```
  Nebula core (handshake, routing, firewall, relay)     unchanged
@@ -132,12 +194,12 @@ from the socket wrapper, and leave a TCP/TLS carrier for later.
 
 `nebula.Main` creates one socket per routine. Bok wraps each one immediately
 after creation, before anything else receives it. How Bok gets
-at the socket is described in section 6.
+at the socket is described in section 7.
 
 On a relay node, the wrapper removes the disguise before Nebula sees the packet
 and applies a new one when Nebula forwards it. No relay code changes.
 
-### 4.2 Choosing the format
+### 5.2 Choosing the format
 
 The sender sees Nebula's plaintext header, so classification is exact:
 
@@ -149,7 +211,7 @@ The sender sees Nebula's plaintext header, so classification is exact:
 Control packets are rare and small, so sealing them costs little and removes the
 fixed 32-byte test, 16-byte error and 1-byte punch sizes.
 
-### 4.3 Masked format
+### 5.3 Masked format
 
 The size does not change.
 
@@ -175,7 +237,7 @@ two packets ever get the same stream, an observer learns the XOR of two inner
 packets, whose content is still encrypted by Nebula.
 
 **Checks.** The receiver accepts a packet only if the decrypted version, type,
-subtype and reserved bytes match one of the two patterns in 4.2. A random datagram
+subtype and reserved bytes match one of the two patterns in section 5.2. A random datagram
 passes with probability 2^-32 per receiving key. Changing any bit of a captured
 header scrambles the whole header, so it cannot be edited into another valid one.
 
@@ -185,7 +247,7 @@ different body is passed on, and Nebula's own authentication rejects it.
 Handshakes must never use this format. Their header is constant and would produce
 the same 16 bytes every time.
 
-### 4.4 Sealed format
+### 5.4 Sealed format
 
 ```
  nonce (24, random) | XChaCha20-Poly1305( K_seal,
@@ -211,7 +273,7 @@ the same 16 bytes every time.
 - A receiver accepts any Nebula packet in this format, including tunnel data. A
   later version can therefore seal more packet types without a format change.
 
-### 4.5 Receiving
+### 5.5 Receiving
 
 1. Shorter than 32 bytes: drop.
 2. For each receiving key, decrypt the first block into scratch space. If the
@@ -223,7 +285,7 @@ the same 16 bytes every time.
    time, drop decoys, check destination and nonce, and pass the packet to Nebula.
 5. Anything else is counted and dropped silently.
 
-### 4.6 Replay and probing
+### 5.6 Replay and probing
 
 A stranger without the key cannot create a sealed packet, and cannot create a masked
 header except by the 2^-32 chance. The remaining risk is an observer who replays
@@ -310,17 +372,18 @@ an occasional data packet when nothing comes back, without a format change.
 
 Remaining gaps are listed in section 12.
 
-### 4.7 Junk and punches
+### 5.7 Junk and punches
 
 - Before handshake 1 is sent to an address that has had no handshake in the last 30
   seconds, send a random number of decoys of random size. Retries within the same
   burst add no more junk.
-- Each punch or keepalive becomes one decoy. All decoys use the size range
+- Each punch or keepalive becomes one decoy. This is possible because a punch opens the
+  NAT by its mere existence, whatever it contains. All decoys use the size range
   `junk.size_min` to `junk.size_max`.
 - The table of recent handshake addresses holds at most 4096 entries. When it is
   full, the oldest entry is dropped, which at worst adds decoys.
 
-### 4.8 Keys and format changes
+### 5.8 Keys and format changes
 
 A key is 32 random bytes, written as `bok1:` followed by base64. The key file holds
 one key per line. The first is used for sending, all are accepted for receiving. Blank
@@ -356,7 +419,7 @@ a prefix refuses to start.
 recognise and unmask the network's traffic until the key is rotated. Revoking the
 Nebula certificate does not change that.
 
-### 4.9 Configuration
+### 5.9 Configuration
 
 ```yaml
 bok:
@@ -381,11 +444,15 @@ only read from a file, so they cannot appear in printed configurations.
 
 **Strictness.** Bok refuses to start if the section is missing or broken. Broken
 means: not a mapping, an unknown option, a wrong type, a value outside the table, or a
-key file that is unreadable, breaks the rules in 4.8, contains a key with a wrong
+key file that is unreadable, breaks the rules in section 5.8, contains a key with a wrong
 prefix or length, or on Unix is readable by all users. Windows access lists are not
 checked, because Go does not report them as file modes. Checks run before Nebula
 starts, so `bok -test` reports the same errors. There is no option to run without the
 disguise.
+
+**Nebula's `listen.send_recv_error` and `accept_recv_error`** stay at their default,
+`always`. Bok decides which errors leave the node (section 5.6). With `never`, recovery
+after a crash takes the longer time, so Bok logs a warning.
 
 **Several configuration files.** Nebula accepts a directory and merges its files. The
 merge silently ignores a later `0`, `false` or empty list, and can hide a malformed
@@ -397,7 +464,7 @@ invalid section is reported as a failed reload and Bok's old settings stay in fo
 Changes to the rest of Nebula's configuration still apply. New settings are applied
 once and take effect on all sockets together.
 
-### 4.10 Counters
+### 5.10 Counters
 
 Bok registers its counters in the metrics registry that Nebula's statistics already
 export: packets masked, unmasked, sealed and opened, decoys sent and received, and
@@ -406,7 +473,7 @@ held back, packets received per key, and the size of the nonce cache. They are
 exported only if Nebula's `stats` section is configured. Drops are never logged one by
 one. Log lines about them are limited to one per minute and reason.
 
-### 4.11 MTU
+### 5.11 MTU
 
 Data packets do not grow, so Nebula's default `tun.mtu` of 1300 stays valid
 wherever it works today. The largest relayed packet is 1364 bytes, which with
@@ -416,7 +483,7 @@ The documentation should recommend a lower `tun.mtu` for such paths.
 Sealed packets are 52 bytes larger than the original. Handshakes with very large
 certificates may exceed the path MTU and be fragmented, as in plain Nebula.
 
-## 5. Implementation notes
+## 6. Implementation notes
 
 **Buffers.** Masked packets are changed in place, since Nebula does not read them
 again after sending. Sealed packets must be built in a separate buffer, because
@@ -446,7 +513,7 @@ scratch buffer with GCM, copies it back and discards the tag. A test confirms th
 result equals standard counter mode.
 
 AES in Go runs in constant time only on processors with AES instructions. On others,
-timing could in theory leak the obfuscation key, not Nebula's keys. FIPS builds are
+timing could in theory leak the network key, not Nebula's keys. FIPS builds are
 not supported, because the sealed format uses XChaCha20-Poly1305.
 
 **Cost**, measured with Go 1.27.5 on a recent x86-64 laptop processor:
@@ -472,7 +539,7 @@ runs unless stated:
 Direct tunnels meet the 5% target on that machine, relayed tunnels do not. The cost of
 relaying is the encryption of the body. ARM hardware has not been measured.
 
-## 6. Nebula as a module
+## 7. Nebula as a module
 
 Nebula is a normal dependency in `go.mod`, pinned to v1.12.0. `go.sum` verifies
 that the upstream source is unmodified. `cmd/bok` loads the configuration, checks
@@ -542,7 +609,9 @@ the existing device factory. That is a general feature for programs embedding
 Nebula, unlike obfuscation itself, which a maintainer has described as unlikely
 to be built into the protocol [7].
 
-## 7. Repository, build and packages
+## 8. Repository, build and packages
+
+Planned layout. So far only `doc/` exists.
 
 ```
 cmd/bok/              the bok program, including "bok keygen" and "bok ctl"
@@ -598,7 +667,7 @@ Before publishing, the maintainer runs `make test` and the network tests, since 
 automatic build does it.
 
 Other systems build from source. On Windows, Bok also needs the `wintun.dll` driver file
-and runs only as a console program in this phase. Windows has no reload signal, so key
+and runs only as a console program for now. Windows has no reload signal, so key
 rotation there uses `bok ctl reload`.
 
 The repository uses SHA-256 object names, so cloning needs Git 2.30 or newer.
@@ -606,7 +675,7 @@ The repository uses SHA-256 object names, so cloning needs Git 2.30 or newer.
 Bok is published under the MIT licence. The sources of Nebula and the other
 dependencies are not part of the repository, but binaries contain them.
 
-## 8. Alternatives considered
+## 9. Alternatives considered
 
 - **Fork of Nebula.** Works, but carries the whole upstream history and source for
   a patch of a few lines, and every upgrade is a merge.
@@ -620,48 +689,20 @@ dependencies are not part of the repository, but binaries contain them.
   but only on Linux, and growing packets there is awkward.
 - **Encrypting whole data packets again.** Simpler to reason about, but costs at
   least the nonce and tag in every packet, plus a second encryption pass.
-- **XOR mask from a ciphertext sample**, as in QUIC (RFC 9001, section 5.4) and in
-  the original requirements. An observer can flip chosen header bits in a captured
-  packet, for example to change the index. It also depends on every masked packet
-  ending in a random tag. Direct block encryption has neither problem at a similar
-  cost.
+- **XOR mask from a ciphertext sample**, as in QUIC (RFC 9001, section 5.4). An
+  observer can flip chosen header bits in a captured packet, for example to change the
+  index. It also depends on every masked packet ending in a random tag. Direct block
+  encryption has neither problem at a similar cost.
 - **The design of swgp-go** [8], a WireGuard proxy, is the closest relative. Its
   `zero-overhead-2026` mode encrypts the first 16 bytes with AES and seals handshakes
   with a timestamp (15 seconds tolerance) and a nonce cache. Bok differs in sealing
   the complete handshake, because Nebula's handshake header is constant, and in the
   destination check, the start check and separate keys per use.
 
-## 9. Changes to the requirements
-
-| Section | Original text | Now |
-|---|---|---|
-| 3.1 | AmneziaWG 2.0 level | Header protection as in 3.0, without its per-packet cost |
-| 3.1 | Indistinguishable from random UDP | Same, for content only. Sizes and timing remain visible |
-| 3.3 | Padding of all content deferred | Control packets are padded now, tunnel data stays deferred |
-| 3.1, 9 | Relayed traffic indistinguishable from direct traffic | True for content. Matching sizes and timing still reveal a relay |
-| 3.2 | Works on all Nebula platforms, including Android and iOS | Code is portable, but mobile apps are not part of this phase and Windows has no service mode |
-| 3.2 | Less than 5% throughput loss (section 9) | Met for direct tunnels. Relayed tunnels lose about 18% |
-| 3.2 | 500-800 lines of Go | Likely at the upper end or above: the prototype's codec and wrapper took about 430 lines without checks, counters or logging |
-| 5.3, 6.1 | XOR keystream derived from the ciphertext | Direct AES encryption of the header block |
-| 6.6 | Mask the inner header of relayed packets | Encrypt the complete body, differently on each leg |
-| 5.2, 8.2 | Rotation needs a restart of all nodes | Rolling rotation by reload, also used for format changes |
-| 5.2 | Nothing about time | Clocks must agree within 120 seconds |
-| 5.4 | Mask the inner relay header | Also seal relayed handshakes and control packets |
-| 6.2 | Encrypt and pad handshakes, up to 1400 bytes | Add authentication, time, destination and replay checks, limit 1232 |
-| 6.3 | Punches of 32-256 random bytes, recognised by failure to unmask | Authenticated decoys, at least 52 bytes |
-| 6.4 | S1/S2 described as junk parameters | S1/S2 are handshake padding sizes, Jc is the junk count |
-| 6.5 | `send_recv_error: never`, no wrapper work | Sealed, and sent only by nodes with `public_addrs`, in response to a valid sealed packet |
-| 7 | `enabled` option, missing section means passthrough | No such option. A missing or broken section stops startup |
-| 7 | Option names, key in the configuration | Changed names, keys with a prefix in a separate file, public addresses |
-| 9 | Mixed network fails cleanly | Same. The peer sees a handshake timeout, as with an unreachable node |
-| 8.1 | `bok keygen` or `nebula keygen --bok`, prints configuration | `bok keygen`, prints a line for the key file |
-| 11 | Bok is a fork of Nebula | Nebula is a pinned module with a small patch (section 6) |
-| 11 | Any licence for Bok's own code | MIT |
-
 ## 10. Verification
 
 The prototype implemented the wire formats, the replay rules, decoys and key rotation
-from sections 4.2 to 4.8 and ran as real processes in network
+from sections 5.2 to 5.8 and ran as real processes in network
 namespaces: a lighthouse, two nodes, a relay and an attacker. It is not project code.
 
 | Tested | Result |
@@ -677,7 +718,7 @@ namespaces: a lighthouse, two nodes, a relay and an attacker. It is not project 
 | Replay of 17 captured packets to a dead peer, to another node without `public_addrs` | 15 replies, one per handshake copy. None when repeated |
 | Replay after the clock was set back | No reply for a step of 5 s. 1 reply for a large step after the nonces had expired (tolerance shortened to 5 s for the test) |
 | Two nodes with `public_addrs`, packets replayed to the other one | No reply |
-| Crash recovery | See section 4.6 |
+| Crash recovery | See section 5.6 |
 | Key rotation by reload, under traffic | No loss, longest gap 0.06 s |
 | New handshakes while nodes have different rotation stages | Work in all three passes |
 | Address change of a node | Tunnel continues |
@@ -698,6 +739,19 @@ cache, flooding, logging of clock steps, the key file and its counters, a real p
 upgrade, the systemd service, the control socket, the strict configuration parser, and
 whether the padding and junk defaults are good choices.
 
+### Required tests
+
+The permanent test suite must contain at least:
+
+- unit tests for each transformation, including wrong keys, size limits and changed bits
+- fuzz tests of the receive path with random input. No panic, no unbounded allocation
+- real nodes that exchange data directly and through a relay, with a check of the
+  captured packets for headers, certificate names, repeated blocks and fixed sizes
+- all attacks from the table above
+- Bok against plain Nebula in both directions: a clean failure, no hang
+- key rotation, restart, address change and wrong clocks
+- throughput and latency compared with plain Nebula
+
 ### Phases
 
 Implementation starts only when the owner says so.
@@ -708,10 +762,11 @@ Implementation starts only when the owner says so.
 2. **Codec.** Keys, masked and sealed formats, unit and fuzz tests. No network code.
 3. **Integration.** Replay checks, decoys, `recv_error` rule, reload, counters.
    Binaries before this point are for development only.
-4. **Verification.** The tests above as a permanent suite, including the attacks,
-   plus the untested items that can be automated.
-5. **Field test** in the target networks. The results decide when a TCP/TLS
-   carrier is needed.
+4. **Verification.** The tests above as a permanent suite, including the attacks, plus
+   the untested items that can be automated. Configuration reference and the procedure
+   for changing keys are written before the first published package.
+5. **Field test** in real networks that filter VPN traffic. The results decide when a
+   TCP/TLS carrier is needed.
 
 Nebula's in-memory test network parses packet headers in transit, so it can only run
 with a hook that returns the sockets unchanged.
@@ -721,12 +776,12 @@ with a hook that returns the sockets unchanged.
 Taken on 2026-12-29:
 
 1. **Carrier.** UDP only for now. TCP/TLS comes later, so networks that drop
-   unknown UDP are not supported in this phase.
-2. **Nebula as a module** instead of a fork, with the patch from section 6.
+   unknown UDP are not supported for now.
+2. **Nebula as a module** instead of a fork, with the patch from section 7.
 3. **Strict configuration.** Bok refuses to start if the `bok` section is missing
    or broken.
 4. **`recv_error`** is sent only in response to a fresh sealed packet. The reviews
-   showed that this is not enough, so section 4.6 adds conditions.
+   showed that this is not enough, so section 5.6 adds conditions.
 5. **Licence.** MIT.
 6. **Binary name.** `bok`.
 7. **No option to run without the disguise.** Whoever wants plain Nebula can run Nebula.
@@ -740,7 +795,7 @@ Taken on 2026-12-29:
 
 ## 12. Remaining exposure
 
-Accepted for this phase:
+Accepted for now:
 
 - sizes of tunnel data packets, and the total traffic volume
 - Nebula's fixed timers: disguised packets still leave at regular intervals
