@@ -255,8 +255,9 @@ type Options struct {
 
 	// Load returns the settings of Bok for Config. Called by New and in every reload.
 	Load func(c *config.C) (*transport.Settings, error)
-	// Prepare changes Config before Nebula sees it. Called by New and in every reload,
-	// may be nil.
+	// Prepare changes Config before Nebula sees it. Called by New, and in every reload
+	// before everything else, also before logging, Load and the check of values. It must
+	// not change maps in place. May be nil.
 	Prepare func(c *config.C)
 }
 
@@ -278,6 +279,12 @@ func Version(bok string) string // "BOK (nebula NEBULA)"
 func NebulaVersion() string
 func CheckValues(c *config.C) error // section 5.9
 func Warnings(c *config.C, s *transport.Settings) []string // section 5.7
+
+// SetOption changes one option, "a.b.c", in a copy of the maps on the way.
+func SetOption(c *config.C, option string, value any)
+
+// ListenPort returns listen.port as Nebula uses it, cut to 16 bits.
+func ListenPort(c *config.C) int
 ```
 
 `New` applies the `logging` section, calls `Load`, `CheckValues` and `Prepare`, creates the
@@ -288,7 +295,8 @@ same.
 `Create` sets `udp.WrapListener` and calls `nebula.Main`. On success it registers
 `bok-status`. If Nebula panics in this call, `Create` closes the device and the sockets that
 were already created and lets the panic continue. Nebula itself closes them only when it
-returns an error.
+returns an error. After a panic in `Start`, the caller calls `Control().Stop()`, which closes
+everything.
 
 Stopping needs no function of its own: `Control().Stop()` and `Control().Wait()`.
 
@@ -890,7 +898,9 @@ put in the wrong place. All output of the program except that of `keygen` theref
 followed by `=`, by `(hidden)`. A PEM block whose label ends in `PRIVATE KEY` is replaced as a
 whole, including its first and last line, by `(private key hidden)`. This also works for the
 escaped line breaks of a log line or of JSON. If the last line of the block is missing,
-everything up to the end of the text is replaced. All other PEM blocks and SSH public keys
+everything up to the end of the text is replaced. Private keys are replaced in a first pass of
+their own, before other PEM blocks are recognised. Otherwise a damaged block of another kind
+could hide the beginning of a private key. All other PEM blocks and SSH public keys
 (`AAAA...`) stay unchanged. This includes the log, and with it the messages of Nebula.
 
 Not hidden are a key wrapped over several lines or in `!!binary`, up to 7 characters of a key
@@ -1093,17 +1103,21 @@ default is not refused.
 | `counters.try_promote`, `counters.requery_every_packets` | `must not be 0` | panic with the first tunnel, also after a reload |
 | `lighthouse.interval` | `must be between 0 and 9223372036` | panic, also in a reload |
 | `handshakes.try_interval` | `must be greater than 0 and at most 1h` | panic |
-| `handshakes.retries` | `must not be above 1000` | panic or memory |
+| `handshakes.retries` | `must be between 0 and 1000` | panic or memory, also with negative numbers |
 | `handshakes.trigger_buffer` | `must be between 0 and 1048576` | panic or memory |
 | `handshakes.query_buffer` | `must not be above 1048576` | memory |
 | `timers.connection_alive_interval`, `timers.pending_deletion_interval` | `must be between 1 and 604800` | panic or memory |
-| `static_map.cadence` | `must be greater than 0` | panic if `static_host_map` contains a name, also in a reload |
+| `static_map.cadence`, only if `static_host_map` contains a name | `must be greater than 0` | panic, also in a reload |
 | `firewall.conntrack` | `the longest timeout must not be more than 1000000 times the shortest` | panic or memory, also in a reload |
 | `firewall.conntrack.routine_cache_timeout` | `must not be negative` | panic |
 | `listen.batch` | `must not be above 1024` | memory. The kernel reads at most 1024 at once |
+| `routines`, `tun.routines`, `listen.routines` | `must not be above 256` | too many threads or memory. The kernel allows 256 queues for a tun device |
 | `tun.tx_queue`, only with `tun.disabled` | `must be between 0 and 1048576` | panic or memory |
 | `stats.path`, only for Prometheus | `not a valid path` | panic, also after a reload |
 | `stats.namespace`, `stats.subsystem`, only for Prometheus | `not valid UTF-8` | panic, also after a reload. Possible with `!!binary` |
+
+Limits are compared as 64-bit integers, since `9223372036` does not fit into an `int` on 32-bit
+systems.
 
 The timeouts in the row `firewall.conntrack` are `tcp_timeout`, `udp_timeout` and
 `default_timeout` with their defaults. Values of 0 or less there are errors in Nebula
@@ -1219,7 +1233,8 @@ All targets set `CGO_ENABLED=0` (except for the race detector and the library) a
 `vendor/`.
 
 `test` also runs `go vet` for `GOOS=android GOARCH=arm64` on `./internal/...`. This is the only
-Android architecture that Go can check without a C compiler for Android. If a C compiler for the
+Android architecture that Go can check without a C compiler for Android. It also runs
+`GOOS=linux GOARCH=arm go vet ./...`, to find numbers that do not fit into 32 bits. If a C compiler for the
 local system exists, it runs `go vet` on `cmd/libbok` with `CGO_ENABLED=1`, which also compares
 `bok.h` with the exported functions. Without cgo, `./...` leaves `cmd/libbok` out without an
 error, so `build`, `deb` and their requirements do not change.
@@ -1229,6 +1244,7 @@ error, so `build`, `deb` and their requirements do not change.
 Both targets call
 
 ```
+GOENV=off GOAMD64=v1 GO386=sse2 GOARM64=v8.0 GOEXPERIMENT= GOFIPS140=off \
 CGO_ENABLED=1 CGO_CFLAGS=-O2 CGO_LDFLAGS= CC=... \
 go build -mod=vendor -trimpath -buildmode=c-shared \
   -ldflags "-s -w -buildid= -X main.version=VERSION -linkmode=external
@@ -1237,7 +1253,9 @@ go build -mod=vendor -trimpath -buildmode=c-shared \
 ```
 
 The header that Go writes next to the library is deleted, and `cmd/libbok/bok.h` is copied.
-`GO_LDFLAGS` does not apply here, because it could break the reproducibility.
+`GO_LDFLAGS` does not apply here, because it could break the reproducibility. The other
+variables are set for the same reason: settings of the user could change the result or the
+processor that it needs.
 
 `make android NDK=/path/to/ndk [ABIS="arm64-v8a armeabi-v7a x86_64 x86"]`
 
@@ -1357,7 +1375,7 @@ implementer, in addition to the independent test suite.
   In the reload the node keeps running, the reload counts as failed, and the previous value is
   in `c.Settings`, also if the option was missing before
 - the largest accepted values start a node
-- a device factory that panics: the sockets are closed, and the panic continues
+- a panic while the sockets are wrapped, and one in `Start`: device and sockets are closed
 - the output of the program is unchanged, shown by its existing tests
 
 **libbok**, as Go tests without cgo. A device made for the tests replaces the tun device through
@@ -1371,6 +1389,11 @@ an unexported field
 - the log cases in section 12.9
 - 20 starts and stops, and 20 checks, without more goroutines or descriptors
 - planted keys of all kinds in every option and argument: none appears in a result or log
+- a literal key `"<<"` at the top level, in `lighthouse` and in `tun`, with removed sections and
+  refused values in it, has no effect at the start and in a reload
+- the log descriptor: a line after the end of the node, with the number already in use for
+  another file
+- two runs directly after each other with waiting threads of the first one
 - everything with the race detector
 
 **cmd/libbok** has no tests of its own. The independent suite loads the library with Python's
@@ -1572,8 +1595,9 @@ char *bok_check(const char *config, const char *keys, const char *pki);
  * means no log. */
 char *bok_start(const char *config, const char *keys, const char *pki, int tun_fd, int log_fd);
 
-/* Waits until no node runs. Returns the reason if the node started last has ended because
- * of an error, otherwise NULL. */
+/* Waits for the end of the node that is starting, running or stopping now. Without one it
+ * returns at once. Returns the reason if this node, or without one the node started last,
+ * has ended because of an error, otherwise NULL. */
 char *bok_wait(void);
 
 /* Stops the node. Returns when everything is closed. Harmless at any time. */
@@ -1688,7 +1712,8 @@ otherwise:
 - `state` is `stopped`, `starting`, `running` or `stopping`.
 - `reason` is the text that `bok_wait` would return now if `state` is `stopped`, otherwise null.
 - `restart_required` is true if a reload changed an option that Nebula applies only at the
-  start.
+  start, or if `tun.mtu`, the routes to install or `dns` now differ from those at the start,
+  because the app has to create a new tun device for them.
 - `log_dropped` counts the log lines that were lost since the start.
 - `bok` is the result of `bok-status -json` (section 5.6), shortened here, or null if `state` is
   not `running`.
@@ -1733,9 +1758,13 @@ made with `bok-cert keygen`.
 - **A node that ends by itself** closes everything without a call. The state is then `stopped`.
   The app does not need to call `bok_stop`, but may.
 - **Two calls of bok_stop** at the same time both return after the end.
-- **Reload and stop** exclude each other: `bok_stop` first waits for a reload in progress. A
-  callback of Nebula could otherwise use a descriptor that is already closed. Reloads run one
-  after the other.
+- **Reload and end** exclude each other. `bok_stop` sets the state to `stopping` and then waits
+  for a reload in progress, and so does a node that ends by itself, before the descriptors of
+  the library are closed. A callback of Nebula could otherwise use a closed descriptor.
+  Reloads run one after the other, and each checks the state again when its turn comes.
+- **Overlapping runs.** `bok_wait` and `bok_stop` belong to the run that is current when they are
+  called. They return at its end, `bok_wait` with its result, even if another run has already
+  begun, and never act on that one. The state is `stopped` before they return.
 - **Duration.** A start does no network access that could block it (section 12.7). A stop waits up
   to 5 seconds for Nebula's readers, normally far below one second.
 
@@ -1801,8 +1830,12 @@ log.
 everything, because Nebula logs the complete configuration there. For `Check`, this
 configuration still contains the `dns` section, so that Nebula checks it.
 
-The result is written as YAML again, and only this text reaches the node: `LoadString` at the
-start, `ReloadConfigString` in a reload. The original text is never given to it.
+The checked settings are used as they are and never written as text again. YAML does not
+survive this: a quoted key `"<<"` is ordinary text at first, is written without quotes, and
+becomes a merge key that brings removed sections back. `Start` assigns the checked settings to
+`config.C.Settings` before `node.New`. `Reload` calls `ReloadConfigString("{}")`, and the first
+callback of `node` calls `Prepare`, which replaces `c.Settings` by the checked settings before
+any other callback runs. The original text is never given to Nebula.
 
 `Reload` hands the new settings of Bok to the node through `Options.Load`. If Nebula still
 reports a problem, the result is `the configuration was only partly applied, see the log`. If
@@ -1872,6 +1905,10 @@ goroutine of the node may log:
    was full for a while does no lasting harm.
 4. A line of which only a part was written is ended with a line break before the next one.
 5. Each line that was dropped as a whole or in part counts in `log_dropped`.
+6. One mutex covers `poll`, `write` and closing. Nebula does not wait for all its goroutines at
+   the end, so a line can come later. After closing, lines are dropped and the number of the
+   descriptor is never used again. Nebula's logger has separate handlers for text and JSON with
+   their own locks, which are not enough.
 
 The mode of the descriptor is not changed, because the caller shares it. For a regular file, a
 write can still take the time that the storage needs. The library does not limit the size of

@@ -474,8 +474,8 @@ and prints the complete configuration in test mode.
 **Values that end the node.** Nebula v1.12.0 accepts some values with which it panics or uses
 up the memory, partly minutes later or after a reload that was reported as successful. Bok
 refuses them at the start and with `-test`. In a reload, the program keeps the previous
-value, reports the reload as failed and continues to run. Only values with this effect are
-refused, all others are Nebula's business. [DESIGN.md](DESIGN.md) section 5.9 has the list.
+value, reports the reload as failed and continues to run. Only values that can have this effect
+are refused, all others are Nebula's business. [DESIGN.md](DESIGN.md) section 5.9 has the list.
 
 **Strictness.** Bok refuses to start if the section is missing or broken. Broken
 means: not a mapping, an unknown option, a wrong type, a value outside the table, or a
