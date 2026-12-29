@@ -14,6 +14,9 @@ export GOFLAGS := -buildvcs=false
 nebula := github.com/slackhq/nebula
 nebula_version := $(shell sed -n 's|^[[:space:]]*$(nebula) v||p' go.mod)
 
+# Make would expand the value when it passes the variable to a shell.
+unexport BOK_VERSION
+
 # The version and the names of the patches end up in shell commands, so other characters
 # are refused. The names are only counted here and never passed to a shell.
 version_chars := A-Za-z0-9.+~_-
