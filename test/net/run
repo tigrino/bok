@@ -1,0 +1,302 @@
+#!/usr/bin/env python3
+"""Runs the network tests of Bok. See test/README.md."""
+import argparse
+import fnmatch
+import importlib
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import traceback
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+sys.dont_write_bytecode = True
+sys.path[:0] = [f"{HERE}/lib", f"{HERE}/tests"]
+
+import clock    # noqa: E402
+import harness  # noqa: E402
+
+NAMESPACES = ["unshare", "--user", "--map-root-user", "--net", "--mount", "--pid", "--fork",
+              "--kill-child", "--mount-proc"]
+TOOLS = ["unshare", "ip", "bridge", "ping", "timeout"]
+
+
+def load_tests():
+    for f in sorted(os.listdir(f"{HERE}/tests")):
+        if f.startswith("test_") and f.endswith(".py"):
+            importlib.import_module(f[:-3])
+
+
+def select(patterns, perf):
+    tests = harness.TESTS.values()
+    if perf:
+        tests = [t for t in tests if t.name.startswith("perf.")]
+    elif not patterns:
+        tests = [t for t in tests if t.default]
+    chosen = []
+    for p in patterns or ["*"]:
+        found = [t for t in tests if fnmatch.fnmatch(t.name, p) or t.name.split(".")[0] == p]
+        if not found:
+            sys.exit(f"run: no test matches {p!r}, see --list")
+        chosen += [t for t in found if t not in chosen]
+    return chosen
+
+
+# --- one test, in a process of its own ---
+
+def child(name, env_file):
+    with open(env_file) as f:
+        env = json.load(f)
+    # The race detector would change the exit code of a program that ends correctly.
+    os.environ.setdefault("GORACE", "exitcode=0")
+    t = harness.T(name, env)
+    status, start = "pass", time.monotonic()
+    for key_file in os.listdir(t.pki):
+        if key_file.endswith(".key"):
+            with open(f"{t.pki}/{key_file}") as f:
+                body = "".join(x for x in f.read().split("\n") if not x.startswith("-"))
+            import base64
+            t.secrets.update(harness.forms(f"Nebula's {key_file}", base64.b64decode(body)))
+    try:
+        try:
+            harness.TESTS[name].func(t)
+        finally:
+            if t.lab:
+                t.lab.finish()
+    except harness.Skip as e:
+        status = "skip"
+        t.notes["reason"] = str(e)
+    except harness.Abort as e:
+        if str(e) not in t.failures:
+            t.failures.append(str(e))
+    except Exception as e:
+        traceback.print_exc()
+        t.failures.append(f"{type(e).__name__}: {e}")
+    outputs = list(t.outputs)
+    for d, _, files in os.walk(t.dir):
+        for f in files:
+            if f.endswith((".log", ".out")):
+                with open(os.path.join(d, f), "rb") as h:
+                    outputs.append((f, h.read()))
+    if t.name != "self.secret_search":
+        for where, content in outputs:
+            for s in harness.find_secrets(t.secrets, content):
+                t.failures.append(f"secret in an output: {s} in {where}")
+    if status == "pass" and not t.checks:
+        t.failures.append("the test checked nothing")
+    if t.failures:
+        status = "fail"
+    with open(t.path("result.json"), "w") as f:
+        json.dump({"status": status, "failures": t.failures, "notes": t.notes, "checks": t.checks,
+                   "seconds": round(time.monotonic() - start, 1)}, f, default=str)
+    sys.stdout.flush()
+    os._exit(0)
+
+
+class Job:
+    def __init__(self, test, env, work):
+        self.test = test
+        self.dir = f"{work}/{test.name}"
+        shutil.rmtree(self.dir, ignore_errors=True)
+        os.makedirs(self.dir)
+        with open(f"{self.dir}/env.json", "w") as f:
+            json.dump({**env, "dir": self.dir}, f)
+        command = [sys.executable, os.path.realpath(__file__), "--child", test.name,
+                   "--env", f"{self.dir}/env.json"]
+        self.output = open(f"{self.dir}/test.out", "wb")
+        self.proc = subprocess.Popen((NAMESPACES if test.namespace else []) + command,
+                                     stdin=subprocess.DEVNULL, stdout=self.output,
+                                     stderr=subprocess.STDOUT, start_new_session=True)
+        self.started = time.monotonic()
+
+    def poll(self):
+        """The result, or None while the test runs."""
+        late = time.monotonic() - self.started > self.test.timeout
+        if self.proc.poll() is None and not late:
+            return None
+        self.kill()
+        self.output.close()
+        try:
+            with open(f"{self.dir}/result.json") as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            why = f"no end after {self.test.timeout} s" if late else "the test process ended early"
+            return {"status": "fail", "failures": [why], "notes": {}, "checks": 0,
+                    "seconds": round(time.monotonic() - self.started, 1)}
+
+    def kill(self):
+        # The process group is this test's own. In a namespace, everything else dies with it.
+        try:
+            os.killpg(self.proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        self.proc.wait()
+
+
+# --- preparation ---
+
+def preflight(args, tests):
+    problems = []
+    if sys.version_info < (3, 12):
+        problems.append("Python 3.12 or newer is needed")
+    problems += [f"program {x!r} is missing" for x in TOOLS if not shutil.which(x)]
+    for path in (args.bok, args.bok_cert):
+        if not os.access(path, os.X_OK):
+            problems.append(f"{path} is missing, run make first")
+    if any(t.namespace for t in tests) and shutil.which("unshare"):
+        r = subprocess.run([*NAMESPACES, "sh", "-c", "mount -t tmpfs t /run && ip netns add x && test -w /dev/net/tun"],
+                           capture_output=True, text=True)
+        if r.returncode:
+            problems.append(f"cannot create network namespaces as this user: {r.stderr.strip()}")
+    if not clock.supported():
+        problems.append("tests with wrong clocks need x86-64 or arm64")
+    if problems:
+        sys.exit("run: cannot run the tests\n  " + "\n  ".join(problems))
+
+
+def build_nebula(out):
+    """Plain Nebula from the verified, unpatched module of go.mod."""
+    path = f"{out}/bin/nebula"
+    env = {**os.environ, "CGO_ENABLED": "0", "GOTOOLCHAIN": "local", "GOWORK": "off",
+           "GOFLAGS": "-buildvcs=false"}
+    r = subprocess.run([os.environ.get("GO", "go"), "build", "-mod=readonly", "-trimpath", "-o", path,
+                        "github.com/slackhq/nebula/cmd/nebula"], cwd=ROOT, env=env,
+                       capture_output=True, text=True)
+    if r.returncode:
+        sys.exit("run: cannot build plain Nebula for the comparison\n" + r.stderr)
+    return path
+
+
+def make_pki(bok_cert, out):
+    """Certificates that began yesterday, so that they are valid for wrong clocks too."""
+    pki = f"{out}/pki"
+    shutil.rmtree(pki, ignore_errors=True)
+    os.makedirs(pki, mode=0o700)
+    with open(f"{pki}/offset", "w") as f:
+        f.write("-86400")
+
+    def cert(*args):
+        r = subprocess.run([sys.executable, f"{HERE}/lib/clock.py", f"{pki}/offset", f"{pki}/pid",
+                            bok_cert, *args], cwd=pki, capture_output=True, text=True)
+        if r.returncode:
+            sys.exit(f"run: bok-cert {' '.join(args)}\n{r.stdout}{r.stderr}")
+
+    def sign(name, number, groups):
+        cert("sign", "-ca-crt", "ca.crt", "-ca-key", "ca.key", "-name", name, "-networks",
+             f"10.99.0.{number}/24", "-groups", groups, "-out-crt", f"{name}.crt",
+             "-out-key", f"{name}.key")
+
+    cert("ca", "-name", "example-authority", "-duration", "8760h", "-out-crt", "ca.crt", "-out-key", "ca.key")
+    for name, number in (("node-lighthouse", 10), ("node-alpha", 1), ("node-bravo", 2),
+                         ("node-relay", 3), ("node-charlie", 4)):
+        sign(name, number, "group-one,group-two")
+    # The handshake with this one does not fit into max_datagram, with the next not into the MTU.
+    sign("large-alpha", 1, ",".join(f"example-group-number-{i:03}" for i in range(48)))
+    sign("huge-bravo", 2, ",".join(f"example-group-number-{i:03}" for i in range(150)))
+    return pki
+
+
+def show(result, name, verbose):
+    label = {"pass": "PASS", "fail": "FAIL", "skip": "SKIP"}[result["status"]]
+    notes = " ".join(f"{k}={v}" for k, v in result["notes"].items()) if verbose or label != "PASS" else ""
+    print(f"{label}  {name:<36} {result['seconds']:>6} s  {notes}".rstrip(), flush=True)
+    for f in result["failures"][:12]:
+        print("      " + f.replace("\n", "\n      ")[:1500], flush=True)
+    if len(result["failures"]) > 12:
+        print(f"      and {len(result['failures']) - 12} more", flush=True)
+
+
+def main():
+    p = argparse.ArgumentParser(description="Tests Bok with real nodes in isolated networks. "
+                                "Runs as an ordinary user.")
+    p.add_argument("tests", nargs="*", metavar="TEST",
+                   help="a group, a test or a pattern such as 'attack.replay*'. Default: all but perf")
+    p.add_argument("-l", "--list", action="store_true", help="list the tests and exit")
+    p.add_argument("-j", "--jobs", type=int, default=0, help="how much runs at the same time (default: by processors)")
+    p.add_argument("--perf", action="store_true", help="run the performance tests, one after the other")
+    p.add_argument("--allow-skip", action="store_true", help="a skipped test does not fail the run")
+    p.add_argument("--repeat", type=int, default=1, metavar="N", help="run each test N times")
+    p.add_argument("--keep", action="store_true", help="keep the files of passed tests as well")
+    p.add_argument("-v", "--verbose", action="store_true", help="show measured values of passed tests")
+    p.add_argument("--bok", default=f"{ROOT}/build/bin/bok", help="program under test")
+    p.add_argument("--bok-cert", default=f"{ROOT}/build/bin/bok-cert", help="certificate tool")
+    p.add_argument("--nebula", help="plain Nebula, built from the module if not given")
+    p.add_argument("--out", default=f"{ROOT}/build/test-net", help="directory for all results")
+    p.add_argument("--child", help=argparse.SUPPRESS)
+    p.add_argument("--env", help=argparse.SUPPRESS)
+    args = p.parse_args()
+
+    load_tests()
+    if args.child:
+        child(args.child, args.env)
+    tests = select(args.tests, args.perf)
+    if args.list:
+        for t in tests if args.tests or args.perf else harness.TESTS.values():
+            print(f"{t.name:<36} {t.secs:>4} s  {t.doc.splitlines()[0] if t.doc else ''}")
+        return 0
+
+    out = os.path.abspath(args.out)
+    args.bok, args.bok_cert = os.path.abspath(args.bok), os.path.abspath(args.bok_cert)
+    os.makedirs(f"{out}/bin", exist_ok=True)
+    preflight(args, tests)
+    nebula = os.path.abspath(args.nebula) if args.nebula else build_nebula(out)
+    env = {"bok": args.bok, "bok_cert": args.bok_cert, "nebula": nebula, "pki": make_pki(args.bok_cert, out)}
+    work = f"{out}/work"
+    shutil.rmtree(work, ignore_errors=True)
+
+    slots = args.jobs or max(2, min(14, (os.cpu_count() or 2) * 3 // 4))
+    waiting = sorted((t for t in tests for _ in range(args.repeat)), key=lambda t: -t.secs)
+    alone = [t for t in waiting if t.cost > 50]
+    waiting = [t for t in waiting if t.cost <= 50]
+    print(f"{len(waiting) + len(alone)} tests, up to {slots} at the same time, results in {out}", flush=True)
+    # Tests have sessions of their own, so ending this program must end them explicitly.
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    running, count, failed, started = [], {"pass": 0, "fail": 0, "skip": 0}, [], time.monotonic()
+    try:
+        while waiting or alone or running:
+            used = sum(min(j.test.cost, slots) for j in running)
+            names = {j.test.name for j in running}
+            queue = waiting or (alone if not running else [])
+            nxt = next((t for t in queue if t.name not in names
+                        and (used + min(t.cost, slots) <= slots or t.cost > 50)), None)
+            if nxt:
+                queue.remove(nxt)
+                running.append(Job(nxt, env, work))
+                time.sleep(0.05)
+                continue
+            for j in list(running):
+                if (result := j.poll()) is None:
+                    continue
+                running.remove(j)
+                count[result["status"]] += 1
+                show(result, j.test.name, args.verbose)
+                if result["status"] == "fail":
+                    n = sum(1 for x in failed if x == j.test.name)
+                    failed.append(j.test.name)
+                    if args.repeat > 1:
+                        shutil.copytree(j.dir, f"{work}/failed-{n + 1}-{j.test.name}")
+                elif not args.keep:
+                    shutil.rmtree(j.dir, ignore_errors=True)
+            time.sleep(0.05)
+    except KeyboardInterrupt:
+        for j in running:
+            j.kill()
+        print("interrupted")
+        return 130
+    print(f"\n{count['pass']} passed, {count['fail']} failed, {count['skip']} skipped "
+          f"in {time.monotonic() - started:.0f} s")
+    if failed:
+        print("failed: " + " ".join(sorted(set(failed))) + f"\nlogs and configurations: {work}")
+    if count["skip"] and not args.allow_skip:
+        print("skipped tests count as failures, use --allow-skip to accept them")
+        return 1
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

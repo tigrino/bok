@@ -726,7 +726,7 @@ namespaces: a lighthouse, two nodes, a relay and an attacker. It is not project 
 | Key rotation by reload, under traffic | No loss, longest gap 0.06 s |
 | New handshakes while nodes have different rotation stages | Work in all three passes |
 | Address change of a node | Tunnel continues |
-| Clock wrong by 100 s / 300 s | Works / does not connect, counted |
+| Clock wrong by 100 s / 300 s | Works, but a peer that is behind can only connect once the start check has passed, here after 101 to 105 s / does not connect, counted |
 | Plain Nebula against Bok | No tunnel, no reply to the plain node |
 | Socket hook not set | Program stops with an error |
 | Codec fuzzing, 8 seconds | No failure |

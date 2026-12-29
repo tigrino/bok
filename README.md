@@ -61,7 +61,8 @@ it, because Nebula's own keys are not affected.
   carrier that runs over TCP and TLS may follow later.
 - Bok and plain Nebula nodes cannot talk to each other. All nodes of a network must run
   Bok.
-- All nodes need clocks that agree within two minutes.
+- All nodes need clocks that agree within two minutes. After a node has started, a peer
+  whose clock is behind has to wait for as long as its clock is behind.
 - An observer who copies a handshake and sends it within two minutes to a different node
   gets an answer, unless that node has its public address configured. The
   [architecture document](doc/ARCHITECTURE.md) lists this and all other known gaps.
@@ -82,7 +83,8 @@ git clone https://github.com/tigrino/bok.git
 cd bok
 make            # the program
 make deb        # a Debian package, needs the packages in debian/control
-make test
+make test       # unit tests
+make test-net   # tests with real nodes in isolated networks, see test/README.md
 ```
 
 Nebula is not part of this repository. The build downloads a fixed version of it,

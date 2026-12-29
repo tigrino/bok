@@ -684,13 +684,14 @@ section as in the rest of the file.
 The type is the resolved tag of the node (`ShortTag`). A float such as `1232.0`, a quoted
 number and a null value are wrong types. This applies to an option without a value as
 well. All integer notations of YAML are allowed. An `!!int` that does not fit into an
-`int` is out of range. An option missing from `junk` has its
+`int` is out of range. YAML reads integers beyond 64 bits as floats, so they are a wrong
+type. An option missing from `junk` has its
 default, and the comparison of minimum and maximum uses the resulting values. A null key
 is dropped by the decoder, as in the rest of the configuration.
 
 #### 4.2.1 Public addresses
 
-An entry is an IPv4 or IPv6 address, or `IPv4:port`, or `[IPv6]:port`, as accepted by
+An entry is a text (`!!str`) with an IPv4 or IPv6 address, or `IPv4:port`, or `[IPv6]:port`, as accepted by
 `netip.ParseAddr` and `netip.ParseAddrPort`. Not allowed are names, zones, port 0, and
 the unspecified and multicast addresses. Duplicate entries are harmless and allowed.
 
@@ -856,7 +857,7 @@ only forwards.
 |---|---|
 | section removed or broken, key file broken | failed reload, old settings stay |
 | file with a YAML error | Nebula calls no callback, everything stays |
-| empty file | failed reload like a removed section, the node keeps running |
+| empty file | failed reload like a removed section, the node keeps running. Nebula applies the rest of the empty configuration: no firewall rules, and the control socket at its default path |
 | `listen.port` changed | Nebula reports that a restart is required. Entries without a port keep the port of the socket |
 
 ### 5.5 Control socket

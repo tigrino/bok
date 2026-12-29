@@ -28,4 +28,5 @@ keys
 *.test
 *.out
 *.prof
+__pycache__/
 coverage.*

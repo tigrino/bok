@@ -1,0 +1,126 @@
+# Network tests
+
+These tests run the real programs `bok` and `bok-cert` in isolated networks: a lighthouse,
+nodes, a relay and an attacker. They were written from the documents in `doc/` and share no
+code with the product. The wire formats, for example, are implemented a second time in
+`net/lib/wire.py`, with OpenSSL's libcrypto instead of Go's cryptography.
+
+## Running
+
+```
+make test-net                        builds, then runs everything except the speed tests
+test/net/run --list                  all tests with their expected duration
+test/net/run attack                  one group
+test/net/run 'inject.recv*' cli.status      tests by name or pattern
+test/net/run --perf                  speed compared with plain Nebula, on an idle machine
+test/net/run --repeat 20 behave.clean_stop  search for rare failures
+```
+
+No root is needed. The tests create user, network, mount and process namespaces, which
+Debian allows ordinary users by default. They touch neither the interfaces nor the files of
+the host, and all processes of a test end with it.
+
+Needed are Linux on amd64 or arm64, Python 3.12 or newer, Go (for plain Nebula, which is
+built from the module in `go.mod`), and the packages `iproute2`, `iputils-ping`, `libssl3`
+and `util-linux`. `/dev/net/tun` must be usable by everyone, as usual.
+
+The complete run takes about five minutes, because three tests must wait until nonces
+expire. `-j` sets how much runs at the same time.
+
+The exit code is 0 only if every test passed. A skipped test counts as a failure unless
+`--allow-skip` is given. The files of failed tests stay in `build/test-net/work/TEST/`:
+`test.out` with all failed checks, and the log and configuration of each node. `--keep`
+keeps those of passed tests too, `-v` shows measured values. `--bok` tests another program,
+for example one that was built with the race detector. Every log is searched for panics and
+for data races. A race in which only Nebula's code takes part is shown, but is no failure.
+
+## Groups
+
+| Group | Covers |
+|---|---|
+| `wire` | the suite's own codec against the published vectors |
+| `conform` | captured traffic of real nodes: every datagram is decoded and every field checked, and the same traffic is examined without the key |
+| `inject` | datagrams built by the suite and sent to a node, with exact counters and replies |
+| `attack` | replayed, changed and invented packets |
+| `behave` | recovery, key rotation, address changes, clocks, floods, long run |
+| `config` | the `bok` section and the key file, all error messages |
+| `cli` | command line, control client, status, start and end |
+| `reload` | changes to a running node |
+| `perf` | speed, only with `--perf` |
+| `self` | shows that the checks can fail |
+
+After each test, all logs and outputs are searched for the network keys, the derived keys
+and Nebula's private keys, in raw, hexadecimal, base64 and Go notation.
+
+## Wrong clocks
+
+`net/lib/clock.py` starts the unmodified program with a wall clock that is wrong by any
+amount and can be changed while it runs. Go reads the clock without a system call, through a
+library that the kernel provides (vDSO). The launcher hides that library, and a seccomp
+filter passes the resulting system calls to the launcher, which answers them. The monotonic
+clock remains the real one, as with a wrong clock on a real computer.
+
+## Checks that can fail
+
+- The group `self` runs the observer and the attacks against plain Nebula and expects them
+  to find it. It also feeds damaged datagrams and uneven distributions to the checks.
+- Most tests state preconditions, such as a minimum number of captured handshakes, and fail
+  if these are not met.
+
+## Requirements
+
+A is `doc/ARCHITECTURE.md`, D is `doc/DESIGN.md`.
+
+| Requirement | Tests |
+|---|---|
+| Content looks random, no header, name, repeated block (A 2.2, 5.3, 5.4) | `conform.direct`, `conform.ipv6`, `conform.routines`, `conform.offloads`, `behave.long_run`. Control: `self.observer_direct` |
+| Relayed packets look like direct ones, legs cannot be matched by content (A 2.2, 5.3) | `conform.relayed`, `conform.ipv6_relayed`, `conform.routines_relayed`, `conform.offloads_relayed`. Control: `self.observer_relay` |
+| Fields, destination, time, zero padding, size limits (D 2.3 to 2.6) | all of `conform`. Control: `self.datagram_checks` |
+| Test vectors (D 2.7) | `wire.vectors`, `wire.codec`, `wire.key_text` |
+| Even padding, decoy sizes and counts, copies differ (D 2.6, 3.8) | `conform.distributions`, `conform.other_settings`. Control: `self.statistics` |
+| Decoys before a first handshake, pause of 30 s (A 5.7, D 3.8) | `conform.burst_interval`, `conform.direct` |
+| Large certificates and packets (A 5.11, D 3.5) | `conform.large_handshake`, `behave.mtu_sweep`, `behave.jumbo` |
+| Receiving, one counter per datagram (D 3.5, 3.9) | `inject.foreign`, `inject.malformed`, `inject.accepted`, `inject.ipv6`, `inject.dual_stack` |
+| Time and start check (D 3.6) | `inject.time_check`, `inject.time_limits` |
+| Destination and `public_addrs` (A 5.6, D 2.5) | `inject.destination`, `behave.missing_public_address`, `behave.full_mesh` |
+| Nonces, expiry, full cache (D 3.7) | `inject.replay`, `inject.time_limits`, `behave.full_replay_cache`, `behave.long_run` |
+| State shared by all routines (D 3.2) | `inject.routines`, `attack.routines`, `conform.routines` |
+| `recv_error` rule and routable addresses (A 5.6, D 3.7) | `inject.recv_error_sent`, `inject.recv_error_held`, `inject.routable` |
+| Replay to the same node (A 10) | `attack.replay_same_node`, `attack.relay` |
+| Replay to another node, with and without `public_addrs` (A 10, 12) | `attack.replay_other_node`, `attack.replay_other_node_unprotected`, `attack.replay_dead_peer` |
+| Replay after a restart, clocks equal or different (A 10, 12) | `attack.replay_after_restart`, `attack.replay_after_restart_sender_ahead`, `attack.start_clock_behind`, `attack.start_clock_ahead` |
+| Replay after a clock step (A 10, 12) | `attack.clock_step_back`, `attack.clock_step_back_after_expiry` |
+| Changed headers, spliced bodies, random packets (A 10) | `attack.modified`. Control for the attacks: `self.attacks` |
+| Errors of one node used against another tunnel, shared private address (A 5.6, 10) | `attack.foreign_recv_error`, `attack.foreign_recv_error_shared_address`, `attack.foreign_recv_error_unprotected`. Control: `self.foreign_recv_error` |
+| Recovery after a crash (A 5.6) | `behave.crash_public`, `behave.crash_public_other_phase`, `behave.crash_private`. Control: `self.recovery` |
+| Clean end and restart (D 3.1, 5.1) | `behave.clean_stop`, `behave.repeated_restarts`, `inject.sigint` |
+| Key rotation (A 5.8) | `behave.rotation`, `behave.rotation_relayed`, `behave.rotation_new_handshakes`, `behave.rotation_offline_node`, `inject.several_keys` |
+| Address change (A 10) | `behave.address_change` |
+| Bok and plain Nebula do not connect, both directions (A 2.4, 10) | `behave.plain_nebula`, `behave.plain_nebula_lighthouse` |
+| Wrong clocks and clock steps (A 5.6, D 3.6) | `behave.clock_100_ahead`, `behave.clock_100_behind`, `behave.clock_300_ahead`, `behave.clock_300_behind`, `behave.clock_steps`. Control: `self.wrong_clock` |
+| No data race, no crash (A 6) | every test, with a program built by `go build -race`. Control: `self.race_reports` |
+| Flood, bounded memory, limited log (D 3.5, 3.10) | `behave.flood` |
+| Configuration (A 5.9, D 4) | `config.section_errors`, `config.option_errors`, `config.relations`, `config.public_addrs`, `config.key_file`, `config.files`, `config.zero_values` |
+| No secret in any output (D 3.10, 4.4) | `config.misplaced_keys` and the search after every test. Control: `self.secret_search` |
+| `-test` and warnings (D 5.3, 5.7) | `config.test_mode`, `config.warnings`, `reload.warnings_repeat` |
+| Command line and exit codes (D 5.1) | `cli.arguments`, `cli.keygen`, `cli.exit_codes`, `cli.version_command` |
+| Default paths and control socket (D 5.2, 5.5) | `cli.default_paths`, `cli.default_socket`, `cli.control_client` |
+| `bok-status`, exported counters (D 3.9, 5.6) | `cli.status`, `cli.prometheus` |
+| Reload (A 5.9, D 5.4) | `reload.refused`, `reload.rest_applies`, `reload.settings`, `reload.port_change`, `reload.under_traffic` |
+| Capabilities, systemd, static programs (A 8, D 5.8, 6.2) | `cli.capabilities`, `cli.systemd`, `cli.static_binary` |
+| Throughput and latency (A 2.2) | `perf.direct`, `perf.offloads`, `perf.relayed` |
+
+`self.readme` checks that this table names every test.
+
+## Not tested here
+
+- Real networks and real filters. An even distribution of bits and sizes does not prove that
+  no filter recognises the traffic.
+- Timing. Nebula's fixed timers remain visible, as section 12 of the architecture says.
+- An attacker on the path who holds back a packet and delivers it first.
+- NAT and NAT64 gateways. The address arithmetic for 64:ff9b::/96 is tested by injection.
+- A suspended computer. It is similar to a clock step, but the monotonic clock stops.
+- More than five nodes, and the limit of 4096 addresses in the table of handshakes.
+- `bok-status` through Nebula's SSH server.
+- A program without the socket hook, since it cannot be built from outside. Unit tests cover it.
+- Windows, macOS, FreeBSD, arm64, the Debian package and the systemd service itself.
