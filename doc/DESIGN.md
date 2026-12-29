@@ -913,7 +913,8 @@ duplicate keys the user sees the message of Nebula's loader, for example
 
 The YAML decoder quotes parts of the file in some errors, which can include a key that was
 put in the wrong place. All output of the program except that of `keygen` therefore passes
-`HideKeys`. It replaces everything after `bok1:`, and every text of 43 base64 characters
+`HideKeys`. It replaces everything after `bok1:`, unless that is only a port of 1 to 5 digits
+as in the address of a computer called `bok1`, and every text of 43 base64 characters
 followed by `=`, by `(hidden)`, and everything after `bokstate1:`, the state of an enrolment. A
 PEM block whose label ends in `PRIVATE KEY` is replaced as a
 whole, including its first and last line, by `(private key hidden)`. This also works for the
@@ -2015,7 +2016,9 @@ callback of `node` calls `Prepare`, which replaces `c.Settings` by the checked s
 any other callback runs. The original text is never given to Nebula.
 
 `Reload` hands the new settings of Bok to the node through `Options.Load`. If Nebula still
-reports a problem, the result is `the configuration was only partly applied, see the log`. If
+reports a problem, the result is `the configuration was only partly applied, see the log`. This
+also happens if `lighthouse.advertise_addrs` changes to an address inside the VPN: Nebula
+ignores such an entry, at the start with a warning only, but in a reload as a problem. If
 an option needs a restart, the result is NULL and `restart_required` becomes true. Nothing
 is remembered from earlier calls, so every reload needs all three texts.
 
