@@ -1,0 +1,46 @@
+//go:build linux
+
+package libbok
+
+// Reload replaces the configuration of the running node. The result is empty on success. A
+// refused configuration changes nothing.
+func (l *Library) Reload(config, keys, pki string) (result string) {
+	defer catch(func(text string) { result = text })
+	const notRunning = "no node is running"
+	r := l.running()
+	if r == nil {
+		return notRunning
+	}
+	r.reloading.Lock()
+	defer r.reloading.Unlock()
+	if l.running() != r {
+		return notRunning
+	}
+
+	n, err := check(arguments{config, keys, pki})
+	if err == nil {
+		err = n.test(false)
+	}
+	if err != nil {
+		text := clean(describe(err))
+		r.logger.Error("The new configuration was refused, the previous one stays active", "error", text)
+		return text
+	}
+
+	// Nebula offers no way to pass settings. Its loader gets an empty configuration, and
+	// the first callback replaces it by the checked settings before anybody else sees it.
+	r.next = n
+	applied := r.config.ReloadConfigString("{}")
+	applied.Log(r.logger)
+	r.logWarnings()
+
+	l.mu.Lock()
+	r.restart = applied.RestartRequired
+	r.changed = !n.device.equal(r.device)
+	r.lighthouses = n.lighthouses
+	l.mu.Unlock()
+	if applied.Failed || applied.Err != nil {
+		return "the configuration was only partly applied, see the log"
+	}
+	return ""
+}

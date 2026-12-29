@@ -54,11 +54,41 @@ vendor_stamp := vendor/.bok-stamp
 vendor_state = for f in go.mod go.sum $(patches); do echo "== $$f"; cat "$$f" || exit 1; done; \
 	echo '== imports'; $(imports)
 
+# Everything here can change the library, so nothing is taken from the user's environment.
+library_env := GOENV=off GOAMD64=v1 GO386=sse2 GOARM64=v8.0 GOEXPERIMENT= GOFIPS140=off \
+	CGO_ENABLED=1 CGO_CFLAGS=-O2 CGO_CPPFLAGS= CGO_CXXFLAGS= CGO_LDFLAGS=
+
+# The arguments are the directory, the compiler and the target system.
+build_library = $(library_env) $(3) CC=$(call quote,$(2)) $(GO) build -mod=vendor -trimpath -buildmode=c-shared \
+	-ldflags "-s -w -buildid= -X main.version=$(version) -linkmode=external \
+	'-extldflags=-Wl,--build-id=none -Wl,-z,max-page-size=16384 -Wl,-soname,libbok.so \
+	-Wl,--version-script=$(CURDIR)/cmd/libbok/exports.map'" \
+	-o $(1)/libbok.so ./cmd/libbok
+
+# For each ABI the prefix of the compiler, which contains the API level, and the settings
+# for Go.
+abis := arm64-v8a armeabi-v7a x86_64 x86
+android_arm64-v8a := aarch64-linux-android26 GOARCH=arm64
+android_armeabi-v7a := armv7a-linux-androideabi26 GOARCH=arm GOARM=7
+android_x86_64 := x86_64-linux-android26 GOARCH=amd64
+android_x86 := i686-linux-android26 GOARCH=386
+
+wanted_abis = $(or $(strip $(ABIS)),$(abis))
+built_abis = $(filter $(wanted_abis),$(abis))
+unknown_abi = $(firstword $(filter-out $(abis),$(wanted_abis)))
+ndk_bin = $(wildcard $(abspath $(NDK))/toolchains/llvm/prebuilt/*/bin)
+ndk_compiler = $(ndk_bin)/$(firstword $(android_$(1)))-clang
+android_libraries = $(built_abis:%=build/android/%/libbok.so)
+
+# debian/copyright only refers to the Apache licence, which is on every Debian system but
+# not in an app.
+apache_licence := vendor/github.com/prometheus/client_golang/LICENSE
+
 deb_files := $(wildcard LICENSE Makefile README.md build-tools cmd debian doc \
 	go.mod go.sum internal patches test)
 
-.PHONY: all vendor build test test-nebula test-net deb clean help
-.PHONY: FORCE nebula-copy nebula-unit nebula-udp nebula-e2e
+.PHONY: all vendor build libbok android test test-nebula test-net deb clean help
+.PHONY: FORCE android-start nebula-copy nebula-unit nebula-udp nebula-e2e
 .DELETE_ON_ERROR:
 
 # "make -j clean build" must not build while it deletes.
@@ -97,10 +127,65 @@ build/bin/bok$(exe): $(sources) $(vendor_stamp) build/settings
 build/bin/bok-cert$(exe): Makefile $(vendor_stamp) build/settings
 	$(GO) build -mod=vendor -trimpath -ldflags '$(GO_LDFLAGS) -X main.Build=$(nebula_version)' -o $@ $(nebula)/cmd/nebula-cert
 
+libbok: build/libbok/libbok.so build/libbok/bok.h
+
+build/libbok-settings: FORCE
+	@if ! command -v $(firstword $(CC)) >/dev/null; then \
+		echo "libbok: no C compiler found, set CC" >&2; exit 1; fi
+	@mkdir -p build
+	@{ echo '$(version)'; echo $(call quote,$(CC)); $(CC) --version; \
+		GOENV=off $(GO) env GOVERSION; } >$@.new
+	@if cmp -s $@.new $@; then touch -r $@ $@.new; fi
+	@mv $@.new $@
+
+build/libbok/libbok.so: $(sources) $(vendor_stamp) build/libbok-settings
+	$(call build_library,$(@D),$(CC),GOOS= GOARCH=)
+
+build/libbok/bok.h: cmd/libbok/bok.h
+	@mkdir -p $(@D)
+	cp cmd/libbok/bok.h $@
+
+android: $(android_libraries) build/android/bok.h build/android/LICENCES.txt
+
+android-start:
+	@if [ ! -d $(call quote,$(NDK)) ]; then \
+		echo "android: set NDK to the directory of the Android NDK" >&2; exit 1; fi
+	@if [ -n $(call quote,$(unknown_abi)) ]; then \
+		echo "android: unknown ABI "$(call quote,$(unknown_abi)) >&2; exit 1; fi
+	@$(foreach abi,$(built_abis),if [ ! -x $(call quote,$(call ndk_compiler,$(abi))) ]; then \
+		echo "android: no compiler for $(abi) in NDK" >&2; exit 1; fi;)
+
+# A missing NDK is reported before the modules are downloaded.
+ifneq ($(filter android,$(MAKECMDGOALS)),)
+$(vendor_stamp): | android-start
+endif
+
+# Devices with pages of 16 KB refuse 64-bit libraries that are not aligned for them.
+$(abis:%=build/android/%/libbok.so): build/android/%/libbok.so: android-start $(vendor_stamp)
+	$(call build_library,$(@D),$(call ndk_compiler,$*),GOOS=android $(wordlist 2,3,$(android_$*)))
+	$(if $(filter arm64-v8a x86_64,$*),build-tools/check-alignment $(call quote,$(ndk_bin)/llvm-readelf) $@)
+
+build/android/bok.h: android-start
+	@mkdir -p $(@D)
+	cp cmd/libbok/bok.h $@
+
+build/android/LICENCES.txt: $(android_libraries)
+	GO='$(GO)' debian/check-copyright $(android_libraries)
+	{ cat debian/copyright; printf '\n\n'; cat $(apache_licence); } >$@
+
 # The tests run twice, because those that count allocations are skipped with the race
 # detector. It needs a C compiler and does not exist for every platform.
 test: $(vendor_stamp)
 	$(GO) vet -mod=vendor ./...
+	GOOS=android GOARCH=arm64 $(GO) vet -mod=vendor ./internal/...
+	GOOS=linux GOARCH=arm $(GO) vet -mod=vendor ./...
+	@if reason=$$(CGO_ENABLED=1 CC=$(call quote,$(CC)) $(GO) build runtime/cgo 2>&1); then \
+		echo "$(GO) vet ./cmd/libbok"; \
+		CGO_ENABLED=1 CC=$(call quote,$(CC)) $(GO) vet -mod=vendor ./cmd/libbok; \
+	else \
+		echo "WARNING: cmd/libbok is not checked, this needs a C compiler:" >&2; \
+		printf '%s\n' "$$reason" >&2; \
+	fi
 	$(GO) test -mod=vendor ./...
 	@if reason=$$(CGO_ENABLED=1 $(GO) build -race runtime/race runtime/cgo 2>&1); then \
 		echo "$(GO) test -race ./..."; \
@@ -136,7 +221,7 @@ nebula-udp: nebula-copy
 nebula-e2e: nebula-copy
 	cd build/nebula-test && $(GO) test -count=1 -tags=e2e_testing ./e2e
 
-test-net: build
+test-net: build libbok
 	@if [ ! -x test/net/run ]; then \
 		echo "test-net: test/net/run is missing or not executable" >&2; exit 1; fi
 	test/net/run
@@ -160,6 +245,8 @@ clean:
 help:
 	@echo 'make              build bok and bok-cert in build/bin/'
 	@echo 'make vendor       download, verify and patch Nebula and its dependencies'
+	@echo 'make libbok       build the library for the local system in build/libbok/'
+	@echo 'make android      build the library for Android in build/android/, needs NDK'
 	@echo 'make test         vet and test Bok'
 	@echo 'make test-nebula  run the tests of Nebula itself on the patched source'
 	@echo 'make test-net     test real nodes in network namespaces'
@@ -167,4 +254,6 @@ help:
 	@echo 'make clean        remove build/ and vendor/'
 	@echo
 	@echo 'Variables: GO (go command), GOOS and GOARCH (target system),'
-	@echo 'GO_LDFLAGS (default -s -w), BOK_VERSION (default from git)'
+	@echo 'GO_LDFLAGS (default -s -w, not for the library), BOK_VERSION (default from git),'
+	@echo 'CC (C compiler for the library), NDK (directory of the Android NDK),'
+	@echo 'ABIS (default $(abis))'

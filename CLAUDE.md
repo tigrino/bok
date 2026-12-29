@@ -11,9 +11,9 @@ removes a file or section.
 | `doc/ARCHITECTURE.md` | Goals, threat model, Nebula analysis, design, tests, phases, decisions |
 | `doc/DESIGN.md` | Implementation: packages, signatures, exact formats, test vectors, errors, messages, commands, counters, definition of done |
 | `cmd/bok/` | The `bok` program |
-| `cmd/libbok/` | The library for apps: C interface and header (planned) |
+| `cmd/libbok/` | The library for apps: C interface and header |
 | `internal/node/` | Start, reload, stop, shared by program and library |
-| `internal/libbok/` | The library without its C interface (planned) |
+| `internal/libbok/` | The library without its C interface |
 | `internal/enroll/` | Enrolment of phones: formats, codes, checks for both ends |
 | `internal/codec/` | Wire formats and keys |
 | `internal/transport/` | Socket wrapper, replay cache, decoys, counters |

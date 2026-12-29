@@ -1,0 +1,6 @@
+# Only these functions are visible in the library. Go would also export its internal ones,
+# and some of their names are so common that they could collide with other libraries.
+{
+	global: bok_*;
+	local: *;
+};

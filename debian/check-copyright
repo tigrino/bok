@@ -3,7 +3,8 @@
 #
 # Fails if a Go module that is linked into one of the programs is missing from
 # debian/copyright, or if a licence, copyright holder or NOTICE text of such a module
-# does not appear there. Run it from the top directory of the source.
+# does not appear there. A program can also be a library. Run it from the top directory of
+# the source. The variable GO names the go command.
 #
 # The modules come from the build information in the programs, so that nothing depends
 # on what happens to be in vendor/. Notices inside source files are not checked.
@@ -77,7 +78,7 @@ die "usage: debian/check-copyright PROGRAM...\n" unless @ARGV;
 my ($own) = slurp('go.mod') =~ /^module\s+(\S+)/m or die "check-copyright: no module in go.mod\n";
 my %modules;
 for my $program (@ARGV) {
-    open my $go, '-|', 'go', 'version', '-m', $program or die "check-copyright: go: $!\n";
+    open my $go, '-|', $ENV{GO} || 'go', 'version', '-m', $program or die "check-copyright: go: $!\n";
     my $found = 0;
     while (<$go>) {
         next unless /^\t(?:mod|dep)\t(\S+)/;

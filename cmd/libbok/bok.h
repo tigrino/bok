@@ -1,0 +1,62 @@
+/* Bok as a library. See section 12 of doc/DESIGN.md.
+ *
+ * Texts are UTF-8 and end with a zero byte. Arguments are only read during the call. Each
+ * returned text belongs to the caller, who releases it with bok_free.
+ *
+ * All functions may be called from any thread. bok_start, bok_stop, bok_check and
+ * bok_reload take noticeable time, and bok_wait blocks until the node ends, so none of
+ * them belongs on a user interface thread. */
+#ifndef BOK_H
+#define BOK_H
+
+#define BOK_INTERFACE 1
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Versions of Bok, Nebula and this interface as JSON. */
+char *bok_version(void);
+
+/* Checks a configuration without starting it. Returns JSON. keys is the content of a key
+ * file. pki is NULL or JSON with the PEM texts "ca", "cert" and "key", which replace the
+ * options of the same name. */
+char *bok_check(const char *config, const char *keys, const char *pki);
+
+/* Starts a node. Returns NULL when it runs, otherwise an error text. tun_fd belongs to
+ * the library from this call on, also after an error. log_fd stays with the caller, -1
+ * means no log. */
+char *bok_start(const char *config, const char *keys, const char *pki, int tun_fd, int log_fd);
+
+/* Waits for the end of the node that is starting, running or stopping now. Without one it
+ * returns at once. Returns the reason if this node, or without one the node started last,
+ * has ended because of an error, otherwise NULL. */
+char *bok_wait(void);
+
+/* Stops the node. Returns when everything is closed. Harmless at any time. */
+void bok_stop(void);
+
+/* To be called after a change of the network. Harmless without a node. */
+void bok_rebind(void);
+
+/* Replaces the configuration of the running node. Returns NULL on success, otherwise an
+ * error text. A refused configuration changes nothing. */
+char *bok_reload(const char *config, const char *keys, const char *pki);
+
+/* State of the node as JSON. */
+char *bok_status(void);
+
+/* A new network key, one line. */
+char *bok_generate_network_key(void);
+
+/* A new key pair for a node as JSON. */
+char *bok_generate_node_keys(void);
+
+/* Releases a returned text. NULL is allowed. */
+void bok_free(char *s);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

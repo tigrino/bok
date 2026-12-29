@@ -1839,7 +1839,8 @@ otherwise:
 - `networks` are address and prefix length of the node, from the certificate that Nebula uses
   for them: version 2 if there is one, otherwise version 1. `certificate` describes the same
   one. Times are UTC in RFC 3339 form.
-- `unsafe_routes` contains only entries without `install: false`.
+- `unsafe_routes` contains only entries without `install: false`, as addresses of networks:
+  bits behind the prefix length are cleared, because Android refuses them.
 - `mtu` is `tun.mtu`, by default 1300, and at most 8937 as in Nebula.
 - `dns` is `null` if the section is missing or `dns.enabled` is not true. The lists have the
   meaning of Nebula's options, including the default of `match_domains`.
@@ -1876,7 +1877,8 @@ otherwise:
   start, or if `tun.mtu`, the routes to install or `dns` now differ from those at the start,
   because the app has to create a new tun device for them. These three become false again if a
   reload restores the old values. An option of Nebula stays reported until the next start.
-- `log_dropped` counts the log lines that were lost since the start.
+- `log_dropped` counts the log lines that were lost since the start. It stays readable after the
+  end of the node.
 - `bok` is the result of `bok-status -json` (section 5.6), shortened here, or null if `state` is
   not `running`.
 - `peers` is empty if `state` is not `running`. It contains the tunnels, then with `pending` true
@@ -2026,6 +2028,7 @@ Errors in addition to those of the program, all with the code `config`:
 | Text | Reason |
 |---|---|
 | `listen.host: must be an address, not a name` | Nebula resolves it during the start without a time limit |
+| `config: larger than 4 MiB when its aliases are expanded` | Nebula writes the configuration as text to check it. 80 KB of YAML with many aliases took 1.4 GB |
 | `lighthouse.advertise_addrs: entry N is not address:port` | the same, also in a reload |
 | `tun.mtu: must be at least 576` | |
 
@@ -2046,6 +2049,8 @@ a goroutine can remain for a few seconds after a stop if `static_host_map` conta
   `internal error: TEXT`, for `Check` with the code `internal`. A start that panics leaves the
   state `stopped`, and `node.Create` has closed what was open. After a panic in a reload, the
   node continues with an unknown part of the new configuration. The app should stop it.
+  The functions that return JSON return `{"code": "internal", "error": "..."}`, and
+  `bok_generate_network_key` returns NULL, so that nobody takes the text for a key.
 - A panic in another goroutine ends the process with SIGABRT, after Go has written its text to
   the standard error output or, on Android, to the system log. This text does not pass
   `Clean`. The same applies to fatal errors of the Go runtime, such as a lack of memory.

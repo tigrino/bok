@@ -10,6 +10,9 @@ Comment:
  vendor/ also contains modules that are used only on other systems. They are not in
  the programs and are not listed. During the build, debian/check-copyright compares
  this file with the modules that are in the programs.
+ .
+ The library for apps is not in the Debian package. It contains the same modules or
+ fewer, and the text is delivered with it.
 
 Files: *
 Copyright: 2026 Albert 'Tigr' Zenkoff
@@ -319,7 +322,7 @@ Copyright:
  Google LLC
 License: Apache-2.0
 Comment:
- Only the package pkg/tcpip/checksum is used, in the amd64 version.
+ Only the package pkg/tcpip/checksum is used, and not on arm64.
 
 License: Expat
  Permission is hereby granted, free of charge, to any person obtaining
