@@ -1,0 +1,92 @@
+package enroll
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+
+	"github.com/slackhq/nebula/cert"
+	"golang.org/x/crypto/cryptobyte"
+)
+
+const requestLabel = "bok enroll request 1"
+
+// Request is a valid request. Its fields must not be changed.
+type Request struct {
+	Name    string
+	NodeKey [32]byte // public, X25519
+
+	encryptionKey [32]byte // public, X25519
+	hash          [sha256.Size]byte
+}
+
+// NewRequest creates a request. nodeKey is the PEM text of an existing private key, or
+// empty for a new one. state contains the private keys. Open needs it for the reply.
+func NewRequest(name, nodeKey string) (r *Request, state string, err error) {
+	if !ValidName(name) {
+		return nil, "", fail(codeName, "name: not allowed")
+	}
+	node := make([]byte, 32)
+	if nodeKey == "" {
+		rand.Read(node)
+	} else {
+		var curve cert.Curve
+		node, _, curve, err = cert.UnmarshalPrivateKeyFromPEM([]byte(nodeKey))
+		if err != nil || curve != cert.Curve_CURVE25519 {
+			return nil, "", fail(codeKey, "node key: not a private key for Curve25519")
+		}
+	}
+	// A new one for each request, so that a reply can only be read with its state.
+	encryption := make([]byte, 32)
+	rand.Read(encryption)
+
+	s, err := newState(nodeKey != "", node, encryption, name)
+	if err != nil {
+		return nil, "", err
+	}
+	return s.request, s.text(), nil
+}
+
+// ParseRequest reads the text form of a request and checks it.
+func ParseRequest(text string) (*Request, error) {
+	binary, err := decodeText(wordRequest, "not a request of Bok", text)
+	if err != nil {
+		return nil, err
+	}
+	var node, encryption [32]byte
+	var name cryptobyte.String
+	s := cryptobyte.String(binary)
+	if !s.CopyBytes(node[:]) || !s.CopyBytes(encryption[:]) ||
+		!s.ReadUint8LengthPrefixed(&name) || !s.Empty() {
+		return nil, fail(codeFormat, "damaged")
+	}
+	if !ValidName(string(name)) {
+		return nil, fail(codeFormat, "content: name not allowed")
+	}
+	return newRequest(string(name), node, encryption), nil
+}
+
+// newRequest needs a valid name.
+func newRequest(name string, node, encryption [32]byte) *Request {
+	r := &Request{Name: name, NodeKey: node, encryptionKey: encryption}
+	r.hash = sha256.Sum256(append([]byte(requestLabel), r.binary()...))
+	return r
+}
+
+// Text returns the text form, which the phone sends to the administrator.
+func (r *Request) Text() string {
+	return encodeText(wordRequest, r.binary())
+}
+
+// Check returns the code of the request, which the administrator gets from the user over
+// another channel. It covers the complete request. Each call takes some 10 ms.
+func (r *Request) Check() string {
+	return checkCode(r.hash[:], requestCheckSalt)
+}
+
+func (r *Request) binary() []byte {
+	b := make([]byte, 0, 65+len(r.Name))
+	b = append(b, r.NodeKey[:]...)
+	b = append(b, r.encryptionKey[:]...)
+	b = append(b, byte(len(r.Name)))
+	return append(b, r.Name...)
+}

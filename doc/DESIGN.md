@@ -2168,9 +2168,19 @@ func ValidName(name string) bool
 func DisplayName(name string) string // section 13.6
 ```
 
-`Seal` and `Open` share the functions that parse and check the content (steps 5 to 9 in
-section 13.5). `Seal` runs them on the finished content, so that the program cannot create a
-reply that the phone refuses, except for the check of the private key.
+`Seal` and `Open` share the functions that parse and check the content (steps 6 to 8, 10 and 11
+in section 13.5). `Seal` runs them on the finished content, so that the program cannot create a
+reply that the phone refuses. It checks the node key with the public one from the request.
+
+`Seal` has these errors of its own: `format` with `the reply is too large`, or with
+`encryption key of the request: not usable` for a key of low order, and `key` with
+`CA key: does not belong to the CA of the certificate`. It drops fractions of a second in
+`Created`.
+
+`Reply` has two more methods, `Format` and `MarshalText`, which write a fixed text, so that `fmt`,
+`slog` and JSON do not show the network keys. They also apply to `Opened`. They do not help
+for a value in an unexported field, so neither is ever printed. The library needs a type of its
+own for its JSON result.
 
 The package uses `crypto/hpke`, `crypto/ed25519`, `crypto/ecdh`, `crypto/pbkdf2`,
 `crypto/sha256`, `encoding/base32`, `encoding/base64` and `encoding/pem` of the standard

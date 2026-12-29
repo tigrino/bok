@@ -12,9 +12,9 @@ removes a file or section.
 | `doc/DESIGN.md` | Implementation: packages, signatures, exact formats, test vectors, errors, messages, commands, counters, definition of done |
 | `cmd/bok/` | The `bok` program |
 | `cmd/libbok/` | The library for apps: C interface and header (planned) |
-| `internal/node/` | Start, reload, stop, shared by program and library (planned) |
+| `internal/node/` | Start, reload, stop, shared by program and library |
 | `internal/libbok/` | The library without its C interface (planned) |
-| `internal/enroll/` | Enrolment of phones: formats, codes, checks for both ends (planned) |
+| `internal/enroll/` | Enrolment of phones: formats, codes, checks for both ends |
 | `internal/codec/` | Wire formats and keys |
 | `internal/transport/` | Socket wrapper, replay cache, decoys, counters |
 | `internal/config/` | The `bok` section and the key file |
