@@ -10,8 +10,8 @@ Language: Go. Nebula is used as a pinned Go module, not as a fork. A small patch
 adds the hook that lets Bok wrap the UDP socket. The program is called `bok`.
 Licence: MIT.
 
-**Status:** design draft under review, no code yet. Only the decisions in section
-11 of `doc/ARCHITECTURE.md` are settled. Do not implement anything before the
+**Status:** design draft, reviewed, waiting for approval, no code yet. Only the
+decisions listed as taken in section 11 of `doc/ARCHITECTURE.md` are settled. Do not implement anything before the
 architecture is approved. UDP only for now, a TCP/TLS carrier comes later.
 
 ## This repository is public
@@ -41,7 +41,7 @@ removes a file.
 | `doc/ARCHITECTURE.md` | Nebula findings, design, phases, decisions |
 
 Planned, not present yet: `cmd/bok/`, `internal/codec/`, `internal/transport/`,
-`patches/`, `test/`, `Makefile` (see section 7 of the architecture document).
+`patches/`, `test/`, `debian/`, `Makefile` (see section 7 of the architecture document).
 
 ## Rules
 
@@ -58,11 +58,13 @@ Planned, not present yet: `cmd/bok/`, `internal/codec/`, `internal/transport/`,
 ## Facts that are easy to get wrong
 
 - Relay packets are authenticated, not encrypted. The inner header, and all of a
-  relayed handshake, is cleartext after byte 16.
+  relayed handshake, is cleartext after byte 16. The body is identical on both legs
+  unless Bok encrypts it.
 - Handshake headers are constant. Never encrypt them with the masked (single AES
   block) format, always seal them.
-- Nebula sends `recv_error` before authenticating anything. Bok must hold it back
-  unless a fresh sealed packet caused it.
+- Nebula sends `recv_error` before authenticating anything. The conditions under which
+  Bok lets it out are in section 4.6. Loosening them lets an attacker close tunnels.
+- `cipher.NewCTR` allocates per packet and halves relayed throughput.
 - Nebula resends handshake buffers. Never modify them in place.
 - Data packet slices have no spare capacity. Never append to them.
 - On Linux the UDP statistics code panics if it is given a wrapped socket.

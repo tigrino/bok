@@ -9,6 +9,8 @@ CLAUDE.local.md
 
 # Key material and real node configuration
 *.key
+*.keys
+keys
 *.crt
 *.pem
 *.csr
