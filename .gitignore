@@ -1,0 +1,30 @@
+# Dotfiles are local unless listed here
+.*
+!/.gitignore
+!/.github/
+
+# Other local files
+CLAUDE.local.md
+*.local.*
+
+# Key material and real node configuration
+*.key
+*.crt
+*.pem
+*.csr
+/config.yml
+/config.yaml
+/local/
+
+# Traffic captures may contain real addresses
+*.pcap
+*.pcapng
+
+# Build and test output
+/build/
+/vendor/
+/dist-local/
+*.test
+*.out
+*.prof
+coverage.*
