@@ -13,8 +13,9 @@ export GOPROXY := off
 export GOCACHE := $(CURDIR)/debian/go-cache
 export GOMODCACHE := $(CURDIR)/debian/go-mod
 
-# "make deb" passes the version from git.
-export BOK_VERSION := $(or $(BOK_VERSION),$(DEB_VERSION_UPSTREAM))
+# "make deb" passes the version from git. The makefile checks its characters, and value
+# keeps make from expanding it before.
+export BOK_VERSION := $(or $(value BOK_VERSION),$(DEB_VERSION_UPSTREAM))
 
 %:
 	dh $@
