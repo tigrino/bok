@@ -55,7 +55,7 @@ vendor_state = for f in go.mod go.sum $(patches); do echo "== $$f"; cat "$$f" ||
 	echo '== imports'; $(imports)
 
 deb_files := $(wildcard LICENSE Makefile README.md build-tools cmd debian doc \
-	go.mod go.sum internal patches test vendor)
+	go.mod go.sum internal patches test)
 
 .PHONY: all vendor build test test-nebula test-net deb clean help
 .PHONY: FORCE nebula-copy nebula-unit nebula-udp nebula-e2e
@@ -149,7 +149,7 @@ deb: $(vendor_stamp)
 		echo "deb: dpkg-buildpackage is missing, install dpkg-dev" >&2; exit 1; fi
 	rm -rf build/deb
 	mkdir -p build/deb
-	cp -a $(deb_files) build/deb/
+	cp -a $(deb_files) vendor build/deb/
 	cd build/deb && MAKEFLAGS= BOK_VERSION='$(version)' dpkg-buildpackage -us -uc -b
 	rm -rf build/deb
 

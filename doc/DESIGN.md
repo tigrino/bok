@@ -659,7 +659,11 @@ Each file is decoded into a `map[string]yaml.Node`. This applies YAML merge keys
 rejects duplicate keys and a root that is not a mapping, like Nebula's own decoder. An
 empty file is allowed. Like Nebula, Bok reads the first document of a file only.
 
-Exactly one file must have the key `bok`, whatever its value is.
+Exactly one file must have the key `bok`, whatever its value is. A file that is reachable
+under several names, for example through symbolic links, counts once.
+
+The path must lead to a regular file or a directory. A pipe is refused before Nebula's
+loader reads it, because the files are read twice.
 
 ### 4.2 The options
 
@@ -725,6 +729,7 @@ the section.
 | Text | Case |
 |---|---|
 | `no config files found at PATH` | nothing to read |
+| `PATH: not a regular file or directory` | for example a pipe |
 | `FILE: ...` | the file cannot be read or decoded, text from Go or the YAML decoder |
 | `no bok section in PATH` | |
 | `bok section in more than one file: FILE, FILE` | |
