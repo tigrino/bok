@@ -52,6 +52,7 @@ Planned, not present yet: `cmd/bok/`, `internal/codec/`, `internal/transport/`,
   small as possible and are listed in section 6 of the architecture document.
 - `vendor/` is generated. Do not commit it.
 - Bok must refuse to start if the `bok` configuration section is missing or broken.
+- No builds on GitHub: no workflows, no actions. Everything builds locally with `make`.
 - Binary releases must include the licence notices of Nebula and the other
   dependencies.
 

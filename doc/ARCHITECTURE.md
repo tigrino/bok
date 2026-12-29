@@ -581,17 +581,27 @@ created through `sysusers.d`, `/etc/bok` through `tmpfiles.d`, and `/run/bok` by
 `dh_installtmpfiles`. The package is built with `debhelper` from vendored and
 patched sources without network access. Static linking needs a lintian override.
 
-**Releases.** A version tag builds packages, checksums and a source archive with the
-patched dependencies. Releases are signed outside the build system, so the signing
-key is never stored there. Other systems get plain archives. The Windows archive
-also needs the `wintun.dll` driver file and its licence. On Windows, Bok runs only as a
-console program in this phase. Windows has no reload signal, so key rotation there uses
-`bok ctl reload`. An apt repository can follow later.
+**Distribution.** The repository contains the source, and everyone can build their own
+version from it. In addition, a Debian package is published. Nothing is built on GitHub.
 
-**Continuous integration** runs the build, the tests and the package build on every push.
-The repository uses SHA-256 object names. `actions/checkout` supports them from version
-6.0.3, and contributors need Git 2.30 or newer. Cloning, pushing and the Go module tools
-work with this repository. Other GitHub features have not been tested with it.
+- *From source:* clone the repository and run `make`, or `make deb` for a package. The
+  program needs Go 1.27.3 or newer, `make` and `patch`, no C compiler, and network
+  access for the first download of the Go modules. The package also needs the Debian
+  build tools listed in `debian/control`. This is tested for the program with an empty
+  module cache.
+- *Published package:* built by the maintainer with `make deb`, signed, and published
+  with a checksum. It declares everything it needs, so that `apt` installs it. That is
+  little: the program is static and calls no other programs, so the only dependency
+  so far is the systemd tool that creates the user.
+
+Before publishing, the maintainer runs `make test` and the network tests, since no
+automatic build does it.
+
+Other systems build from source. On Windows, Bok also needs the `wintun.dll` driver file
+and runs only as a console program in this phase. Windows has no reload signal, so key
+rotation there uses `bok ctl reload`.
+
+The repository uses SHA-256 object names, so cloning needs Git 2.30 or newer.
 
 Bok is published under the MIT licence. The sources of Nebula and the other
 dependencies are not part of the repository, but binaries contain them.
@@ -692,7 +702,7 @@ whether the padding and junk defaults are good choices.
 
 Implementation starts only when the owner says so.
 
-1. **Baseline.** Module, patch, makefile, package, continuous integration, the `bok`
+1. **Baseline.** Module, patch, makefile, package, build instructions, the `bok`
    program with strict configuration and control socket, and a wrapper that passes
    packets through.
 2. **Codec.** Keys, masked and sealed formats, unit and fuzz tests. No network code.
@@ -725,6 +735,8 @@ Taken on 2026-12-29:
    lab.
 10. **SHA-256 repository.** The GitHub repository keeps its SHA-256 object names, although
     GitHub still calls them a preview feature and some tools do not support them.
+11. **No builds on GitHub.** The repository is for the source. Others build their own
+    version, and the maintainer publishes a Debian package.
 
 ## 12. Remaining exposure
 

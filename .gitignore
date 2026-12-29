@@ -1,7 +1,6 @@
 # Dotfiles are local unless listed here
 .*
 !/.gitignore
-!/.github/
 
 # Other local files
 CLAUDE.local.md
