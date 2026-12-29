@@ -1013,8 +1013,8 @@ Steps 2 to 9 use package `node`, except for loading the files and the control so
     `Control.ShutdownBlock` is not used, because it registers the signals only in the background:
     one directly after the notification would end the process and leave the control socket.
 11. `Control.Wait`, then `Endpoints.Stop`. After a signal, the program waits at most 1 second
-    longer than `Control.Stop`, because with `tun.disabled` a reader of Nebula can stay behind for
-    ever.
+    longer than until the state is `StateStopped`, because with `tun.disabled` a reader of Nebula
+    can stay behind for ever.
 
 Errors in steps 2 and 3 are printed on stderr as `bok: TEXT`. Errors of Nebula in steps 8
 and 10 go to the log through `util.LogWithContextIfNeeded`, as in Nebula's command.

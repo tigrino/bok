@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/slackhq/nebula"
 	"github.com/slackhq/nebula/commands"
 	"github.com/slackhq/nebula/config"
 	"github.com/slackhq/nebula/localapi"
@@ -432,6 +433,18 @@ func TestStopAfterReady(t *testing.T) {
 				t.Errorf("no line about the signal %s", name)
 			}
 		}
+	}
+}
+
+func TestAwaitStopped(t *testing.T) {
+	states := []nebula.RunState{nebula.StateStarted, nebula.StateStopping, nebula.StateStopping, nebula.StateStopped}
+	calls := 0
+	awaitStopped(func() nebula.RunState {
+		calls++
+		return states[calls-1]
+	})
+	if calls != len(states) {
+		t.Errorf("returned after %d calls", calls)
 	}
 }
 

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/rcrowley/go-metrics"
+	"github.com/slackhq/nebula"
 	"github.com/slackhq/nebula/config"
 	"github.com/slackhq/nebula/localapi"
 	"github.com/slackhq/nebula/logging"
@@ -171,6 +172,7 @@ func runNode(path string, test bool) int {
 	go func() {
 		defer close(stopped)
 		stopOn(signals, l, control.Stop)
+		awaitStopped(control.State)
 	}()
 	notifyReady(l)
 	return finish(l, func() error { return awaitEnd(control.Wait, stopped) }, local)
@@ -188,6 +190,14 @@ func prepare(c *config.C) {
 func stopOn(signals <-chan os.Signal, l *slog.Logger, stop func()) {
 	l.Info("Caught signal, shutting down", "signal", (<-signals).String())
 	stop()
+}
+
+// awaitStopped waits until Nebula has released everything. Stop returns at once if Nebula was
+// already stopping because of an error, and the program would end too early and without it.
+func awaitStopped(state func() nebula.RunState) {
+	for state() != nebula.StateStopped {
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 // awaitEnd returns the result of wait, but does not wait forever after stopped is closed.
