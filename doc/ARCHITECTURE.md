@@ -59,8 +59,7 @@ easily. Section 3 has the details.
 6. Relays work.
 7. Throughput of direct tunnels drops by less than 5% on a current processor.
 8. The code is portable to all platforms Nebula supports, and small enough to audit.
-   The prototype's codec and wrapper took about 430 lines, without configuration checks,
-   counters and logging.
+   Codec, wrapper, configuration and program have about 2050 lines without comments.
 
 ### 2.3 Adversary
 
@@ -527,17 +526,18 @@ not supported, because the sealed format uses XChaCha20-Poly1305.
 | Reject a foreign packet, 64 / 1232 bytes, per key | 260 / 700 ns |
 | AES-256-GCM on 1400 bytes, for comparison | 360 ns |
 
-TCP throughput through the tunnel between two network namespaces, mean of six
-runs unless stated:
+TCP throughput of the finished program through the tunnel between network namespaces,
+median of seven rounds that alternate with plain Nebula:
 
-| Setting | Plain Nebula | With Bok |
-|---|---|---|
-| Default | 3.27 Gbit/s | 3.16 Gbit/s (-3%) |
-| UDP and tun offloads on | 11.2 Gbit/s | 11.4 Gbit/s (within noise) |
-| Through a relay, mean of nine runs | 2.75 Gbit/s | 2.25 Gbit/s (-18%) |
+| Setting | Plain Nebula | Bok | Difference |
+|---|---|---|---|
+| Default | 3.09 Gbit/s | 2.95 Gbit/s | -4.3%, standard error 2.8 |
+| UDP and tun offloads on | 8.45 Gbit/s | 8.64 Gbit/s | within noise |
+| Through a relay | 2.43 Gbit/s | 2.22 Gbit/s | -9.6%, standard error 2.5 |
 
-Direct tunnels meet the 5% target on that machine, relayed tunnels do not. The cost of
-relaying is the encryption of the body. ARM hardware has not been measured.
+The latency did not change measurably. Direct tunnels meet the 5% goal on that machine, with
+a margin smaller than the measuring error. The cost of relaying is the encryption of the
+body. ARM hardware has not been measured.
 
 ## 7. Nebula as a module
 
@@ -705,9 +705,13 @@ dependencies are not part of the repository, but binaries contain them.
 
 ## 10. Verification
 
-The prototype implemented the wire formats, the replay rules, decoys and key rotation
-from sections 5.2 to 5.8 and ran as real processes in network
-namespaces: a lighthouse, two nodes, a relay and an attacker. It is not project code.
+The design was first tested with a throwaway prototype, as real processes in network
+namespaces: a lighthouse, two nodes, a relay and an attacker. The table shows these results.
+The finished program is tested by an independent suite in `test/`, which was written from
+the documents alone and has its own implementation of the wire formats. It repeats all of
+these tests and adds others, for example IPv6, several routines, a full nonce cache, a flood,
+the strict configuration and the control socket. All its 121 tests pass. See
+`test/README.md`.
 
 | Tested | Result |
 |---|---|
@@ -737,11 +741,13 @@ namespaces: a lighthouse, two nodes, a relay and an attacker. It is not project 
 The observer, relay and replay tests were repeated with four routines, with the same
 result.
 
-**Not tested:** real networks and real filters, IPv6 transport, operation on Windows,
-macOS, BSD and mobile systems, ARM performance, more than four nodes, a full nonce
-cache, flooding, logging of clock steps, the key file and its counters, a real package
-upgrade, the systemd service, the control socket, the strict configuration parser, and
-whether the padding and junk defaults are good choices.
+The Debian package was installed, upgraded, removed and purged under systemd in an isolated
+Debian 13 system.
+
+**Not tested:** real networks and real filters, NAT and NAT64 gateways, a suspended
+computer, operation on Windows, macOS, BSD and mobile systems, ARM hardware, more than five
+nodes, the package on a real host, and whether the padding and junk defaults are good
+choices.
 
 ### Required tests
 
@@ -758,18 +764,12 @@ The permanent test suite must contain at least:
 
 ### Phases
 
-Implementation starts only when the owner says so.
-
-1. **Baseline.** Module, patch, makefile, package, build instructions, the `bok`
-   program with strict configuration and control socket, and a wrapper that passes
-   packets through.
-2. **Codec.** Keys, masked and sealed formats, unit and fuzz tests. No network code.
-3. **Integration.** Replay checks, decoys, `recv_error` rule, reload, counters.
-   Binaries before this point are for development only.
-4. **Verification.** The tests above as a permanent suite, including the attacks, plus
-   the untested items that can be automated. Configuration reference and the procedure
-   for changing keys are written before the first published package.
-5. **Field test** in real networks that filter VPN traffic. The results decide when a
+1. **Baseline**, done. Module, patch, makefile, package and program.
+2. **Codec**, done. Keys, masked and sealed formats.
+3. **Integration**, done. Replay checks, decoys, `recv_error` rule, reload, counters.
+4. **Verification**, done. The permanent test suite and reviews for correctness,
+   completeness and security.
+5. **Field test** in real networks that filter VPN traffic, next. The results decide when a
    TCP/TLS carrier is needed.
 
 Nebula's in-memory test network parses packet headers in transit, so it can only run
@@ -790,7 +790,7 @@ Taken on 2026-12-29:
 6. **Binary name.** `bok`.
 7. **No option to run without the disguise.** Whoever wants plain Nebula can run Nebula.
 8. **Clocks** of all nodes must agree within 120 seconds.
-9. **Relayed bodies are encrypted**, at a cost of about 18% of relayed throughput in the
+9. **Relayed bodies are encrypted**, at a cost of about 10% of relayed throughput in the
    lab.
 10. **SHA-256 repository.** The GitHub repository keeps its SHA-256 object names, although
     GitHub still calls them a preview feature and some tools do not support them.

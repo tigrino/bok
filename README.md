@@ -38,10 +38,10 @@ Bok sits between Nebula and the network socket. Nebula itself does not notice it
 All nodes of a network share one **network key**. It is used only for the disguise.
 
 - **Tunnel data** keeps its size. Only the header is encrypted, because the rest already
-  looks random. In the lab this cost about 3% of the speed. If two nodes cannot reach
+  looks random. In the lab this cost about 4% of the speed. If two nodes cannot reach
   each other directly, a third node can pass their packets on as a relay. Such packets
   are encrypted again completely, so that their content differs on both sides of the
-  relay. This cost about 18%.
+  relay. This cost about 10%.
 - **Everything else**, such as handshakes, keepalives and error messages, is encrypted
   as a whole and filled up to a random size.
 - **Decoy packets** precede a new connection, so that it does not start with a
