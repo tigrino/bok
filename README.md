@@ -188,6 +188,27 @@ sudo systemctl enable --now bok
 Bok refuses to start if the `bok` section is missing or wrong. There is no mode without
 the disguise.
 
+### If you already have a CA
+
+An existing CA, for example that of a company, cannot sign Bok's certificates, because Nebula
+uses its own certificate format. It can vouch for the CA of the VPN: let it issue an ordinary
+certificate for signing, and sign the file `ca.crt` with it:
+
+```
+openssl cms -sign -binary -in ca.crt -signer vpn-admin.crt -inkey vpn-admin.key \
+  -md sha384 -outform PEM -out ca.crt.p7s
+```
+
+Everybody who has the certificate of the existing CA can then check the file before using it:
+
+```
+openssl cms -verify -binary -content ca.crt -in ca.crt.p7s -inform PEM \
+  -CAfile company-ca.crt -purpose any -out /dev/null
+```
+
+Bok itself does not check this signature. On the nodes, only `ca.crt` counts, so keep `ca.key`
+offline and protect it with a passphrase (`bok-cert ca -encrypt`).
+
 ### Changing the network key
 
 This works without an interruption, in three rounds. Run `sudo systemctl reload bok` on

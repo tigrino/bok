@@ -911,6 +911,10 @@ Taken on 2026-12-29:
 16. **Tests on Linux only.** The project neither needs nor downloads an NDK or emulator. The
     developers of the app test on Android.
 17. **No new options** in the `bok` section for the library.
+18. **Own CA with Curve25519.** Nebula has its own certificate format and supports Curve25519 and
+    P-256 only, so an existing X.509 CA cannot issue Bok's certificates. It can vouch for the CA
+    of the VPN by signing its file, see the README. Curve25519 is Nebula's default and has the
+    smaller keys. Library and enrolment of phones support only this curve.
 
 ## 12. Remaining exposure
 
