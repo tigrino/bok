@@ -89,8 +89,7 @@ make test-net   # tests with real nodes in isolated networks, see test/README.md
 
 Nebula is not part of this repository. The build downloads a fixed version of it,
 verifies it and applies a small patch, which lets Bok reach the network socket. For
-this reason `go install` does not work. Cloning needs Git 2.30 or newer, because the
-repository uses SHA-256 object names.
+this reason `go install` does not work.
 
 ## Installing
 

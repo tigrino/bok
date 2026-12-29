@@ -674,8 +674,6 @@ Other systems build from source. On Windows, Bok also needs the `wintun.dll` dri
 and runs only as a console program for now. Windows has no reload signal, so key
 rotation there uses `bok ctl reload`.
 
-The repository uses SHA-256 object names, so cloning needs Git 2.30 or newer.
-
 Bok is published under the MIT licence. The sources of Nebula and the other
 dependencies are not part of the repository, but binaries contain them.
 
@@ -792,8 +790,8 @@ Taken on 2026-12-29:
 8. **Clocks** of all nodes must agree within 120 seconds.
 9. **Relayed bodies are encrypted**, at a cost of about 10% of relayed throughput in the
    lab.
-10. **SHA-256 repository.** The GitHub repository keeps its SHA-256 object names, although
-    GitHub still calls them a preview feature and some tools do not support them.
+10. **SHA-1 repository.** The repository uses Git's usual object names, because SHA-256 is
+    still a preview feature on GitHub and some tools do not support it.
 11. **No builds on GitHub.** The repository is for the source. Others build their own
     version, and the maintainer publishes a Debian package.
 
