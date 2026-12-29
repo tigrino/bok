@@ -83,6 +83,7 @@ func DecodeKey(text string) (secret [KeyLen]byte, err error)
 func Derive(secret [KeyLen]byte) (*Key, error)
 
 func (k *Key) Fingerprint() string
+func (k Key) Format(f fmt.State, verb rune)
 func (k *Key) Mask(packet []byte) bool
 func (k *Key) Unmask(datagram []byte) bool
 func (k *Key) Seal(dst []byte, nonce [NonceLen]byte, e Envelope, padding int) ([]byte, error)
@@ -95,7 +96,7 @@ func DestHash(ap netip.AddrPort) uint32
 
 | Function | Contract |
 |---|---|
-| `Key` | Immutable after `Derive`. All methods may be called concurrently. It has no `String` method and its fields are not exported |
+| `Key` | Immutable after `Derive`. All methods may be called concurrently. Its fields are not exported. It has a `Format` method that writes the fingerprint for every verb of package `fmt`, because `%s` would otherwise print key material. `fmt` ignores methods of values in unexported fields, so the ciphers are kept behind a function value, which `fmt` cannot look into |
 | `Derive` | Fails only if the Go runtime refuses an algorithm, for example in FIPS mode |
 | `Mask` | If `packet` is tunnel data (section 2.3), changes it in place and returns true. Otherwise returns false and leaves it untouched. No allocation |
 | `Unmask` | If `datagram` is a valid masked datagram for this key, restores it in place and returns true. Otherwise returns false and the content is as before. No allocation |
