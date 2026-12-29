@@ -1,0 +1,11 @@
+//go:build !linux
+
+package main
+
+import "errors"
+
+// enrollPhone needs the library for the check of the configuration, which exists for Linux
+// only.
+func enrollPhone([]string) int {
+	return fail(errors.New("enroll works on Linux only"))
+}

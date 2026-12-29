@@ -16,6 +16,7 @@ import (
 
 	"github.com/slackhq/nebula/overlay"
 
+	"github.com/tigrino/bok/internal/enroll"
 	"github.com/tigrino/bok/internal/node"
 )
 
@@ -52,5 +53,6 @@ func (l *Library) Version() (result string) {
 		Bok       string `json:"bok"`
 		Nebula    string `json:"nebula"`
 		Interface int    `json:"interface"`
-	}{l.BokVersion, node.NebulaVersion(), interfaceVersion})
+		Enroll    int    `json:"enroll"`
+	}{l.BokVersion, node.NebulaVersion(), interfaceVersion, enroll.FormatVersion})
 }

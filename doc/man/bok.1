@@ -16,6 +16,13 @@
 .Op Fl socket Ar path
 .Op Ar command Op Ar argument ...
 .Nm
+.Cm enroll
+.Fl template Ar file
+.Fl out Ar file
+.Fl networks Ar list | Fl cert Ar file
+.Op Ar flags
+.Ar request
+.Nm
 .Fl version | help
 .Sh DESCRIPTION
 .Nm
@@ -114,6 +121,82 @@ Close the tunnel to a node.
 .It Cm log-level Op Ar level
 Show or change the log level until the next restart or reload.
 .El
+.Ss Answering the request of a phone
+.Nm Cm enroll
+signs a certificate for a phone and creates a reply that only this phone can read.
+The reply contains the certificate, the CA certificates, the network keys and a
+configuration.
+.Pp
+.Ar request
+is a file with the text from the phone, or
+.Sq -
+for a pipe.
+The text comes from somebody else, so never paste it into a terminal.
+.Pp
+The command shows what it is going to sign and asks for the code that the phone displays.
+Get this code from the user by telephone or in person, not the way the request came, and
+type it.
+After three wrong codes nothing is signed.
+If the phone does not know the network yet, read the code of the CA to the user.
+.Pp
+The command works on Linux only.
+The flags stand before
+.Ar request :
+.Bl -tag -width Ds
+.It Fl template Ar file
+The configuration for the phone, without
+.Va pki.ca ,
+.Va pki.cert ,
+.Va pki.key
+and without any secret.
+It is checked by the rules of the library for apps, and sent unchanged.
+.It Fl out Ar file
+The file for the reply.
+The new certificate goes to
+.Ar file Ns .crt .
+Keep it, because its fingerprint is needed to block the phone if it is lost.
+Existing files are never changed.
+.It Fl networks Ar list
+The VPN addresses of the phone with their prefix length, separated by commas.
+.It Fl groups Ar list
+The groups of the phone, separated by commas.
+.It Fl name Ar name
+The name in the certificate.
+The default is the name in the request.
+.It Fl duration Ar time
+The validity of the certificate from now on, for example 2160h.
+The default is 8760h, but at most until the CA ends.
+.It Fl cert Ar file
+Send this existing certificate of the phone again, and sign no new one.
+.It Fl ca-crt Ar file
+One to four CA certificates for the phone.
+The first one signs.
+The default is
+.Pa ca.crt .
+.It Fl ca-key Ar file
+The private key of the first CA certificate.
+If it is encrypted, the command asks for the passphrase.
+The default is
+.Pa ca.key .
+.It Fl keys Ar file
+The network keys for the phone, in the form of a key file.
+The default is
+.Pa keys .
+.It Fl check Ar code
+The code of the phone, instead of the question.
+This needs
+.Fl name
+or
+.Fl cert .
+.It Fl qr
+Also show the reply as a QR code, if it fits into the window.
+.El
+.Pp
+Neither
+.Pa ca.key
+nor
+.Pa keys
+may be accessible to all users.
 .Ss Status of the disguise
 .Cm bok-status
 prints one line for each of these items:
@@ -193,8 +276,10 @@ Success, or the node ended after
 or
 .Dv SIGINT .
 .It 1
-Wrong command line, the configuration cannot be used, the start failed, or the node
-refused a command.
+Wrong command line, the configuration cannot be used, the start failed, the node refused a
+command, or
+.Cm enroll
+has written no reply.
 .It 2
 A running node ended because of a fatal error.
 .El

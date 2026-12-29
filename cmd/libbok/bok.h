@@ -52,6 +52,17 @@ char *bok_generate_network_key(void);
 /* A new key pair for a node as JSON. */
 char *bok_generate_node_keys(void);
 
+/* Creates a request to join a network or to renew a certificate. node_key is the PEM text of
+ * an existing private key, or NULL for a new one. Returns JSON. Its field "state" contains
+ * private keys. */
+char *bok_enroll_request(const char *name, const char *node_key);
+
+/* Opens the reply to a request. known_ca contains the CA certificates of the network as PEM.
+ * NULL means that the network is new. The field "known" is then false, and the result must
+ * not be trusted before the user has compared "ca_check" with the administrator. Returns
+ * JSON with private keys. */
+char *bok_enroll_open(const char *state, const char *reply, const char *known_ca);
+
 /* Releases a returned text. NULL is allowed. */
 void bok_free(char *s);
 

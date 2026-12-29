@@ -33,6 +33,7 @@ const usage = `Usage:
   bok keygen                     print a new network key
   bok ctl [-config PATH] [-socket PATH] COMMAND [ARGUMENTS]
                                  control a running node, "bok ctl help" lists the commands
+  bok enroll [FLAGS] REQUEST     answer the request of a phone, "bok enroll -h" lists the flags
   bok -version                   print the versions of Bok and Nebula
   bok -help                      print this text
 
@@ -91,6 +92,11 @@ func run(args []string) int {
 			return usageError("keygen accepts no arguments")
 		}
 		return keygen()
+	case "enroll":
+		if args[0] != "enroll" {
+			return usageError("the flags of enroll must stand behind it")
+		}
+		return enrollPhone(fs.Args()[1:])
 	}
 	if fs.NArg() > 0 {
 		return usageError("unknown command %q", fs.Arg(0))

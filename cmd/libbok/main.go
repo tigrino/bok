@@ -92,6 +92,16 @@ func bok_generate_node_keys() *C.char {
 	return result(library.GenerateNodeKeys())
 }
 
+//export bok_enroll_request
+func bok_enroll_request(name, node_key *C.bok_text) *C.char {
+	return result(library.EnrollRequest(text(name), text(node_key)))
+}
+
+//export bok_enroll_open
+func bok_enroll_open(state, reply, known_ca *C.bok_text) *C.char {
+	return result(library.EnrollOpen(text(state), text(reply), text(known_ca)))
+}
+
 //export bok_free
 func bok_free(s *C.char) {
 	C.free(unsafe.Pointer(s))

@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"runtime"
+	"slices"
 
 	"github.com/tigrino/bok/internal/codec"
 )
@@ -16,11 +17,24 @@ const (
 	maxKeyFileSize = 64 << 10
 )
 
-var errNotRegular = errors.New("not a regular file")
+var (
+	errNotRegular = errors.New("not a regular file")
+	errTooLarge   = errors.New("larger than 64 KiB")
+)
 
 // loadKeys returns the keys in the order of the file. Its errors do not contain the
 // path.
 func loadKeys(path string) ([]*codec.Key, error) {
+	text, err := ReadSecretFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return ParseKeys(text)
+}
+
+// ReadSecretFile reads a regular file of at most 64 KiB that is not accessible to all users.
+// Its errors do not contain the path.
+func ReadSecretFile(path string) ([]byte, error) {
 	// Opening a named pipe would block, so the type is checked first.
 	info, err := os.Stat(path)
 	if err != nil {
@@ -50,16 +64,40 @@ func loadKeys(path string) ([]*codec.Key, error) {
 	if err != nil {
 		return nil, reason(err)
 	}
-	return ParseKeys(text)
+	if len(text) > maxKeyFileSize {
+		return nil, errTooLarge
+	}
+	return text, nil
 }
 
 // ParseKeys reads the content of a key file and returns the keys in its order.
 func ParseKeys(text []byte) ([]*codec.Key, error) {
-	if len(text) > maxKeyFileSize {
-		return nil, errors.New("larger than 64 KiB")
+	secrets, lines, err := parseLines(text)
+	if err != nil {
+		return nil, err
 	}
-	var keys []*codec.Key
-	seen := make(map[[codec.KeyLen]byte]int)
+	keys := make([]*codec.Key, len(secrets))
+	for i, secret := range secrets {
+		if keys[i], err = codec.Derive(secret); err != nil {
+			return nil, fmt.Errorf("line %d: %w", lines[i], err)
+		}
+	}
+	return keys, nil
+}
+
+// ParseSecrets reads the content of a key file like ParseKeys, but returns the keys
+// themselves. It is only for "bok enroll", which has to pass them on.
+func ParseSecrets(text []byte) ([][codec.KeyLen]byte, error) {
+	secrets, _, err := parseLines(text)
+	return secrets, err
+}
+
+// parseLines also returns the number of the line of each key.
+func parseLines(text []byte) (secrets [][codec.KeyLen]byte, lines []int, err error) {
+	// ParseKeys also gets texts that do not come from ReadSecretFile.
+	if len(text) > maxKeyFileSize {
+		return nil, nil, errTooLarge
+	}
 	number := 0
 	for line := range bytes.SplitSeq(text, []byte("\n")) {
 		number++
@@ -69,23 +107,18 @@ func ParseKeys(text []byte) ([]*codec.Key, error) {
 		}
 		secret, err := codec.DecodeKey(string(line))
 		if err != nil {
-			return nil, fmt.Errorf("line %d: %w", number, err)
+			return nil, nil, fmt.Errorf("line %d: %w", number, err)
 		}
-		if first, ok := seen[secret]; ok {
-			return nil, fmt.Errorf("line %d: repeats the key in line %d", number, first)
+		if i := slices.Index(secrets, secret); i >= 0 {
+			return nil, nil, fmt.Errorf("line %d: repeats the key in line %d", number, lines[i])
 		}
-		seen[secret] = number
-		if len(keys) == maxKeys {
-			return nil, errors.New("more than four keys")
+		if len(secrets) == maxKeys {
+			return nil, nil, errors.New("more than four keys")
 		}
-		key, err := codec.Derive(secret)
-		if err != nil {
-			return nil, fmt.Errorf("line %d: %w", number, err)
-		}
-		keys = append(keys, key)
+		secrets, lines = append(secrets, secret), append(lines, number)
 	}
-	if len(keys) == 0 {
-		return nil, errors.New("no key")
+	if len(secrets) == 0 {
+		return nil, nil, errors.New("no key")
 	}
-	return keys, nil
+	return secrets, lines, nil
 }

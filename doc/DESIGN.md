@@ -2406,6 +2406,8 @@ both use the same function.
 | 10 | the signature is valid with the key of the signer | `other_ca` |
 | 11 | the certificate is not a CA, `VerifyCertificate` accepts it at its own `NotBefore`, and it belongs to the private node key | `format` |
 
+- Bytes behind the fields of a certificate are refused in step 6. An unknown field inside the
+  details of a version 2 certificate is accepted, as in Nebula: signature and fingerprint cover it.
 - `AddCA` checks the length of the public key. `ed25519.VerifyWithOptions` must not be called
   before it, because it panics with a key of another length.
 - The CA in the reply is only used if its fingerprint is known. Another certificate with the
@@ -2477,9 +2479,16 @@ bok enroll -template FILE -out FILE (-networks LIST | -cert FILE) [flags] REQUES
   shell executes after the program has ended.
 - File or pipe are read to the end. Only white space may precede or follow the request. All
   other text is an error, because it damages the prefix or the length.
-- Input that is already waiting on the terminal is discarded before each question and before the
-  program ends: `TCFLSH` on Linux, `TIOCFLUSH` on macOS and BSD, `FlushConsoleInputBuffer` on
-  Windows.
+- Input on the terminal is discarded before each question and before the program ends, until
+  nothing has arrived for a tenth of a second, because a pasted text comes in several parts. This
+  also finds an incomplete line.
+- If more input follows directly behind an answer, the answer was pasted and counts as wrong. A
+  message could begin with the code of the attacker.
+- `SIGINT`, `SIGQUIT`, `SIGTERM` and `SIGHUP` end the program in the same way, and `SIGTSTP` is
+  ignored. The characters for them can be part of a pasted text.
+
+The command works on Linux only, because the check of the template is part of the library. On
+other systems it ends with `enroll works on Linux only`.
 
 `-cert` excludes `-networks`, `-groups`, `-name` and `-duration`.
 
@@ -2500,8 +2509,8 @@ before step 9.
      the end of the CA is the limit. An explicit value beyond it is an error
    - public key: that of the request. No unsafe networks, not a CA
    - with `-cert`: the file contains one certificate, not expired, issued by the first CA,
-     with the public node key of the request, and not on `pki.blocklist` of the template
-5. Check the template (below).
+     with the public node key of the request
+5. Check the template (below). With `-cert`, the certificate must not be on its `pki.blocklist`.
 6. Print the summary. Ask for the code, at most three times. An empty answer ends the program.
 7. If necessary, ask for the passphrase of the CA key, at most three times. The key must
    belong to the first CA certificate.
@@ -2540,9 +2549,9 @@ Keep the certificate. Its fingerprint is needed to block the phone if it is lost
   missing.
 - The expected code is never printed, not even after a wrong answer. Otherwise it would be
   tempting to copy it.
-- Questions and answers use the terminal of the process: `/dev/tty`, on Windows `CONIN$` and
-  `CONOUT$`. So they work while the request comes from a pipe. Without a terminal, the
-  program needs `-check` and a CA key without a passphrase.
+- Questions and answers use the terminal of the process, `/dev/tty`. So they work while the
+  request comes from a pipe. Without a terminal, the program needs `-check` and a CA key
+  without a passphrase.
 - The passphrase is read with `term.ReadPassword`. There is no flag and no environment
   variable for it.
 - The summary goes to the terminal, or to stderr if there is none, so that it is always visible
@@ -2555,7 +2564,11 @@ other cases, with `bok: TEXT` on stderr as for the other commands.
 
 | Text | Case |
 |---|---|
-| `request: TEXT` | an error of `ParseRequest`, texts in section 13.9 |
+| `-template is missing` | also `-out is missing`, `-networks or -cert is missing`. This and the next three rows are followed by `Run "bok enroll -h" for the usage.` |
+| `-cert and -networks exclude each other` | also with `-groups`, `-name`, `-duration` |
+| `-check needs -name or -cert` | |
+| `enroll needs the file with the request as its last argument, or - for a pipe` | no `REQUEST`, or more than one |
+| `request: TEXT` | an error of `ParseRequest`, texts in section 13.9, also for a file above 64 KiB |
 | `request: must come from a file or a pipe, not from the terminal` | |
 | `NAME: ...` | a file cannot be read, texts as in section 4.4 |
 | `CA certificate: uses the curve P256, enrolment needs Curve25519` | |
@@ -2575,13 +2588,23 @@ other cases, with `bok: TEXT` on stderr as for the other commands.
 | `FILE: already exists` | |
 | `the code does not belong to this request, nothing was signed` | after three attempts, or with `-check` |
 | `no terminal for the question, use -check` | |
+| `CA key: needs a passphrase, but there is no terminal` | |
+| `no code, nothing was signed` | after an empty answer |
+| `CA certificate: not valid yet`, `certificate: not valid yet` | |
+| `CA certificate: number N is not the certificate of a CA` | also `appears twice` |
+| `NAME: not the private key of a CA` | also `not a certificate of Nebula`, `certificate N is not usable`, `more than one certificate`, `more than four certificates` |
+| `groups: entry N is empty` | |
+| `template: not a text in UTF-8` | also with NUL |
+| `encryption key of the request: not usable` | see section 13.1 |
+| `the codes cannot be calculated` | the Go runtime refuses the algorithm |
 | `the reply is too large` | more than 60000 characters |
 
 **Template.** It is the configuration for all phones, without anything that belongs to one of
 them:
 
 - It must not contain a secret: `HideKeys` must return it unchanged. This finds network keys,
-  private keys in PEM form and states of requests, also in comments.
+  private keys in PEM form and states of requests, also in comments. `HideSecrets` must return its
+  settings unchanged, which finds keys written with escape sequences.
 - `pki.ca`, `pki.cert` and `pki.key` must not be set. Other options of the section are
   allowed, above all `pki.blocklist`.
 - It must pass `Library.Check`, the function behind `bok_check`, with the network keys. This
@@ -2589,15 +2612,15 @@ them:
   temporary CA, node key and certificate in memory, checks with them and discards them. They
   have the versions, names, networks, groups and validity of the real ones, so that a
   certificate that the CA may not issue is found here as well. The real CA key is not needed.
-- If `static_host_map` contains names, the check can already look them up on this computer,
-  which sends DNS queries. A warning appears, as in the library. Use addresses.
+- The limits of section 12.7 apply, so that the phone accepts what is accepted here.
+- If `static_host_map` contains names, a warning appears, as in the library. Use addresses.
 - It is sent unchanged, including comments. Comments make the reply larger.
 
 **QR code.** It contains the text of the file, drawn with half blocks in black on white, set
 with escape sequences, so that it does not depend on the colours of the terminal. This output
 does not pass the filter, but it consists only of block characters and these sequences. The
 program takes the error correction level M, or L if M does not fit into the window, and prints
-nothing if L does not fit:
+nothing if L does not fit. If stdout is not a terminal, there is no limit:
 
 ```
 The reply does not fit into a QR code in this window (needs 121 x 61), use the file.

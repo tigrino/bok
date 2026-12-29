@@ -211,8 +211,6 @@ offline and protect it with a passphrase (`bok-cert ca -encrypt`).
 
 ### Adding a phone
 
-This is designed, but `bok enroll` is not part of the program yet.
-
 A phone creates its private key itself and never gives it away. The app shows a request,
 which the user sends as a file or text, and a code. Save the request to a file on the
 computer with the CA key, and prepare a configuration for all phones without the options
@@ -222,10 +220,16 @@ computer with the CA key, and prepare a configuration for all phones without the
 bok enroll -networks 10.99.0.7/24 -template phone.yml -out phone.reply request.txt
 ```
 
-The program asks for the code. Get it from the user **by telephone or in person**, not the
-way the request came. Whoever controls that way could otherwise replace both and join your
-network. If the phone does not know the network yet, read the code of the CA to the user,
-who compares it in the app.
+This works on Linux only. By default the program expects `ca.crt`, `ca.key` and `keys`, the file
+with the network key, in the current directory. `bok enroll -h` lists all flags.
+
+Never paste the text from the phone into a terminal. It comes from somebody else and could contain
+more than the request.
+
+The program asks for the code. Type it, do not paste it. Get it from the user **by
+telephone or in person**, not the way the request came. Whoever controls that way could
+otherwise replace both and join your network. If the phone does not know the network yet,
+read the code of the CA to the user, who compares it in the app.
 
 The reply is encrypted for this phone and can be sent by e-mail or messenger. `-qr` also
 shows it as a QR code. The same command renews a certificate and delivers a new network

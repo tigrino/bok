@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tigrino/bok/internal/codec"
 	"github.com/tigrino/bok/internal/transport"
 )
 
@@ -53,13 +54,26 @@ func TestKeyFileContent(t *testing.T) {
 			path := write(t, filepath.Join(t.TempDir(), "keys"), c.content)
 			s, err := loadKeyFile(t, path)
 			parsed, parseErr := ParseKeys([]byte(c.content))
+			secrets, secretsErr := ParseSecrets([]byte(c.content))
 			if c.err != "" {
 				wantError(t, err, "key file "+path+": "+c.err)
 				wantError(t, parseErr, c.err)
+				wantError(t, secretsErr, c.err)
+				if parsed != nil || secrets != nil {
+					t.Error("keys with an error")
+				}
 				return
 			}
 			if parseErr != nil || len(parsed) != len(c.keys) {
 				t.Errorf("ParseKeys: %d keys, error %v", len(parsed), parseErr)
+			}
+			if secretsErr != nil || len(secrets) != len(c.keys) {
+				t.Fatalf("ParseSecrets: %d keys, error %v", len(secrets), secretsErr)
+			}
+			for i, secret := range secrets {
+				if k, err := codec.Derive(secret); err != nil || k.Fingerprint() != c.keys[i] {
+					t.Errorf("ParseSecrets: key %d is another one", i+1)
+				}
 			}
 			if err != nil {
 				t.Fatal(err)
@@ -73,6 +87,26 @@ func TestKeyFileContent(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestReadSecretFile(t *testing.T) {
+	dir := t.TempDir()
+	// Any content, because it is also used for the key of a CA.
+	for _, content := range []string{"", "a\r\n\x00\xff", strings.Repeat("x", 64<<10)} {
+		got, err := ReadSecretFile(write(t, filepath.Join(dir, "file"), content))
+		if err != nil || string(got) != content {
+			t.Errorf("%d bytes become %d, %v", len(content), len(got), err)
+		}
+	}
+	got, err := ReadSecretFile(write(t, filepath.Join(dir, "file"), strings.Repeat("x", 64<<10+1)))
+	wantError(t, err, "larger than 64 KiB")
+	if got != nil {
+		t.Error("content with an error")
+	}
+	_, err = ReadSecretFile(filepath.Join(dir, "missing"))
+	if err == nil || strings.Contains(err.Error(), dir) {
+		t.Errorf("error %v", err)
 	}
 }
 
