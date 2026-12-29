@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -114,5 +115,53 @@ func TestConfiguredSocket(t *testing.T) {
 		if socket != c.socket || (err == nil) != (c.err == "") || err != nil && !strings.Contains(err.Error(), c.err) {
 			t.Errorf("%s: socket %q, error %v", c.content, socket, err)
 		}
+	}
+	// The path is still a file with a YAML error now.
+	if socket, err := socketFrom(path, false); socket != defaultSocketPath || err != nil {
+		t.Errorf("unreadable default configuration: socket %q, error %v", socket, err)
+	}
+	if socket, err := socketFrom(filepath.Join(path, "missing"), false); socket != defaultSocketPath || err != nil {
+		t.Errorf("missing default configuration: socket %q, error %v", socket, err)
+	}
+}
+
+func TestDefaultPaths(t *testing.T) {
+	bsd := [2]string{"/usr/local/etc/bok/config.yml", "/var/run/bok/ctl.sock"}
+	want, ok := map[string][2]string{
+		"linux":   {"/etc/bok/config.yml", "/run/bok/ctl.sock"},
+		"darwin":  {"/etc/bok/config.yml", "/var/run/bok/ctl.sock"},
+		"freebsd": bsd, "netbsd": bsd, "openbsd": bsd,
+		"windows": {"", `\\.\pipe\ProtectedPrefix\Administrators\bok-ctl`},
+	}[runtime.GOOS]
+	if !ok {
+		t.Fatalf("no paths defined for %s", runtime.GOOS)
+	}
+	if defaultSocketPath != want[1] {
+		t.Errorf("socket %s, want %s", defaultSocketPath, want[1])
+	}
+	// On Windows there is no configuration next to the test program.
+	path, err := defaultConfigPath()
+	if path != want[0] || (err == nil) != (want[0] != "") {
+		t.Errorf("configuration %q, error %v, want %q", path, err, want[0])
+	}
+}
+
+// TestDefaultsInUse runs the program without -config. It must not touch a node that is
+// installed on this computer.
+func TestDefaultsInUse(t *testing.T) {
+	path, err := defaultConfigPath()
+	if err != nil {
+		t.Skip(err)
+	}
+	for _, p := range []string{filepath.Dir(path), defaultSocketPath} {
+		if _, err := os.Stat(p); err == nil {
+			t.Skip(p, "exists on this computer")
+		}
+	}
+	if _, stderr, code := bok(t, "-test"); code != 1 || stderr != "bok: no config files found at "+path+"\n" {
+		t.Errorf("exit code %d, stderr %q", code, stderr)
+	}
+	if _, stderr, code := bok(t, "ctl"); code != 1 || !strings.Contains(stderr, " "+defaultSocketPath+": ") {
+		t.Errorf("exit code %d, stderr %q", code, stderr)
 	}
 }

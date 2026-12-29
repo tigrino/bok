@@ -4,8 +4,11 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"maps"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +20,10 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/slackhq/nebula/commands"
+	"github.com/slackhq/nebula/config"
+	"github.com/slackhq/nebula/localapi"
 )
 
 // log collects the output of a process.
@@ -46,8 +53,22 @@ type process struct {
 	done chan struct{}
 }
 
+// start starts a node. On Linux it returns when the node is ready: Nebula has a race
+// between a reload and the last steps of the start. env replaces the notification that
+// this needs.
 func (n *testNode) start(env ...string) *process {
 	n.t.Helper()
+	var ready *net.UnixConn
+	if len(env) == 0 && runtime.GOOS == "linux" {
+		path := filepath.Join(n.dir, "ready")
+		var err error
+		if ready, err = net.ListenUnixgram("unixgram", &net.UnixAddr{Name: path, Net: "unixgram"}); err != nil {
+			n.t.Fatal(err)
+		}
+		defer os.Remove(path)
+		defer ready.Close()
+		env = []string{"NOTIFY_SOCKET=" + path}
+	}
 	p := &process{testNode: n, log: &log{}, done: make(chan struct{})}
 	p.cmd = command(n.t.Context(), "-config", n.config)
 	p.cmd.Env = append(p.cmd.Env, env...)
@@ -67,6 +88,14 @@ func (n *testNode) start(env ...string) *process {
 			n.t.Logf("log of the node:\n%s", p.log)
 		}
 	})
+	if ready != nil {
+		message := make([]byte, 100)
+		ready.SetReadDeadline(time.Now().Add(20 * time.Second))
+		length, err := ready.Read(message)
+		if err != nil || string(message[:length]) != "READY=1" {
+			n.t.Fatalf("notification %q, %v", message[:length], err)
+		}
+	}
 	return p
 }
 
@@ -106,6 +135,9 @@ func (p *process) stop(t *testing.T, s syscall.Signal) {
 		t.Errorf("exit code %d after a signal", code)
 	}
 	p.await(t, "msg=Goodbye")
+	if _, err := os.Lstat(p.socket); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the control socket was not removed: %v", err)
+	}
 }
 
 // status returns the first lines of bok-status, which describe the keys and addresses.
@@ -124,27 +156,8 @@ func TestNode(t *testing.T) {
 	good := n.section("") + n.base("port: 0", n.ownSocket())
 	n.write("config.yml", good)
 
-	var env []string
-	var ready *net.UnixConn
-	if runtime.GOOS == "linux" {
-		path := filepath.Join(n.dir, "notify")
-		var err error
-		if ready, err = net.ListenUnixgram("unixgram", &net.UnixAddr{Name: path, Net: "unixgram"}); err != nil {
-			t.Fatal(err)
-		}
-		defer ready.Close()
-		env = append(env, "NOTIFY_SOCKET="+path)
-	}
-	p := n.start(env...)
+	p := n.start()
 	p.await(t, `msg="Disguise is active" subsystem=bok keys=[`+prints[0]+`] publicAddrs=[]`)
-	if ready != nil {
-		message := make([]byte, 100)
-		ready.SetReadDeadline(time.Now().Add(20 * time.Second))
-		length, err := ready.Read(message)
-		if err != nil || string(message[:length]) != "READY=1" {
-			t.Errorf("notification %q, %v", message[:length], err)
-		}
-	}
 	p.await(t, "path="+n.socket)
 
 	t.Run("status as text", func(t *testing.T) {
@@ -246,8 +259,10 @@ func TestNode(t *testing.T) {
 		"empty file":      {"", refused + `"no bok section in `},
 		"section removed": {n.base("port: 0", n.ownSocket()), refused + `"no bok section in `},
 		"section broken":  {strings.Replace(good, "key_file", "key-file", 1), refused},
-		"no key file":     {strings.Replace(good, n.keys, n.keys+"x", 1), refused + `"key file `},
-		"YAML error":      {"bok: [", `msg="Config reload failed, the new config did not load`},
+		"key in the text": {strings.Replace(good, n.keys, "[], "+texts[0]+": 1, "+texts[0]+": 2", 1),
+			`msg="Error occurred while reloading config"`},
+		"no key file": {strings.Replace(good, n.keys, n.keys+"x", 1), refused + `"key file `},
+		"YAML error":  {"bok: [", `msg="Config reload failed, the new config did not load`},
 	} {
 		t.Run("reload with "+name, func(t *testing.T) {
 			if c.config == "" && os.Getuid() == 0 {
@@ -257,6 +272,9 @@ func TestNode(t *testing.T) {
 			output, code := reload(t)
 			if code != 1 || output == "" {
 				t.Errorf("exit code %d, output %q", code, output)
+			}
+			if strings.Contains(output, texts[0]) {
+				t.Error("the output of the reload contains a key")
 			}
 			p.await(t, c.log)
 
@@ -272,6 +290,23 @@ func TestNode(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("reload with a device", func(t *testing.T) {
+		if err := os.Remove(n.config); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(os.DevNull, n.config); err != nil {
+			t.Fatal(err)
+		}
+		if _, code := reload(t); code != 1 {
+			t.Errorf("exit code %d", code)
+		}
+		p.await(t, refused+`"`+n.config+": not a regular file or directory")
+		if err := os.Remove(n.config); err != nil {
+			t.Fatal(err)
+		}
+		n.write("config.yml", good)
+	})
 
 	t.Run("reload after the errors", func(t *testing.T) {
 		if output, code := reload(t); code != 0 {
@@ -379,6 +414,70 @@ func TestControlSocketOfNode(t *testing.T) {
 	configure("{}")
 	p.signal(t, syscall.SIGHUP)
 	p.await(t, defaultSocketPath)
+	p.stop(t, syscall.SIGTERM)
+}
+
+// TestFinish uses a context that is never cancelled, so only finish removes the socket.
+func TestFinish(t *testing.T) {
+	n := newTestNode(t)
+	for code, end := range map[int]error{0: nil, 2: errors.New("read failed")} {
+		l := slog.New(slog.DiscardHandler)
+		c := config.NewC(l)
+		if err := c.LoadString("local_api: " + n.ownSocket()); err != nil {
+			t.Fatal(err)
+		}
+		local := localapi.Wire(t.Context(), l, c, commands.New(), http.NotFoundHandler())
+		got := finish(l, func() error {
+			if _, err := os.Lstat(n.socket); err != nil {
+				t.Error("the control socket is missing:", err)
+			}
+			return end
+		}, local)
+		if got != code {
+			t.Errorf("error %v: exit code %d, want %d", end, got, code)
+		}
+		if _, err := os.Lstat(n.socket); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the control socket was not removed: %v", err)
+		}
+	}
+}
+
+func TestPipeAsConfig(t *testing.T) {
+	pipe := filepath.Join(t.TempDir(), "pipe")
+	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+		t.Skip("cannot create a named pipe:", err)
+	}
+	for _, args := range [][]string{{"-config", pipe}, {"-test", "-config", pipe}} {
+		stdout, stderr, code := bok(t, args...)
+		if code != 1 || stdout != "" || stderr != "bok: "+pipe+": not a regular file or directory\n" {
+			t.Errorf("exit code %d, stdout %q, stderr %q", code, stdout, stderr)
+		}
+	}
+}
+
+func TestLoggingReload(t *testing.T) {
+	n := newTestNode(t)
+	n.writeKeys(1)
+	good := n.section("") + n.base("port: 0", n.ownSocket())
+	n.write("config.yml", good)
+	p := n.start()
+
+	n.write("config.yml", good+"logging: {level: other}\n")
+	if _, _, code := bok(t, "ctl", "-socket", n.socket, "reload"); code != 1 {
+		t.Errorf("exit code %d", code)
+	}
+	p.await(t, `level=ERROR msg="Failed to reconfigure logger on reload"`)
+
+	// The callback for logging runs before the one of Bok.
+	n.write("config.yml", good+"logging: {format: json}\n")
+	if _, _, code := bok(t, "ctl", "-socket", n.socket, "reload"); code != 0 {
+		t.Errorf("exit code %d", code)
+	}
+	p.await(t, `"msg":"Disguise settings reloaded"`)
+
+	n.write("config.yml", good)
+	p.signal(t, syscall.SIGHUP)
+	p.await(t, `msg="Config reload complete"`)
 	p.stop(t, syscall.SIGTERM)
 }
 

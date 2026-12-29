@@ -198,6 +198,12 @@ package config
 // Load reads the bok section and the key file. path is the value of -config.
 // listenPort is Nebula's listen.port, 0 if it is dynamic or not set.
 func Load(path string, listenPort int) (*transport.Settings, error)
+
+// CheckPath refuses a -config that is neither a regular file nor a directory.
+func CheckPath(path string) error
+
+// HideKeys replaces everything that looks like a network key by bok1:(hidden).
+func HideKeys(text []byte) []byte
 ```
 
 `Load` has no side effects and keeps nothing. It returns either complete settings or an
@@ -641,8 +647,8 @@ the packet minus the local time, or the size of the step, positive if the clock 
 forward.
 
 No log line, error or status output contains a key, a part of one, a nonce or packet
-content. Fingerprints are allowed. The errors of the YAML decoder are an exception, see
-section 4.4.
+content. Fingerprints are allowed. Section 4.4 describes how keys in the wrong place are
+hidden.
 
 ## 4. Configuration
 
@@ -763,9 +769,10 @@ duplicate keys the user sees the message of Nebula's loader, for example
 `FILE: yaml: ...` or `open FILE: permission denied`.
 
 The YAML decoder quotes parts of the file in some errors, which can include a key that was
-put in the wrong place. Bok replaces everything after `bok1:` in its error output by
-`(hidden)`. This is not possible for the line that Nebula itself logs when it cannot read
-the files in a reload.
+put in the wrong place. All output of the program except that of `keygen` therefore passes
+`HideKeys`, which replaces everything after `bok1:` by `(hidden)`. This includes the log,
+and with it the messages of Nebula. Two gaps remain: a key without its prefix in an error of
+the decoder, and the reply to `reload` through Nebula's SSH server.
 
 ## 5. Program
 

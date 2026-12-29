@@ -1,12 +1,47 @@
 package main
 
 import (
+	"log/slog"
 	"net/netip"
 	"strings"
 	"testing"
 
+	"github.com/slackhq/nebula/config"
 	"github.com/tigrino/bok/internal/transport"
 )
+
+// TestHasStaticNames contains values that Nebula refuses, too.
+func TestHasStaticNames(t *testing.T) {
+	for text, want := range map[string]bool{
+		`a: 1`:                  false,
+		`static_host_map:`:      false,
+		`static_host_map: {}`:   false,
+		`static_host_map: text`: false,
+		`static_host_map: [node.example.com:4000]`:                                      false,
+		`static_host_map: {10.99.0.2: []}`:                                              false,
+		`static_host_map: {10.99.0.2: ["203.0.113.10:4000"]}`:                           false,
+		`static_host_map: {10.99.0.2: "203.0.113.10:4000"}`:                             false,
+		`static_host_map: {10.99.0.2: ["[2001:db8::10]:4000"]}`:                         false,
+		`static_host_map: {10.99.0.2: ["[fe80::1%eth0]:4000"]}`:                         false,
+		`static_host_map: {10.99.0.2: ["node.example.com:4000"]}`:                       true,
+		`static_host_map: {10.99.0.2: "node.example.com:4000"}`:                         true,
+		`static_host_map: {10.99.0.2: ["203.0.113.10:4000", "node.example.com:4000"]}`:  true,
+		`static_host_map: {10.99.0.2: ["203.0.113.10:4000"], 10.99.0.3: ["node:4000"]}`: true,
+		`static_host_map: {10.99.0.2: [node.example.com]}`:                              true,
+		`static_host_map: {10.99.0.2: ["2001:db8::10"]}`:                                true,
+		`static_host_map: {10.99.0.2: [5]}`:                                             true,
+		`static_host_map: {10.99.0.2: }`:                                                true,
+		`static_host_map: {10.99.0.2: [[a]]}`:                                           true,
+	} {
+		c := config.NewC(slog.New(slog.DiscardHandler))
+		if err := c.LoadString(text); err != nil {
+			t.Fatal(err)
+		}
+		if got := hasStaticNames(c); got != want {
+			t.Errorf("%s: %v, want %v", text, got, want)
+		}
+	}
+}
 
 func TestPrintStatus(t *testing.T) {
 	s := nodeStatus{"1.0 (nebula 1.12.0)", transport.Status{

@@ -45,6 +45,24 @@ func main() {
 	os.Exit(run(os.Args[1:]))
 }
 
+// All output except that of keygen goes through these two. They hide keys that somebody
+// put into the wrong place of the configuration, because Nebula and the YAML decoder can
+// quote it in their messages.
+var (
+	stdout io.Writer = hidingWriter{os.Stdout}
+	stderr io.Writer = hidingWriter{os.Stderr}
+)
+
+// hidingWriter expects whole lines or messages in each call.
+type hidingWriter struct{ w io.Writer }
+
+func (h hidingWriter) Write(p []byte) (int, error) {
+	if _, err := h.w.Write(bokconfig.HideKeys(p)); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
 func run(args []string) int {
 	fs := flag.NewFlagSet("bok", flag.ContinueOnError)
 	// Errors are printed by usageError, help by the case for ErrHelp.
@@ -53,14 +71,14 @@ func run(args []string) int {
 	test := fs.Bool("test", false, "")
 	printVersion := fs.Bool("version", false, "")
 	if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
-		fmt.Print(usage)
+		fmt.Fprint(stdout, usage)
 		return 0
 	} else if err != nil {
 		return usageError("%s", err)
 	}
 
 	if *printVersion {
-		fmt.Println("bok " + fullVersion())
+		fmt.Fprintln(stdout, "bok "+fullVersion())
 		return 0
 	}
 	// Ignoring an unknown word would start a node, for example after "bok clt".
@@ -81,20 +99,20 @@ func run(args []string) int {
 
 // fail reports an error on stderr and returns the exit code for it.
 func fail(err error) int {
-	fmt.Fprintf(os.Stderr, "bok: %s\n", err)
+	fmt.Fprintf(stderr, "bok: %s\n", err)
 	return 1
 }
 
 func usageError(format string, args ...any) int {
 	code := fail(fmt.Errorf(format, args...))
-	fmt.Fprintln(os.Stderr, `Run "bok -help" for the usage.`)
+	fmt.Fprintln(stderr, `Run "bok -help" for the usage.`)
 	return code
 }
 
 func keygen() int {
 	var secret [codec.KeyLen]byte
 	rand.Read(secret[:]) // never returns an error
-	if _, err := fmt.Println(codec.EncodeKey(secret)); err != nil {
+	if _, err := fmt.Fprintln(os.Stdout, codec.EncodeKey(secret)); err != nil {
 		return fail(err)
 	}
 	return 0
@@ -120,7 +138,10 @@ func node(path string, test bool) int {
 			return fail(err)
 		}
 	}
-	l := logging.NewLogger(os.Stdout)
+	if err := bokconfig.CheckPath(path); err != nil {
+		return fail(err)
+	}
+	l := logging.NewLogger(stdout)
 	c := config.NewC(l)
 	if err := c.Load(path); err != nil {
 		return fail(err)
@@ -172,8 +193,13 @@ func node(path string, test bool) int {
 	local := localapi.Wire(ctrl.Context(), l, c, ctrl.Commands(), ctrl.InfoHandler())
 	go ctrl.ShutdownBlock()
 	notifyReady(l)
+	return finish(l, ctrl.Wait, local)
+}
 
-	err = ctrl.Wait()
+// finish waits for the end of the node and returns the exit code. Nebula also removes the
+// sockets when it stops, but only in the background, and the process could end first.
+func finish(l *slog.Logger, wait func() error, local *localapi.Endpoints) int {
+	err := wait()
 	local.Stop()
 	if err != nil {
 		l.Error("Stopped because of a fatal error", "error", err)

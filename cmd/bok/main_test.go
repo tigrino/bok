@@ -298,6 +298,49 @@ func TestConfigErrors(t *testing.T) {
 	}
 }
 
+// TestNoKeyInOutput puts a key where Nebula or the YAML decoder quotes it.
+func TestNoKeyInOutput(t *testing.T) {
+	n := newTestNode(t)
+	texts, _ := n.writeKeys(1)
+	const hidden = "bok1:(hidden)"
+	for _, c := range []string{
+		"KEY",
+		"bok: {key_file: {{ KEY }}}",
+		"bok: {key_file: {{ SPACED }}}",
+		"bok: {KEY: 1, KEY: 2}",
+		"KEY: 1\nKEY: 2",
+		"bok: {key_file: !!int KEY}",
+	} {
+		t.Run(c, func(t *testing.T) {
+			n.write("config.yml", strings.NewReplacer("KEY", texts[0],
+				"SPACED", strings.Replace(texts[0], ":", ": ", 1)).Replace(c))
+			for _, args := range [][]string{{"-config", n.config}, {"-test", "-config", n.config}, {"ctl", "-config", n.config, "help"}} {
+				stdout, stderr, code := bok(t, args...)
+				if code != 1 || stdout != "" || !strings.HasPrefix(stderr, "bok: "+n.config+": yaml: ") &&
+					!strings.HasPrefix(stderr, "bok: yaml: ") {
+					t.Errorf("%q: exit code %d, or an unexpected output", args[0], code)
+				}
+				if !strings.Contains(stderr, hidden) {
+					t.Errorf("%q: nothing is hidden, so this case tests nothing", args[0])
+				}
+				if strings.Contains(strings.ReplaceAll(stderr, hidden, ""), "bok1:") || strings.Contains(stderr, texts[0][5:]) {
+					t.Errorf("%q: the output contains a part of the key", args[0])
+				}
+			}
+		})
+	}
+
+	// The configuration that -test prints, and an unknown command.
+	n.write("config.yml", n.section("")+n.base("port: 0", "{}")+"other: "+texts[0]+"\n")
+	stdout, _, code := bok(t, "-test", "-config", n.config)
+	if code != 0 || !strings.Contains(stdout, "other: "+hidden) || strings.Contains(stdout, texts[0]) {
+		t.Errorf("-test: exit code %d, or the key is not hidden", code)
+	}
+	if _, stderr, _ := bok(t, texts[0]); !strings.Contains(stderr, hidden) || strings.Contains(stderr, texts[0]) {
+		t.Error("unknown command: the key is not hidden")
+	}
+}
+
 func TestConfigTest(t *testing.T) {
 	n := newTestNode(t)
 	texts, fingerprints := n.writeKeys(2)
@@ -341,6 +384,7 @@ func TestWarnings(t *testing.T) {
 		port   = "listen.port 4242 is known as the port of Nebula, use another one"
 		send   = `listen.send_recv_error is not \"always\", recovery after a crash takes longer`
 		accept = `listen.accept_recv_error is not \"always\", recovery after a crash takes longer`
+		names  = "static_host_map contains host names, their DNS queries are not disguised"
 	)
 	n := newTestNode(t)
 	n.writeKeys(1)
@@ -357,6 +401,8 @@ func TestWarnings(t *testing.T) {
 		"never":                     {listen: "port: 1, send_recv_error: never, accept_recv_error: never", want: []string{send, accept}},
 		"private":                   {listen: "port: 1, send_recv_error: private, accept_recv_error: private", want: []string{send, accept}},
 		"false":                     {listen: "port: 1, send_recv_error: false, accept_recv_error: 'no'", want: []string{send, accept}},
+		"static addresses":          {listen: "port: 1", others: `static_host_map: {10.99.0.2: ["203.0.113.10:4000", "[2001:db8::10]:4000"], 10.99.0.3: "203.0.113.11:4000"}`},
+		"static name":               {listen: "port: 1", others: `static_host_map: {10.99.0.2: ["203.0.113.10:4000", "localhost:4000"]}`, want: []string{names}},
 		"like always":               {listen: "port: 1, send_recv_error: true, accept_recv_error: other"},
 	} {
 		t.Run(name, func(t *testing.T) {

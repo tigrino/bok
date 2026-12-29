@@ -17,38 +17,78 @@ import (
 // findSection returns the bok section and the file that contains it. Nebula merges its
 // files, which can hide a broken section behind a valid one and ignores a later 0 or
 // empty list. Bok reads the files itself for this reason, and accepts only one section.
-func findSection(path string) (file string, node yaml.Node, err error) {
+func findSection(path string) (*section, error) {
+	if err := CheckPath(path); err != nil {
+		return nil, err
+	}
 	files, err := configFiles(path, true)
 	if err != nil {
-		return "", yaml.Node{}, err
+		return nil, err
 	}
 	if len(files) == 0 {
-		return "", yaml.Node{}, fmt.Errorf("no config files found at %s", path)
+		return nil, fmt.Errorf("no config files found at %s", path)
 	}
 	slices.Sort(files)
 
 	var found []string
+	var root *section
+	var seen []fs.FileInfo
 	for _, f := range files {
-		text, err := os.ReadFile(f)
+		// Symbolic links can give a file several names.
+		if info, err := os.Stat(f); err == nil {
+			if slices.ContainsFunc(seen, func(s fs.FileInfo) bool { return os.SameFile(s, info) }) {
+				continue
+			}
+			seen = append(seen, info)
+		}
+		r, err := readFile(f)
 		if err != nil {
-			return "", yaml.Node{}, fmt.Errorf("%s: %w", f, reason(err))
+			return nil, err
 		}
-		var root map[string]yaml.Node
-		if err := yaml.Unmarshal(text, &root); err != nil {
-			return "", yaml.Node{}, fmt.Errorf("%s: %w", f, err)
-		}
-		if n, ok := root["bok"]; ok {
+		if _, ok := r.options["bok"]; ok {
 			found = append(found, f)
-			node = n
+			root = r
 		}
 	}
 	switch len(found) {
 	case 0:
-		return "", yaml.Node{}, fmt.Errorf("no bok section in %s", path)
+		return nil, fmt.Errorf("no bok section in %s", path)
 	case 1:
-		return found[0], node, nil
+		return root.subsection("bok")
 	}
-	return "", yaml.Node{}, fmt.Errorf("bok section in more than one file: %s", strings.Join(found, ", "))
+	return nil, fmt.Errorf("bok section in more than one file: %s", strings.Join(found, ", "))
+}
+
+// CheckPath refuses a pipe or a device as the value of -config. It has to be called before
+// Nebula reads the path, because the second reader of a pipe finds nothing or waits
+// forever. A missing path is not reported here.
+func CheckPath(path string) error {
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() || info.Mode().IsRegular() {
+		return nil
+	}
+	return fmt.Errorf("%s: not a regular file or directory", path)
+}
+
+// readFile returns the whole file as a section without a name.
+func readFile(path string) (*section, error) {
+	text, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, reason(err))
+	}
+	root := &section{file: path}
+	var document yaml.Node
+	if err := yaml.Unmarshal(text, &document); err != nil {
+		return nil, root.yamlError(err)
+	}
+	if document.IsZero() {
+		return root, nil // empty file
+	}
+	root.node = *document.Content[0]
+	if err := root.node.Decode(&root.options); err != nil {
+		return nil, root.yamlError(err)
+	}
+	return root, nil
 }
 
 // configFiles selects files by the rules of Nebula's config.C. Both must read the same
@@ -98,31 +138,42 @@ func reason(err error) error {
 type section struct {
 	file    string
 	name    string
-	line    int
+	line    int // of the name
+	node    yaml.Node
 	options map[string]yaml.Node
-}
-
-func newSection(file, name string, n yaml.Node) (*section, error) {
-	n = target(n)
-	s := &section{file: file, name: name, line: n.Line}
-	if n.Kind != yaml.MappingNode || n.ShortTag() != "!!map" {
-		return nil, s.errorAt(n.Line, "", "must be a mapping")
-	}
-	// Decoding applies merge keys and rejects duplicates.
-	if err := n.Decode(&s.options); err != nil {
-		return nil, fmt.Errorf("%s: %w", file, err)
-	}
-	return s, nil
 }
 
 // subsection returns a section without options if there is none called name.
 func (s *section) subsection(name string) (*section, error) {
-	full := s.name + "." + name
+	sub := &section{file: s.file, name: strings.TrimPrefix(s.name+"."+name, "."), line: s.lineOf(name)}
 	n, ok := s.options[name]
 	if !ok {
-		return &section{file: s.file, name: full}, nil
+		return sub, nil
 	}
-	return newSection(s.file, full, n)
+	sub.node = target(n)
+	if sub.node.Kind != yaml.MappingNode || sub.node.ShortTag() != "!!map" {
+		return nil, sub.errorAt(sub.node.Line, "", "must be a mapping")
+	}
+	// Decoding applies merge keys and rejects duplicates.
+	if err := sub.node.Decode(&sub.options); err != nil {
+		return nil, sub.yamlError(err)
+	}
+	return sub, nil
+}
+
+// lineOf returns the line of the name of an option. If a merge key added the option, it
+// returns the line of the value instead.
+func (s *section) lineOf(option string) int {
+	for i := 0; i < len(s.node.Content); i += 2 {
+		if s.node.Content[i].Value == option {
+			return s.node.Content[i].Line
+		}
+	}
+	return s.options[option].Line
+}
+
+func (s *section) yamlError(err error) error {
+	return fmt.Errorf("%s: %s", s.file, HideKeys([]byte(err.Error())))
 }
 
 // errorAt describes a problem with an option, or with the section itself if option is
@@ -169,7 +220,7 @@ func checkNames(bok, junk *section) error {
 		return cmp.Compare(a.section.name+"."+a.name, b.section.name+"."+b.name)
 	})
 
-	line := first.section.options[first.name].Line
+	line := first.section.lineOf(first.name)
 	if !printableName.MatchString(first.name) {
 		return bok.errorAt(line, "", "unknown option")
 	}

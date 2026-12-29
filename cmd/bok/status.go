@@ -5,6 +5,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"net"
 	"net/netip"
 	"slices"
 
@@ -88,6 +89,30 @@ func logWarnings(l *slog.Logger, c *config.C, s *transport.Settings) {
 			l.Warn(option + ` is not "always", recovery after a crash takes longer`)
 		}
 	}
+	if hasStaticNames(c) {
+		l.Warn("static_host_map contains host names, their DNS queries are not disguised")
+	}
+}
+
+// hasStaticNames reads static_host_map as Nebula does, where a value can also be a single
+// address without a list.
+func hasStaticNames(c *config.C) bool {
+	for _, value := range c.GetMap("static_host_map", nil) {
+		list, ok := value.([]any)
+		if !ok {
+			list = []any{value}
+		}
+		for _, v := range list {
+			host, _, err := net.SplitHostPort(fmt.Sprint(v))
+			if err != nil {
+				return true
+			}
+			if _, err := netip.ParseAddr(host); err != nil {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // isAlways reads a recv_error option as Nebula does.

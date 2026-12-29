@@ -16,11 +16,7 @@ import (
 // An error never contains the value of an option, because it could be a key that was
 // put in the wrong place.
 func Load(path string, listenPort int) (*transport.Settings, error) {
-	file, node, err := findSection(path)
-	if err != nil {
-		return nil, err
-	}
-	bok, err := newSection(file, "bok", node)
+	bok, err := findSection(path)
 	if err != nil {
 		return nil, err
 	}
@@ -71,7 +67,10 @@ func (s *section) keyFile() (string, error) {
 	if !isText(n) {
 		return "", s.errorAt(n.Line, "key_file", "must be a string")
 	}
-	if !filepath.IsAbs(n.Value) {
+	// A key without its prefix can begin with a slash. Taken as a path, it would appear in
+	// the error about the missing file.
+	_, err := codec.DecodeKey("bok1:" + n.Value)
+	if err == nil || !filepath.IsAbs(n.Value) {
 		return "", s.errorAt(n.Line, "key_file", "must be an absolute path")
 	}
 	return n.Value, nil

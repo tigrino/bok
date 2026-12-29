@@ -7,7 +7,6 @@ import (
 	"io"
 	"log/slog"
 	"maps"
-	"os"
 	"strings"
 
 	"github.com/slackhq/nebula/commands"
@@ -36,12 +35,12 @@ func ctl(configPath string, args []string) int {
 	socket := fs.String(commands.FlagSocket, "", "")
 	line, err := splitLine(fs, args)
 	if errors.Is(err, flag.ErrHelp) {
-		fmt.Print(ctlUsage)
+		fmt.Fprint(stdout, ctlUsage)
 		return 0
 	}
 	if err != nil {
 		code := fail(err)
-		fmt.Fprintln(os.Stderr, `Run "bok ctl -h" for the usage.`)
+		fmt.Fprintln(stderr, `Run "bok ctl -h" for the usage.`)
 		return code
 	}
 	if len(line) == 0 {
@@ -54,9 +53,9 @@ func ctl(configPath string, args []string) int {
 		}
 	}
 	client := &localapi.Client{Path: *socket}
-	out, err := client.InvokeLine(line, "bok ctl", os.Stdout)
+	out, err := client.InvokeLine(line, "bok ctl", stdout)
 	if out != "" {
-		fmt.Println(strings.TrimSuffix(out, "\n"))
+		fmt.Fprintln(stdout, strings.TrimSuffix(out, "\n"))
 	}
 	if err == nil {
 		return 0
@@ -66,7 +65,7 @@ func ctl(configPath string, args []string) int {
 	case out != "":
 		// The output is the refusal in JSON.
 	case errors.As(err, &refused):
-		fmt.Fprintln(os.Stderr, strings.TrimSuffix(refused.Msg, "\n"))
+		fmt.Fprintln(stderr, strings.TrimSuffix(refused.Msg, "\n"))
 	default:
 		return fail(err)
 	}
@@ -106,13 +105,19 @@ func splitLine(fs *flag.FlagSet, args []string) ([]string, error) {
 
 // configuredSocket returns the control socket that a node with this configuration uses.
 func configuredSocket(path string) (string, error) {
-	named := path != ""
-	if !named {
-		var err error
-		if path, err = defaultConfigPath(); err != nil {
-			return defaultSocketPath, nil
-		}
+	if path != "" {
+		return socketFrom(path, true)
 	}
+	path, err := defaultConfigPath()
+	if err != nil {
+		return defaultSocketPath, nil
+	}
+	return socketFrom(path, false)
+}
+
+// socketFrom reads the control socket from a configuration. named is true if the user
+// asked for this one.
+func socketFrom(path string, named bool) (string, error) {
 	// Loading writes log lines that belong to the node and not into the output of ctl.
 	c := config.NewC(slog.New(slog.DiscardHandler))
 	if err := c.Load(path); err != nil {

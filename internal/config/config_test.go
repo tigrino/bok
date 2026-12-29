@@ -194,11 +194,19 @@ func TestOptionErrors(t *testing.T) {
 		{head + "  junk: {key-file: 1}\n", "3: bok: unknown option"},
 		{head + "  '': 1\n", "3: bok: unknown option"},
 
+		// The line of the name and not of the value or of the first option.
+		{"bok:\n\n  junk:\n    count_min: 5\n", "1: bok.key_file: missing"},
+		{head + "  junk:\n\n    count_min: 6\n", "3: bok.junk: count_min is above count_max"},
+		{head + "  junk:\n    size_max: 60\n", "3: bok.junk: size_min is above size_max"},
+		{head + "  other:\n    - 1\n", "3: bok.other: unknown option"},
+		{head + "  junk:\n    other:\n      a: 1\n", "4: bok.junk.other: unknown option"},
+		{"a: &a\n  other: 1\nbok:\n  <<: *a\n", "2: bok.other: unknown option"},
+
 		// The order of the checks.
 		{"bok:\n  zeta: 1\n  junk: {b: 1}\n  alpha: 1\n", "4: bok.alpha: unknown option"},
 		{"bok:\n  zeta: 1\n  junk: {b: 1}\n", "3: bok.junk.b: unknown option"},
 		{"bok:\n  junk: 5\n  zeta: 1\n", "3: bok.zeta: unknown option"},
-		{"bok:\n  junk: 5\n  padding_max: x\n", "2: bok.key_file: missing"},
+		{"bok:\n  junk: 5\n  padding_max: x\n", "1: bok.key_file: missing"},
 		{head + "  junk: 5\n  padding_max: x\n  max_datagram: x\n", "5: bok.max_datagram: must be an integer"},
 		{head + "  junk: 5\n  padding_max: x\n", "4: bok.padding_max: must be an integer"},
 		{"bok:\n  key_file: /nowhere\n  junk: 5\n", "3: bok.junk: must be a mapping"},
@@ -319,7 +327,8 @@ func TestFiles(t *testing.T) {
 	wantError(t, err, "no config files found at "+base)
 	loads(other)
 
-	write(t, filepath.Join(base, "10.yml"), "")
+	write(t, filepath.Join(base, "05.yml"), "")
+	write(t, filepath.Join(base, "10.yml"), "# only a comment\n")
 	write(t, filepath.Join(base, "20.yaml"), "listen: {port: 5}\n")
 	_, err = Load(base, 0)
 	wantError(t, err, "no bok section in "+base)
@@ -340,14 +349,23 @@ func TestFiles(t *testing.T) {
 	symlink(t, linked, filepath.Join(base, "50.yml"))
 	loads(base)
 
-	// Paths in errors are absolute, and the files are read in the order of their names.
+	// Paths in errors are absolute.
 	t.Chdir(dir)
-	write(t, filepath.Join(base, "sub", "05.yml"), "a: [\n")
-	write(t, filepath.Join(base, "15.yml"), "a: [\n")
+	broken := write(t, filepath.Join(base, "15.yml"), "a: [\n")
 	_, err = Load("conf", 0)
-	if err == nil || !strings.HasPrefix(err.Error(), filepath.Join(base, "15.yml")+": yaml: ") {
+	if err == nil || !strings.HasPrefix(err.Error(), broken+": yaml: ") {
 		t.Errorf("error %v", err)
 	}
+}
+
+// TestFileOrder uses names for which the order of the paths, which Nebula follows, differs
+// from the order in which the directories are searched.
+func TestFileOrder(t *testing.T) {
+	dir := t.TempDir()
+	second := write(t, filepath.Join(dir, "a", "x.yml"), "bok:\n")
+	first := write(t, filepath.Join(dir, "a.yml"), "bok:\n")
+	_, err := Load(dir, 0)
+	wantError(t, err, "bok section in more than one file: "+first+", "+second)
 }
 
 func TestUnreadable(t *testing.T) {
@@ -381,9 +399,15 @@ func TestUnreadable(t *testing.T) {
 
 // TestNoKeyInErrors puts a key into every place where somebody could paste it.
 func TestNoKeyInErrors(t *testing.T) {
-	text, _ := newKey(t)
+	var random [codec.KeyLen]byte
+	rand.Read(random[:])
+	random[0] = 0
+	text := codec.EncodeKey(random)
 	secret := strings.TrimPrefix(text, "bok1:")
-	for _, key := range []string{text, secret, strings.ToLower(secret)} {
+	// This one begins with a slash, like an absolute path.
+	random[0] = 0xff
+	slash := strings.TrimPrefix(codec.EncodeKey(random), "bok1:")
+	for _, key := range []string{text, secret, strings.ToLower(secret), slash} {
 		for _, content := range []string{
 			"bok: '%s'",
 			"bok: ['%s']",
@@ -398,13 +422,79 @@ func TestNoKeyInErrors(t *testing.T) {
 			"bok: {key_file: KEYS, junk: '%s'}",
 			"bok: {key_file: KEYS, junk: {'%s': 1}}",
 			"bok: {key_file: KEYS, junk: {count_min: '%s'}}",
+			// The decoder quotes the first characters of a value, and other texts in full.
+			"%s",
+			"bok: {%[1]s: 1, %[1]s: 2}",
+			"%[1]s: 1\n%[1]s: 2",
+			"bok: {key_file: KEYS, junk: {%[1]s: 1, %[1]s: 2}}",
+			"bok: {{ %s }: 1}",
+			"bok: {key_file: {{ %s }}}",
 		} {
 			_, err, _ := load(t, fmt.Sprintf(content, key), 0)
 			if err == nil {
 				t.Errorf("%s: no error", content)
-			} else if strings.Contains(err.Error(), key) || strings.Contains(err.Error(), key[5:20]) {
+			} else if contains(err.Error(), key, text) {
 				t.Errorf("%s: the error contains the key", content)
 			}
+		}
+	}
+}
+
+// TestFileWithSeveralNames uses the links that Kubernetes creates for a mounted file.
+func TestFileWithSeveralNames(t *testing.T) {
+	text, _ := newKey(t)
+	dir := t.TempDir()
+	base := filepath.Join(dir, "conf")
+	section := "bok: {key_file: " + write(t, filepath.Join(dir, "keys"), text) + "}\n"
+	first := write(t, filepath.Join(base, "..2026_01", "config.yml"), section)
+	symlink(t, "..2026_01", filepath.Join(base, "..data"))
+	symlink(t, filepath.Join("..data", "config.yml"), filepath.Join(base, "config.yml"))
+	if _, err := Load(base, 0); err != nil {
+		t.Error(err)
+	}
+	// A copy is another file.
+	second := write(t, filepath.Join(base, "copy.yml"), section)
+	_, err := Load(base, 0)
+	wantError(t, err, "bok section in more than one file: "+first+", "+second)
+}
+
+func TestDeviceAsConfig(t *testing.T) {
+	if info, err := os.Stat(os.DevNull); err != nil || info.Mode().IsRegular() {
+		t.Skip("no device here")
+	}
+	_, err := Load(os.DevNull, 0)
+	wantError(t, err, os.DevNull+": not a regular file or directory")
+}
+
+// contains tells whether message shows a part of key. With the prefix, one character is
+// too much. Without it nothing distinguishes a key from other text, so the texts of the
+// YAML decoder may contain it.
+func contains(message, key, prefixed string) bool {
+	if key == prefixed {
+		return strings.Contains(message, key[:len("bok1:")+1])
+	}
+	return strings.Contains(message, key[:20]) && !strings.Contains(message, "yaml: ")
+}
+
+func TestHideKeys(t *testing.T) {
+	key, _ := newKey(t)
+	secret := strings.TrimPrefix(key, "bok1:")
+	const hidden = "bok1:(hidden)"
+	for text, want := range map[string]string{
+		"":                                   "",
+		"not a bok1 key":                     "not a bok1 key",
+		key:                                  hidden,
+		"a " + key + " b " + key + "\n":      "a " + hidden + " b " + hidden + "\n",
+		"str `" + key[:7] + "...` into":      "str `" + hidden + "...` into",
+		`{"` + key + `":interface {}(nil)}`:  `{"` + hidden + `":interface {}(nil)}`,
+		`{\"` + key + `\":interface {}(nil)`: `{\"` + hidden + `\":interface {}(nil)`,
+		`{"bok1":"` + secret + `"}`:          `{"` + hidden + `"}`,
+		`{\"bok1\":\"` + secret + `\"}`:      `{\"` + hidden + `\"}`,
+		"bok1: " + secret + "\nnext":         hidden + "\nnext",
+		"bok1:-_" + secret:                   hidden,
+	} {
+		if got := string(HideKeys([]byte(text))); got != want {
+			t.Errorf("%q\nbecomes %q\nwant    %q", text, got, want)
 		}
 	}
 }
