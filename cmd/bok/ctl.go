@@ -135,7 +135,7 @@ func socketFrom(path string, named bool) (string, error) {
 	if !localapi.ControlEnabled(c) {
 		return "", fmt.Errorf("the control socket is disabled in %s by %s", path, localapi.CtlEnabledKey)
 	}
-	setDefaultSocket(c)
+	prepare(c)
 	return localapi.SocketPathFromConfig(c)
 }
 

@@ -234,6 +234,10 @@ func Clean(text []byte) []byte
 // HideKeys is the first part of Clean, CheckPath belongs to section 4.1.
 func HideKeys(text []byte) []byte
 func CheckPath(path string) error
+
+// HideSecrets returns a copy of the settings of Nebula without the keys that somebody has
+// put into the wrong option.
+func HideSecrets(settings map[string]any) map[string]any
 ```
 
 ```go
@@ -919,6 +923,12 @@ their own, before other PEM blocks are recognised. Otherwise a damaged block of 
 could hide the beginning of a private key. All other PEM blocks and SSH public keys
 (`AAAA...`) stay unchanged. This includes the log, and with it the messages of Nebula.
 
+The filter alone is not enough. Nebula splits some values, for example at a slash, or changes
+them to lower case before it quotes them, and the parts no longer look like a key. Program and
+library therefore replace misplaced keys in the settings with `HideSecrets` before Nebula sees
+them, at the start and in every reload. `pki.ca`, `pki.cert`, `pki.key` and `sshd.host_key` stay
+as they are.
+
 Not hidden are a key wrapped over several lines or in `!!binary`, up to 7 characters of a key
 without prefix in an error of the decoder, a network key inside a PEM block of another kind,
 the first half of the 64 bytes of a CA key without its PEM lines, the reply to `reload`
@@ -973,8 +983,8 @@ command and the statistics show it.
 Steps 2 to 9 use package `node`, except for loading the files and the control socket.
 
 1. Parse the command line.
-2. Create Nebula's logger on stdout, load the configuration with `config.C.Load`, apply the
-   `logging` section.
+2. Create Nebula's logger on stdout, load the configuration with `config.C.Load`, hide
+   misplaced keys (section 4.4), apply the `logging` section.
 3. `bokconfig.Load` with `listen.port`.
 4. Set the default control socket (section 5.5).
 5. Create the `Transport` with `metrics.DefaultRegistry` and set `udp.WrapListener` to its
@@ -1004,8 +1014,8 @@ SIGHUP, `bok ctl reload` and the `reload` command of Nebula's SSH server all cal
 their registration. Bok's callback comes before all of Nebula's and those of `localapi`.
 It does this:
 
-1. Call `Prepare`. In the program it sets the default control socket again, because the
-   settings are new.
+1. Call `Prepare`. In the program it hides misplaced keys (section 4.4) and sets the default
+   control socket again, because the settings are new.
 2. Apply the `logging` section.
 3. Check the values of section 5.9 and restore the previous ones where necessary.
 4. Call `Load`, in the program `bokconfig.Load` with the original path and the new
@@ -1979,7 +1989,7 @@ log.
 2. `ParseSection`, then `config.C.LoadString` into a new `config.C`. Errors have the form
    of section 4.4 with `config` instead of the file: `config:7: bok.junk: must be a mapping`,
    `no bok section in config`, also for an empty text.
-3. The options from `pki` are set. Sections are removed and values checked as in section 12.7.
+3. The options from `pki` are set. Misplaced keys are hidden (section 4.4). Sections are removed and values checked as in section 12.7.
    Then `CheckValues`.
 4. `ParseKeys`. Errors have the form `keys: line 2: not a bok1 key`, otherwise as for a key file.
 5. The certificates, in the order `ca`, `cert`, `key`. Each option must be a text that contains
@@ -1990,7 +2000,7 @@ log.
    certificate with `VerifyCertificate` against the pool and the block list, the private key
    with `VerifyPrivateKey`. If there are certificates of both versions, both are checked.
 6. `tun.unsafe_routes` and `tun.routes`: a device from `overlay.NewFdDeviceFromConfig` with
-   `/dev/null` is created and closed. Nebula checks the routes there and nowhere else before the
+   an eventfd, which needs no access to files, is created and closed. Nebula checks the routes there and nowhere else before the
    start. The routes for the result are then read from the checked list.
 
 `Check` and `Reload` then call `nebula.Main` in test mode with a logger that discards
@@ -2030,6 +2040,7 @@ Errors in addition to those of the program, all with the code `config`:
 | `listen.host: must be an address, not a name` | Nebula resolves it during the start without a time limit |
 | `config: larger than 4 MiB when its aliases are expanded` | Nebula writes the configuration as text to check it. 80 KB of YAML with many aliases took 1.4 GB |
 | `lighthouse.advertise_addrs: entry N is not address:port` | the same, also in a reload |
+| `firewall: the port ranges of all rules contain more than 65536 ports, use "any"` | Nebula keeps an entry of 0.7 to 2 KB for each port. Both directions count together, and a rule with `ca_name` and `ca_sha` counts twice |
 | `tun.mtu: must be at least 576` | |
 
 `listen.host` may have the value `[::]`, as in Nebula. Names in `static_host_map` are allowed with
@@ -2104,6 +2115,7 @@ the end of a node. Nothing in the library reads it.
 ### 12.12 What the app has to do
 
 - run the library in a process of its own, since a panic ends the process
+- `bok_check` needs neither files nor sockets, so it can run in an isolated process
 - exclude itself from the VPN. The library does not protect its socket
 - create the tun device with the result of `bok_check` and pass it with `detachFd()`
 - keep one thread in `bok_wait`, and call `bok_rebind` when the network changes

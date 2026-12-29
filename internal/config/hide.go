@@ -12,8 +12,9 @@ import (
 var privateKey = regexp.MustCompile(`(?s)-*BEGIN [A-Za-z0-9 ]*PRIVATE KEY.*?(-----END [A-Za-z0-9 ]*PRIVATE KEY-----|\z)`)
 
 // keyText matches a network key or its beginning. The decoder turns "bok1: KEY" into a
-// mapping, and a log line contains its quotes in escaped form.
-var keyText = regexp.MustCompile(`bok1[\\"' ]*:[\\"' ]*[A-Za-z0-9+/=_-]*`)
+// mapping, and a log line contains its quotes in escaped form. A key that was hidden before
+// stays as it is.
+var keyText = regexp.MustCompile(`bok1[\\"' ]*:[\\"' ]*(\(hidden\)|[A-Za-z0-9+/=_-]*)`)
 
 // bareKey matches a key without its prefix, which appears where Nebula has split the text
 // at the colon. The first two alternatives match texts that can contain the same form but
@@ -21,6 +22,8 @@ var keyText = regexp.MustCompile(`bok1[\\"' ]*:[\\"' ]*[A-Za-z0-9+/=_-]*`)
 var bareKey = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]+-----[A-Za-z0-9+/=\\\s]*-----END [A-Z0-9 ]+-----` +
 	`|AAAA[A-Za-z0-9+/]{60,}=*` +
 	`|[A-Za-z0-9+/]{43}=`)
+
+// A new expression also needs a text in mayContainKey.
 
 // HideKeys replaces private keys in PEM form and everything that looks like a network key
 // or, behind the prefix, like a part of one. The YAML decoder and Nebula quote the

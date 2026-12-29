@@ -51,9 +51,11 @@ func mtu(c *config.C) int {
 // creates the device. A number of routes that Nebula cannot handle also shows up here and
 // not after it has taken over the real descriptor.
 func checkRoutes(c *config.C, networks []netip.Prefix) error {
-	fd, err := unix.Open("/dev/null", unix.O_RDWR|unix.O_CLOEXEC, 0)
+	// Any descriptor will do, because nothing is read from it. This one needs no file, which
+	// a process without access to files could not open.
+	fd, err := unix.Eventfd(0, unix.EFD_CLOEXEC|unix.EFD_NONBLOCK)
 	if err != nil {
-		return coded(codeInternal, fmt.Errorf("/dev/null: %w", err))
+		return coded(codeInternal, fmt.Errorf("eventfd: %w", err))
 	}
 	device, err := overlay.NewFdDeviceFromConfig(&fd)(c, slog.New(slog.DiscardHandler), networks, 1)
 	if err != nil {

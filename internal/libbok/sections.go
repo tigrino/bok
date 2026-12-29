@@ -5,15 +5,12 @@ package libbok
 import (
 	"errors"
 	"fmt"
-	"maps"
 	"net"
 	"net/netip"
 	"strconv"
 	"strings"
 
 	"github.com/slackhq/nebula/config"
-
-	bokconfig "github.com/tigrino/bok/internal/config"
 )
 
 // maxExpanded limits the size of a configuration after its YAML aliases were expanded.
@@ -62,59 +59,6 @@ func expandedSize(value any, depth, limit int) int {
 		size += len(v)
 	}
 	return size
-}
-
-// hideSecrets replaces keys that somebody has put into the wrong option. The filter for the
-// output alone is not enough: Nebula splits some values, for example at a slash, or changes
-// them to lower case before it quotes them, and the parts no longer look like a key. The
-// options in pki that contain PEM texts stay as they are. Nebula does not quote them.
-func hideSecrets(c *config.C) {
-	pki := c.GetMap("pki", nil)
-	kept := make(map[string]any)
-	for _, name := range []string{"ca", "cert", "key"} {
-		if value, ok := pki[name]; ok {
-			kept[name] = value
-		}
-	}
-	c.Settings = withoutSecrets(c.Settings).(map[string]any)
-	if pki := c.GetMap("pki", nil); pki != nil {
-		maps.Copy(pki, kept)
-	}
-}
-
-func withoutSecrets(value any) any {
-	switch v := value.(type) {
-	case map[string]any:
-		m := make(map[string]any, len(v))
-		for key, inner := range v {
-			m[hideKeys(key)] = withoutSecrets(inner)
-		}
-		return m
-	case map[any]any:
-		m := make(map[any]any, len(v))
-		for key, inner := range v {
-			m[withoutSecrets(key)] = withoutSecrets(inner)
-		}
-		return m
-	case []any:
-		list := make([]any, len(v))
-		for i, inner := range v {
-			list[i] = withoutSecrets(inner)
-		}
-		return list
-	case string:
-		return hideKeys(v)
-	}
-	return value
-}
-
-func hideKeys(text string) string {
-	// Every key contains one of these. The filter is slow, and a block list can have
-	// thousands of entries.
-	if !strings.ContainsAny(text, "=: ") {
-		return text
-	}
-	return string(bokconfig.HideKeys([]byte(text)))
 }
 
 // removeSections takes out what would open a listener, change the system or is decided by
@@ -170,6 +114,9 @@ func checkValues(c *config.C) error {
 		if err != nil || !isAddr(host) {
 			return fmt.Errorf("lighthouse.advertise_addrs: entry %d is not address:port", i+1)
 		}
+	}
+	if tooManyPorts(c) {
+		return fmt.Errorf(`firewall: the port ranges of all rules contain more than %d ports, use "any"`, maxPorts)
 	}
 	// Android would not accept or could not use such a device.
 	if mtu(c) < 576 {

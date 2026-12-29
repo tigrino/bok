@@ -54,7 +54,7 @@ func check(a arguments) (*checked, error) {
 	for name, text := range pki {
 		node.SetOption(c, "pki."+name, text)
 	}
-	hideSecrets(c)
+	c.Settings = bokconfig.HideSecrets(c.Settings)
 	n := &checked{bok: bok, dnsSection: c.Get("dns")}
 	dns := readDNS(c)
 	n.warnings = removeSections(c)

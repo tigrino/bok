@@ -131,6 +131,7 @@ func runNode(path string, test bool) int {
 	if err := c.Load(path); err != nil {
 		return fail(err)
 	}
+	prepare(c) // before anything can quote a value in an error
 	n, err := node.New(node.Options{
 		Config:  c,
 		Log:     l,
@@ -139,7 +140,7 @@ func runNode(path string, test bool) int {
 		Load: func(c *config.C) (*transport.Settings, error) {
 			return bokconfig.Load(path, node.ListenPort(c))
 		},
-		Prepare: setDefaultSocket,
+		Prepare: prepare,
 	})
 	if err != nil {
 		return fail(err)
@@ -161,6 +162,13 @@ func runNode(path string, test bool) int {
 	go control.ShutdownBlock()
 	notifyReady(l)
 	return finish(l, control.Wait, local)
+}
+
+// prepare changes the configuration as it comes from the files, after each time that Nebula
+// has read them.
+func prepare(c *config.C) {
+	c.Settings = bokconfig.HideSecrets(c.Settings)
+	setDefaultSocket(c)
 }
 
 // finish waits for the end of the node and returns the exit code. Nebula also removes the
