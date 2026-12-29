@@ -8,7 +8,7 @@ import wire
 from harness import test
 from library import Host, authority, base_config, pki_texts, put, sign
 from test_config import awkward_key, hidden, in_every_option
-from values import CADENCE, LIBRARY_ROWS, ROUTINES, ROWS, TOO_SMALL_FOR_LIBRARY
+from values import CADENCE, LIBRARY_ROWS, REFUSED_BY_LIBRARY, ROUTINES, ROWS
 
 NULL = type(None)
 
@@ -30,7 +30,8 @@ def fields(t, value, expected, what):
 def version(t):
     """bok_version: exact fields, the versions of the program, one line"""
     v = Host(t).json("bok_version")
-    fields(t, v, {"bok": str, "nebula": str, "interface": int}, "bok_version")
+    fields(t, v, {"bok": str, "nebula": str, "interface": int, "enroll": int}, "bok_version")
+    t.equal(v["enroll"], 1, "version of the enrolment formats")
     t.equal(v["interface"], 1, "version of the interface")
     t.check(re.fullmatch(r"1\.\d+\.\d+\S*", v["nebula"]), f"version of Nebula: {v['nebula']}")
     t.check(v["bok"] and not v["bok"].startswith("v") and "nebula" not in v["bok"], f"version of Bok: {v['bok']}")
@@ -247,7 +248,7 @@ def check_values(t):
         for v in bad:
             t.equal(host.check(json.dumps(put(c, option, v)), keys, pki), {"code": "config", "error": f"{option}: {text}"}, f"{option}: {v}")
         for v in good:
-            if v in TOO_SMALL_FOR_LIBRARY.get(option, ()):
+            if v in REFUSED_BY_LIBRARY.get(option, ()):
                 continue
             r = host.check(json.dumps(put(c, option, v)), keys, pki)
             t.check("error" not in r, f"{option}: {v} is accepted: {r}")
@@ -261,8 +262,8 @@ def check_values(t):
     names = put(c, "static_host_map", {"10.99.0.10": ["node.example.com:23817"]})
     t.equal(host.check(json.dumps(put(names, option, bad[0])), keys, pki), {"code": "config", "error": f"{option}: {text}"}, option)
     t.check("error" not in host.check(json.dumps(put(names, option, good[0])), keys, pki), f"{option}: {good[0]} is accepted")
-    t.equal(host.check(json.dumps(put(names, option, "999ms")), keys, pki), {"code": "config", "error": f"{option}: must be at least 1s"}, "999ms")
-    t.check("error" not in host.check(json.dumps(put(names, option, "1s")), keys, pki), f"{option}: 1s is accepted")
+    t.equal(host.check(json.dumps(put(names, option, "9999ms")), keys, pki), {"code": "config", "error": f"{option}: must be at least 10s"}, "9999ms")
+    t.check("error" not in host.check(json.dumps(put(names, option, "10s")), keys, pki), f"{option}: 10s is accepted")
     t.check("error" not in host.check(json.dumps(put(c, option, "1ms")), keys, pki), f"{option}: 1ms without names is accepted")
     t.check("error" not in host.check(json.dumps(put(c, option, bad[0])), keys, pki), f"{option} without names does no harm")
     # The library ignores statistics, the disabled device and the number of routines.
@@ -466,11 +467,20 @@ def value_limits(t):
     def hosts(*counts, name="192.0.2.{}:{}"):
         return {**c, "static_host_map": {"10.99.0.10": ["192.0.2.10:23817"], **{
             f"10.99.0.{20 + i}": [name.format(i + 1, 1000 + j) for j in range(n)] for i, n in enumerate(counts)}}}
-    check("64 addresses for one host", hosts(64, 64))
+    # The lighthouse has one more address in this configuration.
+    many, names = "static_host_map: more than 256 addresses in total", "h{}-{}.example.com:5"
+    check("64 addresses for one host, 256 in total", hosts(64, 64, 64, 63))
+    check("257 addresses in total", hosts(64, 64, 64, 64), many)
+    check("257 addresses of as many hosts", {**c, "static_host_map": {f"10.99.{i // 250}.{i % 250 + 1}": ["192.0.2.1:5"] for i in range(257)}}, many)
     check("65 addresses for one host", hosts(3, 65), "static_host_map: more than 64 addresses for one host")
-    check("256 names", hosts(64, 64, 64, 64, name="h{}-{}.example.com:5"))
-    check("257 names", hosts(64, 64, 64, 64, 1, name="h{}-{}.example.com:5"), "static_host_map: more than 256 host names")
-    check("many addresses are no names", hosts(*[60] * 8))
+    check("32 names", hosts(20, 12, name=names))
+    check("33 names", hosts(20, 13, name=names), "static_host_map: more than 32 host names")
+    check("names count as addresses", {**c, "static_host_map": {**hosts(64, 64, 64, 32)["static_host_map"],
+                                                                "10.99.0.99": [f"n{i}.example.com:5" for i in range(32)]}}, many)
+    for option, error in (("lighthouse.hosts", "lighthouse.hosts: more than 16 entries"), ("relay.relays", "relay.relays: more than 16 entries")):
+        for n in (16, 17):
+            peers = [f"10.99.0.{20 + i}" for i in range(n)]
+            check(f"{n} entries in {option}", put(hosts(*[1] * n), option, peers), error if n > 16 else None)
     t.note(slowest=round(slowest[0], 2), slowest_value=slowest[1])
     t.check(slowest[0] < 5, f"{slowest[1]}: took {slowest[0]:.1f} s")
 

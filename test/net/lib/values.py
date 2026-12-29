@@ -41,7 +41,8 @@ FATAL = [("lighthouse.interval", -1), ("handshakes.trigger_buffer", -1), ("hands
 # Stricter limits of the library (DESIGN 12.7), since a configuration can come from somebody else.
 SECOND, MINUTE = "must be at least 1s", "must be between 0 and 1m"
 LIBRARY_ROWS = [
-    ("handshakes.try_interval", "must be at least 10ms", ("9ms", "1ns"), ("10ms", "1h")),
+    ("handshakes.try_interval", "must be at least 100ms", ("99ms", "1ns"), ("100ms", "1h")),
+    ("handshakes.retries", "must not be above 100", (101, 1000), (0, 10, 100)),
     ("firewall.conntrack.routine_cache_timeout", "must be 0 or at least 100ms", ("99ms", "1ns"), ("0s", "100ms")),
     ("firewall.conntrack.tcp_timeout", SECOND, ("999ms",), ("1s", "24h")),
     ("firewall.conntrack.udp_timeout", SECOND, ("999ms",), ("1s", "24h")),
@@ -52,5 +53,5 @@ LIBRARY_ROWS = [
     ("counters.try_promote", "must be at least 10", (9, 1), (10, 1000)),
     ("counters.requery_every_packets", "must be at least 10", (9, 1), (10, 5000)),
 ]
-# Accepted values of the table above that the library refuses nevertheless.
-TOO_SMALL_FOR_LIBRARY = {"handshakes.try_interval": ("1ms",), "counters.try_promote": (1,), "counters.requery_every_packets": (1,)}
+# Accepted values of the first table that the library refuses nevertheless.
+REFUSED_BY_LIBRARY = {"handshakes.try_interval": ("1ms",), "handshakes.retries": (1000,), "counters.try_promote": (1,), "counters.requery_every_packets": (1,)}

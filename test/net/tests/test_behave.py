@@ -263,6 +263,36 @@ def names_like_keys(t):
         t.check(not lab.L.ping(lab.B, 1, 0.3), f"precondition: the rule with {name} admits nobody else")
 
 
+@test(secs=16, library=True)
+def many_dns_addresses(t):
+    """Of a name with many addresses, only the 8 lowest are used, and always the same ones when the
+    server changes their order. Program (A) and library (C)"""
+    lab = Lab(t, "LAC", library="C")
+    everything = [f"198.51.100.{i}" for i in (200, 30, 4, 77, 9, 150, 12, 101, 55, 3, 240, 18, 66, 91, 8)]
+    lowest = sorted(everything, key=lambda x: int(x.split(".")[3]))[:8]
+    few = [f"203.0.113.{i}" for i in range(1, 9)]
+    lab.ip("X", [f"addr add {a}/32 dev e0" for a in everything + few])
+    lab.inside("X", lambda: lab.sink(PORT))
+    asked = lab.dns({"many.example.com": everything, "few.example.com": few})
+    nodes = (lab.A, lab.C)
+    for n in nodes:
+        n.sh("sh -c 'ip route add 198.51.100.0/24 dev e0; ip route add 203.0.113.0/24 dev e0'")
+        n.config["static_host_map"].update({"10.99.0.77": [f"many.example.com:{PORT}"], "10.99.0.78": [f"few.example.com:{PORT}"]})
+    lab.A.config["static_map"] = {"cadence": "1s"}  # the library allows 10 s at least
+    lab.start()
+    time.sleep(1)
+    pings = [n.ping_background(x, 9, 0.5) for x in ("10.99.0.77", "10.99.0.78") for n in nodes]
+    [p.join() for p in pings]
+    t.note(queries=asked.count("many.example.com"))
+    t.check(asked.count("many.example.com") >= 6, f"precondition: the name was looked up often: {asked.count('many.example.com')}")
+    for n in nodes:
+        used = {p.dst for p in lab.capture.select(src=n.addr) if p.dport == PORT}
+        t.equal(sorted(used & set(everything)), sorted(lowest), f"{n.name}: addresses of the large answer that get packets")
+        t.equal(sorted(used & set(few)), sorted(few), f"{n.name}: all 8 addresses of the other name are used")
+    changes = lab.A.grep("DNS results changed")
+    t.check(len(changes) <= 2, f"a different order is no change, which Nebula would log each time: {len(changes)} lines")
+
+
 @test(secs=16)
 def full_mesh(t):
     """Five nodes, everybody reaches everybody, all with public_addrs"""

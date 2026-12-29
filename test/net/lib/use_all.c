@@ -41,6 +41,9 @@ int main(void)
 	expect("bok_status", bok_status(), "\"state\":\"stopped\"");
 	expect("bok_generate_network_key", bok_generate_network_key(), "bok1:");
 	expect("bok_generate_node_keys", bok_generate_node_keys(), "BEGIN NEBULA X25519 PRIVATE KEY");
+	expect("bok_enroll_request", bok_enroll_request("phone", NULL), "\"request\":\"bokreq1:");
+	expect("bok_enroll_request with a wrong name", bok_enroll_request("", NULL), "\"code\":\"name\"");
+	expect("bok_enroll_open", bok_enroll_open("", "", NULL), "\"code\":\"internal\"");
 	bok_rebind();
 	bok_stop();
 	bok_stop();

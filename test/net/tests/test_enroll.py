@@ -1,5 +1,6 @@
 """Enrolment of phones (DESIGN 13, ARCHITECTURE 7.2). One end is the product, the other one is
 the suite's own implementation in lib/enroll.py. Some tests use the product at both ends."""
+import codecs
 import json
 import os
 import pty
@@ -11,6 +12,7 @@ import stat
 import time
 
 import enroll
+import qr
 import wire
 from enroll import Authority, EnrollError, Phone, Request, content, reply, seal, sign_content, to_text
 from harness import Abort, forms, test
@@ -314,9 +316,14 @@ def open_hostile(t):
                       ("signature of the reply", ca.issue("phone", node, networks=net, signature=signed[-64:])), ("changed signature", ca.issue("phone", node, networks=net, signature=bytes(64))),
                       ("longer than the CA", ca.issue("phone", node, end=ca.cert.not_after + 5, networks=net)), ("before the CA", ca.issue("phone", node, ca.cert.not_before - 5, networks=net)),
                       ("curve P256", ca.issue("phone", node, networks=net, curve=1)), ("no address", ca.issue("phone", node)),
-                      ("bytes behind the fields", ca.issue("phone", node, networks=net, extra=enroll.der(0x89, b"x"))),
-                      ("bytes in the details", ca.issue("phone", node, networks=net, details=enroll.der(0x89, b"x")))):
+                      ("bytes behind the fields", ca.issue("phone", node, networks=net, extra=enroll.der(0x89, b"x")))):
         attempt(f"certificate, {what}", "format", form(crt=crt))
+    # Nebula accepts an unknown field inside the details, which signature and fingerprint cover.
+    unknown = ca.issue("phone", node, networks=net, details=enroll.der(0x89, b"x"))
+    r = open_reply(host, phone, seal(q, sign_content(ca, form(crt=unknown))), ca.cert.pem)
+    t.equal(r.get("pki", {}).get("cert"), unknown.pem, "a certificate with an unknown field in its details arrives unchanged")
+    changed = enroll.parse_cert(2, unknown.raw.replace(enroll.der(0x89, b"x"), enroll.der(0x89, b"y")))
+    attempt("certificate, changed unknown field", "format", form(crt=changed))
     padded = Authority(seed=ca.seed, cert=ca.issue(ca.cert.name, ca.public, ca.cert.not_before, ca.cert.not_after, ca=True, extra=enroll.der(0x89, b"x")))
     t.equal(padded.cert.fingerprint, ca.cert.fingerprint, "precondition: additional bytes do not change the fingerprint")
     attempt("CA with bytes behind the fields", "format", form((padded.cert,)))
@@ -518,9 +525,10 @@ def program_errors(t):
     for what, text, error in (("empty", "", "request: .+"), ("reply", reply(q, desk.ca, KEY[:1], CONFIG), "request: not a request of Bok"),
                               ("cut off", q.text[:-4], "request: damaged"), ("version", q.text.replace("1:", "2:", 1), "request: made for another version of Bok"),
                               ("text behind it", q.text + "\nregards\n", "request: damaged"), ("text before it", "Hello\n" + q.text, "request: not a request of Bok"),
-                              ("two requests", q.text + "\n" + Phone().request.text, "request: damaged"), ("wrong length", to_text("bokreq", q.raw + b"x"), "request: .+")):
+                              ("above 64 KiB", q.text + " " * 65536, "request: longer than 64 KiB"), ("two requests", q.text + "\n" + Phone().request.text, "request: damaged"), ("wrong length", to_text("bokreq", q.raw + b"x"), "request: .+")):
         desk.refused(f"request, {what}", error, text, *ok)
-    desk.refused("request too long", "request: .+", q.text + " " * 70000, *ok)
+    r = desk.run("-", *ok, input=(q.text + " " * 65536).encode())
+    t.check(r.returncode == 1 and "bok: request: longer than 64 KiB\n" in r.err, f"above 64 KiB from a pipe: {r.err!r}")
     for name in INVALID_NAMES:
         desk.refused(f"name {name[:10]!r} in the request", "request: .+", Phone(name).request.text, *ok)
         if name:
@@ -530,8 +538,16 @@ def program_errors(t):
         r = desk.refused(f"code {code}", wrong, q.text, "-name", "phone", "-check", code)
         t.check(q.code not in r.out + r.err and q.code.replace("-", "") not in r.out + r.err, "the expected code is not shown")
     desk.refused("no terminal", "no terminal for the question, use -check", q.text)
-    r = desk.run(q.text, "-check", q.code)
-    t.check(r.returncode == 1 and not desk.exists("out.reply"), "-check without -name or -cert")
+    desk.refused("-check without -name or -cert", "-check needs -name or -cert", q.text, "-check", q.code)
+    desk.refused("no networks", "-networks or -cert is missing", q.text, *ok, networks=None)
+    base = desk.arguments(q.text, *ok)
+    for what, args, error in (("template", [a for i, a in enumerate(base) if "-template" not in base[max(i - 1, 0):i + 1]], "-template is missing"),
+                              ("out", [a for i, a in enumerate(base) if "-out" not in base[max(i - 1, 0):i + 1]], "-out is missing"),
+                              ("request", base[:-1], "enroll needs the file with the request as its last argument, or - for a pipe"),
+                              ("one request", [*base, "request.txt"], "enroll needs the file with the request as its last argument, or - for a pipe")):
+        r = t.run(t.bok, *args, cwd=desk.dir, start_new_session=True)
+        t.equal((r.returncode, r.err.splitlines()), (1, [f"bok: {error}", 'Run "bok enroll -h" for the usage.']), f"without {what}")
+    desk.refused("empty group", "groups: entry 2 is empty", q.text, *ok, "-groups", "phones,,x")
     for value, error in (("10.99.0.7", "networks: entry 1 is not an address with a prefix length"), ("10.99.0.7/24,x", "networks: entry 2 is not an address with a prefix length")):
         desk.refused(f"networks {value}", error, q.text, *ok, networks=value)
     desk.refused("duration beyond the CA", "duration: longer than the validity of the CA", q.text, *ok, "-duration", "1001h")
@@ -562,6 +578,20 @@ def program_errors(t):
     desk.write("old.crt", old.cert.pem)
     desk.write("old.key", t.add_pem("old key", old.key_pem), 0o600)
     desk.refused("expired CA", "CA certificate: expired", q.text, *ok, "-ca-crt", "old.crt", "-ca-key", "old.key")
+    now = int(time.time())
+    future = Authority(start=now + 3600)
+    desk.write("future.crt", future.cert.pem)
+    desk.write("future.key", t.add_pem("future key", future.key_pem), 0o600)
+    desk.refused("CA that is not valid yet", "CA certificate: not valid yet", q.text, *ok, "-ca-crt", "future.crt", "-ca-key", "future.key")
+    for what, text, error in (("the same CA twice", desk.read("ca.crt") * 2, ".*number 2.*|CA certificate: .*appears twice"),
+                              ("a certificate of a phone", desk.read("ca.crt") + desk.ca.issue("x", q.node, networks=["10.99.0.9/24"]).pem,
+                               "CA certificate: number 2 is not the certificate of a CA"),
+                              ("five CAs", desk.read("ca.crt") + "".join(Authority(f"n{i}").cert.pem for i in range(4)), ".*more than four certificates"),
+                              ("no certificate", "hello\n", ".*not a certificate of Nebula")):
+        desk.write("cas.crt", text)
+        desk.refused(what, error, q.text, *ok, "-ca-crt", "cas.crt")
+    desk.write("node.key", phone.node_pem, 0o600)
+    desk.refused("a node key as CA key", ".*not the private key of a CA", q.text, *ok, "-ca-key", "node.key")
     v1 = Desk(t, "v1", "example-net", "-version", "1")
     for value in ("2001:db8::7/64", "10.99.0.7/24,10.98.0.7/24"):
         v1.refused(f"version 1 with {value}", "networks: a CA of version 1 allows exactly one IPv4 address", q.text, *ok, networks=value)
@@ -591,6 +621,11 @@ def program_template(t):
     for name in ("ca", "cert", "key"):
         bad(f"pki.{name}", rf"template: pki\.{name} must not be set, the reply contains it", put(base, f"pki.{name}", "/etc/bok/x"))
     bad("no section", "template: no bok section in config", "a: 1\n")
+    # YAML turns the escape sequence into the first letter of the key, which a search in the text misses.
+    bad("key with an escape sequence", secret, desk.template + f'x: "\\x62{desk.key.text[1:]}"\n')
+    bad("NUL", "template: not a text in UTF-8", desk.template + "# \0\n")
+    bad("a limit of the library", "template: config: larger than 4 MiB when its aliases are expanded",
+        "bok: {}\nx: &x " + "a" * 2000 + "\ny: [" + ", ".join(["*x"] * 5000) + "]\n")
     bad("YAML", "(?s:template: config: yaml: .*)", "a: [")
     bad("unknown option", r"template: config:\d+: bok\.x: unknown option", put(base, "bok.x", 1))
     bad("refused value", r"template: listen\.batch: must not be above 1024", put(base, "listen.batch", 5000))
@@ -606,6 +641,7 @@ class Terminal:
 
     def __init__(self, t, command, cwd, stdin=None, env=None):
         self.t, self.text = t, ""
+        self.decoder = codecs.getincrementaldecoder("utf-8")("replace")  # a read can end inside a character
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             os.chdir(cwd)
@@ -628,7 +664,7 @@ class Terminal:
                 raise Abort(f"the terminal does not show {pattern!r}: {new[-500:]!r}")
             if select.select([self.fd], [], [], 0.2)[0]:
                 try:
-                    new += os.read(self.fd, 65536).decode(errors="replace")
+                    new += self.decoder.decode(os.read(self.fd, 65536))
                 except OSError:  # the program has ended
                     if re.search(pattern, new):
                         break
@@ -640,13 +676,22 @@ class Terminal:
         time.sleep(0.1)  # what comes before the question has been printed completely is discarded
         os.write(self.fd, text.encode())
 
+    def paste(self, text):
+        """A text in several parts, as a terminal delivers it. The pauses are shorter than the
+        tenth of a second after which bok enroll regards the input as finished (13.7)."""
+        time.sleep(0.1)
+        raw = text.encode()
+        for at in range(0, len(raw), 60):
+            os.write(self.fd, raw[at:at + 60])
+            time.sleep(0.02)
+
     def end(self, seconds=20):
         """Reads the rest. Returns the exit code."""
         limit = time.monotonic() + seconds
         while time.monotonic() < limit:
             try:
                 if select.select([self.fd], [], [], 0.2)[0]:
-                    self.text += os.read(self.fd, 65536).decode(errors="replace")
+                    self.text += self.decoder.decode(os.read(self.fd, 65536))
             except OSError:
                 break
         try:
@@ -687,6 +732,17 @@ def dialogue(t):
     for line in ('Name:      "phone"', "Networks:  10.99.0.7/24", f'CA:        "example-net", code {desk.ca.cert.code}', "Ask the user for the code on the phone"):
         t.check(line in text, f"the terminal shows: {line}")
     phone.open(desk.read("out.reply"))
+    t.check("no code, nothing was signed" in ask("empty answer again", [""], 1, out="empty.reply").text, "the message after an empty answer")
+    # A correct code with more input directly behind it was pasted, and may come from an attacker.
+    term = Terminal(t, [t.bok, *desk.arguments(q.text, out="pasted.reply")], desk.dir)
+    term.until(QUESTION)
+    term.type(q.code + "\nmore\n")
+    term.until(QUESTION)
+    t.check(not desk.exists("pasted.reply"), "a pasted correct code with a second line is not accepted")
+    term.type(q.code + "\nincomplete line")
+    term.until(QUESTION)
+    term.type(q.code + "\n")
+    t.equal((term.end(), desk.exists("pasted.reply")), (0, True), "the same code, typed alone, is accepted")
     # The request from a pipe, the questions on the terminal at the same time.
     term = Terminal(t, [t.bok, *desk.arguments("-", out="pipe.reply")], desk.dir, stdin=(q.text + "\n").encode())
     term.until(QUESTION)
@@ -697,6 +753,12 @@ def dialogue(t):
     term = Terminal(t, [t.bok, *desk.arguments("-", out="none.reply")], desk.dir)
     t.equal(term.end(), 1, "request from the terminal: exit code")
     t.check("request: must come from a file or a pipe, not from the terminal" in term.text, f"message: {term.text[-300:]!r}")
+    # Signals that end the program.
+    for number in (signal.SIGINT, signal.SIGQUIT, signal.SIGTERM, signal.SIGHUP):
+        term = Terminal(t, [t.bok, *desk.arguments(q.text, out="signal.reply")], desk.dir)
+        term.until(QUESTION)
+        os.kill(term.pid, number)
+        t.check(term.end() != 0 and not desk.exists("signal.reply"), f"{number.name} ends the program without a reply")
     # A CA key with a passphrase.
     locked = Desk(t, "locked", "example-net", "-encrypt", "-argon-memory", "65536", "-argon-iterations", "1", env={"NEBULA_CA_PASSPHRASE": "correct horse"})
     for answers, code in ((["wrong", "correct horse"], 0), (["a", "b", "c"], 1)):
@@ -710,6 +772,7 @@ def dialogue(t):
         t.equal(locked.exists(f"l{code}.reply"), code == 0, "a reply only with the right passphrase")
         t.check("correct horse" not in term.text, "the passphrase is not shown")
     t.check("CA key: wrong passphrase or damaged file" in term.text, "the message after three passphrases")
+    locked.refused("passphrase without a terminal", "CA key: needs a passphrase, but there is no terminal", q.text, "-name", "phone", "-check", q.code)
     phone.open(locked.read("l0.reply"))
 
 
@@ -720,7 +783,10 @@ def pasted_attack(t):
     desk = Desk(t)
     evil = Phone("phone")
     marker = t.path("executed")
-    attacks = {"code": f"{evil.request.text}\n{evil.request.code}\n", "commands": f"{evil.request.text}\n\n\n\ntouch {marker}\n"}
+    # Control characters for signals, end of input, and stopping the program are part of some messages.
+    typed = {f"key {name}": f"{evil.request.text}\n{char}\ntouch {marker}\n{char}touch {marker}\n"
+             for name, char in (("Ctrl-C", "\x03"), ("Ctrl-backslash", "\x1c"), ("Ctrl-Z", "\x1a"), ("Ctrl-D", "\x04"))}
+    attacks = {**typed, "code": f"{evil.request.text}\n{evil.request.code}\n", "commands": f"{evil.request.text}\n\n\n\ntouch {marker}\n"}
     for name, text in attacks.items():
         desk.refused(f"{name}, as a file", "request: damaged", text, "-name", "phone", "-check", evil.request.code)
         r = desk.run("-", "-name", "phone", "-check", evil.request.code, input=text.encode())
@@ -734,8 +800,7 @@ def pasted_attack(t):
             shell.until("ready> ")
             shell.type(" ".join([t.bok, *desk.arguments(Phone("phone").request.text)]) + "\n")
             shell.until(QUESTION)
-            for _ in range(times):
-                shell.type(text)
+            shell.paste(text * times)
             # Each line is an answer. If the program still asks, the administrator gives up.
             if not shell.until("ready> ", 3, needed=False):
                 shell.type("\n")
@@ -745,6 +810,8 @@ def pasted_attack(t):
             shell.end()
             t.check(not desk.exists("out.reply"), f"{name}, pasted {times} times: no reply")
             t.check(not os.path.exists(marker), f"{name}, pasted {times} times: the shell executed nothing")
+            if os.path.exists(marker):
+                os.unlink(marker)
         shell = Terminal(t, ["sh", "-i"], desk.dir, env={"PS1": "ready> ", "ENV": ""})
         shell.until("ready> ")
         shell.type(" ".join([t.bok, *desk.arguments("-")]) + "\n")
@@ -769,6 +836,7 @@ def existing_certificate(t):
     t.need(desk.run(q.text, "-name", "phone", "-check", q.code, out="a.reply").returncode == 0, "the first enrolment")
     crt = desk.read("a.reply.crt")
     desk.write("mine.crt", crt)
+    desk.write("two.crt", crt * 2)
     again = secret_phone(t, node=phone.node, existing=True)
     r = desk.run(again.request.text, "-cert", "mine.crt", "-check", again.request.code, out="b.reply", networks=None)
     t.need(r.returncode == 0, f"-cert: {r.err}")
@@ -779,8 +847,9 @@ def existing_certificate(t):
     def bad(what, error, *flags, request=again.request, networks=None, cert="mine.crt"):
         desk.refused(what, error, request.text, "-cert", cert, "-check", request.code, *flags, networks=networks)
     for flags in (("-name", "x"), ("-groups", "x"), ("-duration", "1h")):
-        bad(f"-cert with {flags[0]}", ".+", *flags)
-    bad("-cert with -networks", ".+", networks="10.99.0.7/24")
+        bad(f"-cert with {flags[0]}", f"-cert and {flags[0]} exclude each other", *flags)
+    bad("-cert with -networks", "-cert and -networks exclude each other", networks="10.99.0.7/24")
+    bad("two certificates", ".*more than one certificate", cert="two.crt")
     bad("another node key", "certificate: does not belong to the node key of this request", request=secret_phone(t).request)
     other = Authority()
     desk.write("other.crt", other.issue("phone", q.node, networks=["10.99.0.7/24"]).pem)
@@ -822,20 +891,39 @@ def qr_code(t):
     side = width.pop()
     t.note(size=f"{side} x {len(lines)}")
     t.check(abs(len(lines) * 2 - side) <= 1, f"a square: {side} columns, {len(lines)} lines of two modules")
-    # Read the modules, whatever stands for black, and find the three corner patterns.
-    grid = [[c in half for c in line] for line in lines for half in ("\u2580\u2588", "\u2584\u2588")]
-    dark = not grid[0][0]
-    grid = [[c == dark for c in row] for row in grid]
-    pattern = ["1111111", "1000001", "1011101", "1011101", "1011101", "1000001", "1111111"]
-    found = [(y, x) for y in range(len(grid) - 6) for x in range(side - 6)
-             if all(grid[y + i][x + j] == (pattern[i][j] == "1") for i in range(7) for j in range(7))]
-    t.check(len(found) == 3, f"corner patterns of a QR code: {found}")
-    modules = max(x for _, x in found) - min(x for _, x in found) + 7
-    t.check(modules % 4 == 1 and 21 <= modules <= 177, f"number of modules: {modules}")
-    lines, text = draw("small.yml", 60, 30, "b.reply")
+    level, content = qr.decode(qr.from_half_blocks(lines))
+    t.equal((level, content), ("M", desk.read("a.reply").strip()), "level and content of the QR code")
+    # One column less than level M needs, then one less than level L needs.
+    lines, text = draw("small.yml", side - 1, 100, "l.reply")
+    t.need(lines, f"level L in a smaller window: {text[-200:]!r}")
+    level, content = qr.decode(qr.from_half_blocks(lines))
+    t.equal((level, content, len(lines[0]) < side), ("L", desk.read("l.reply").strip(), True), "smaller window")
+    lines, text = draw("small.yml", len(lines[0]) - 1, 100, "b.reply")
     t.check(not lines and re.search(r"The reply does not fit into a QR code in this window \(needs \d+ x \d+\), use the file\.", text), f"small window: {text[-200:]!r}")
     lines, text = draw("big.yml", 300, 200, "c.reply")
     t.check(not lines and "The reply is too large for a QR code, use the file." in text, f"large reply: {text[-200:]!r}")
+    # Without a terminal there is no limit.
+    r = desk.run(q.text, "-qr", "-name", "phone", "-check", q.code, "-template", "small.yml", out="p.reply")
+    t.outputs.pop()
+    lines = [x for x in re.sub(r"\x1b\[[\d;]*m", "", r.out).split("\n") if re.fullmatch("[ \u2580\u2584\u2588]{20,}", x)]
+    t.check(lines and qr.decode(qr.from_half_blocks(lines))[1] == desk.read("p.reply").strip(), "QR code in a pipe")
+
+
+@test(secs=4, namespace=False)
+def readme_command(t):
+    """The command in the README, with nothing but the files that it names"""
+    program(t)
+    desk, phone = Desk(t), secret_phone(t)
+    with open(f"{t.root}/README.md") as f:
+        section = re.search(r"(?ms)^### Adding a phone$(.*?)(?=^#{2,3} )", f.read())[1]
+    command = re.search(r"(?ms)^```\n(bok enroll .*?)\n```$", section)[1]
+    desk.write("request.txt", phone.request.text + "\n")
+    term = Terminal(t, ["sh", "-c", command.replace("bok", t.bok, 1)], desk.dir)
+    term.until(QUESTION)
+    term.type(phone.request.code + "\n")
+    t.equal(term.end(), 0, f"{command}: exit code, {term.text[-300:]!r}")
+    t.equal(phone.open(desk.read("phone.reply")).cert.networks, ["10.99.0.7/24"], "content of the reply")
+    t.check(desk.exists("phone.reply.crt"), "the certificate that the README says to keep")
 
 
 # --- both ends of the product, and real nodes ---

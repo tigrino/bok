@@ -389,6 +389,38 @@ class Lab:
                            capture_output=True)
         self.t.need(r.returncode == 0, f"ip in {name}: {r.stderr}")
 
+    def dns(self, answers):
+        """A DNS server on the attacker's machine. answers contains the IPv4 addresses for each
+        name. The order changes with every answer. Returns the list of names that were asked for."""
+        asked = []
+
+        def serve(s):
+            while True:
+                try:
+                    q, peer = s.recvfrom(4096)
+                except OSError:
+                    return
+                labels, at = [], 12
+                while q[at]:
+                    labels.append(q[at + 1:at + 1 + q[at]].decode(errors="replace"))
+                    at += q[at] + 1
+                name, kind = ".".join(labels), int.from_bytes(q[at + 1:at + 3], "big")
+                found = answers.get(name, []) if kind == 1 else []
+                asked.append(name)
+                turn = len(asked) % len(found) if found else 0
+                records = b"".join(b"\xc0\x0c\0\1\0\1\0\0\0\1\0\4" + socket.inet_aton(x) for x in found[turn:] + found[:turn])
+                s.sendto(q[:2] + b"\x81\x80\0\1" + len(found).to_bytes(2, "big") + bytes(4) + q[12:at + 5] + records, peer)
+
+        def start():
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.bind(("", 53))
+            self.sinks.append(s)
+            threading.Thread(target=serve, args=(s,), daemon=True).start()
+        self.inside("X", start)
+        sh("mount -t tmpfs -o mode=755 tmpfs /etc && echo 'hosts: files dns' >/etc/nsswitch.conf && "
+           f"echo nameserver {self.address('X', 'doc', 4)} >/etc/resolv.conf")
+        return asked
+
     def sink(self, port, family=socket.AF_INET):
         """A socket that takes datagrams and never answers. Without it, the kernel reports a
         closed port to the sender."""

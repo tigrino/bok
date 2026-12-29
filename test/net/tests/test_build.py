@@ -64,7 +64,9 @@ def libbok(t):
     names = {x.split()[-1] for x in t.run("nm", "-D", "--defined-only", f"{a}/libbok.so").out.splitlines()}
     with open(f"{a}/bok.h") as f:
         declared = set(re.findall(r"\b(bok_\w+)\(", f.read()))
-    t.equal(len(declared), 11, f"functions in bok.h: {sorted(declared)}")
+    with open(f"{t.root}/doc/DESIGN.md") as f:
+        documented = re.search(r"(?ms)^### 12\.1 .*?^```c\n(.*?)^```$", f.read())[1]
+    t.equal(declared, set(re.findall(r"\b(bok_\w+)\(", documented)), "functions in bok.h and in section 12.1")
     t.equal(declared - names, set(), "functions of bok.h that are not exported")
     # Go would export its own helpers too, and names like fatalf could collide with other libraries.
     t.equal(sorted(names - declared), [], "other exported symbols")

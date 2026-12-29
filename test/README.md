@@ -140,6 +140,7 @@ A is `doc/ARCHITECTURE.md`, D is `doc/DESIGN.md`.
 | Bok and plain Nebula do not connect, both directions (A 2.4, 10) | `behave.plain_nebula`, `behave.plain_nebula_lighthouse` |
 | Wrong clocks and clock steps (A 5.6, D 3.6) | `behave.clock_100_ahead`, `behave.clock_100_behind`, `behave.clock_300_ahead`, `behave.clock_300_behind`, `behave.clock_steps`. Control: `self.wrong_clock` |
 | No data race, no crash (A 6) | every test, with a program built by `go build -race`. Control: `self.race_reports` |
+| At most 8 addresses from a DNS reply (D 6.1) | `behave.many_dns_addresses` |
 | Flood, bounded memory, limited log (D 3.5, 3.10) | `behave.flood` |
 | Configuration (A 5.9, D 4) | `config.section_errors`, `config.option_errors`, `config.relations`, `config.public_addrs`, `config.key_file`, `config.files`, `config.zero_values` |
 | No secret in any output, misplaced keys are hidden (D 3.10, 4.4) | `config.misplaced_keys`, `config.bare_keys`, `config.split_keys`, `config.more_forms_of_keys`, `reload.misplaced_keys`, `reload.split_keys`, `lib.split_keys` and the search after every test. Control: `self.secret_search` |
@@ -172,7 +173,7 @@ A is `doc/ARCHITECTURE.md`, D is `doc/DESIGN.md`.
 | Enrolment: foreign CA, exchanged, old and forwarded replies (A 7.2) | `enroll.trust`, `enroll.signature_as_certificate` |
 | `bok enroll`: files, errors, template, `-cert`, `-qr` (D 13.7) | `enroll.program_reply`, `enroll.program_errors`, `enroll.program_template`, `enroll.existing_certificate`, `enroll.qr_code` |
 | `bok enroll`: code, passphrase, request only from a file or pipe, pasted messages (D 13.7) | `enroll.dialogue`, `enroll.pasted_attack` |
-| Enrolment up to a working tunnel, renewal (A 7.2) | `enroll.complete` |
+| Enrolment up to a working tunnel, renewal (A 7.2) | `enroll.complete`, `enroll.readme_command` |
 | Change of the CA, lost phone (A 7.2) | `enroll.change_ca`, `enroll.change_ca_nodes`, `enroll.lost_phone` |
 | No secret in the output of the enrolment (D 13.7, 13.9) | `enroll.secrets` |
 | No C compiler for program and package (D 6.2) | `build.no_compiler` |
@@ -182,8 +183,10 @@ A is `doc/ARCHITECTURE.md`, D is `doc/DESIGN.md`.
 
 ## Not tested here
 
-- The content of the QR code of `bok enroll -qr`. The tests check its form, not what a camera
-  reads.
+- Pastes with a pause of more than a tenth of a second. If the first part ends `bok enroll`, for
+  example with Ctrl-C, the shell gets the next one.
+- A camera that reads the QR code of `bok enroll -qr` from a screen. The tests read its content
+  from the printed characters.
 - Real networks and real filters. An even distribution of bits and sizes does not prove that
   no filter recognises the traffic.
 - Timing. Nebula's fixed timers remain visible, as section 12 of the architecture says.
