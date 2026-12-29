@@ -9,6 +9,9 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/signal"
+	"syscall"
+	"time"
 
 	"github.com/rcrowley/go-metrics"
 	"github.com/slackhq/nebula/config"
@@ -158,10 +161,19 @@ func runNode(path string, test bool) int {
 		return 1
 	}
 	control := n.Control()
+	// Before anything exists that has to be removed at the end, and before systemd is told
+	// that the node is running. Control.ShutdownBlock would register them in the
+	// background, and a signal before that would end the process at once.
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT)
 	local := localapi.Wire(control.Context(), l, c, control.Commands(), control.InfoHandler())
-	go control.ShutdownBlock()
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		stopOn(signals, l, control.Stop)
+	}()
 	notifyReady(l)
-	return finish(l, control.Wait, local)
+	return finish(l, func() error { return awaitEnd(control.Wait, stopped) }, local)
 }
 
 // prepare changes the configuration as it comes from the files, after each time that Nebula
@@ -169,6 +181,32 @@ func runNode(path string, test bool) int {
 func prepare(c *config.C) {
 	c.Settings = bokconfig.HideSecrets(c.Settings)
 	setDefaultSocket(c)
+}
+
+// stopOn does the same as Control.ShutdownBlock of Nebula, but with signals that the caller
+// has registered.
+func stopOn(signals <-chan os.Signal, l *slog.Logger, stop func()) {
+	l.Info("Caught signal, shutting down", "signal", (<-signals).String())
+	stop()
+}
+
+// awaitEnd returns the result of wait, but does not wait forever after stopped is closed.
+// Nebula has released everything then. With tun.disabled, a reader that begins only after
+// Nebula has closed the device never ends, and with it wait.
+func awaitEnd(wait func() error, stopped <-chan struct{}) error {
+	result := make(chan error, 1)
+	go func() { result <- wait() }()
+	select {
+	case err := <-result:
+		return err
+	case <-stopped:
+	}
+	select {
+	case err := <-result:
+		return err
+	case <-time.After(time.Second):
+		return nil
+	}
 }
 
 // finish waits for the end of the node and returns the exit code. Nebula also removes the

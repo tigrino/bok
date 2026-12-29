@@ -913,11 +913,19 @@ duplicate keys the user sees the message of Nebula's loader, for example
 
 The YAML decoder quotes parts of the file in some errors, which can include a key that was
 put in the wrong place. All output of the program except that of `keygen` therefore passes
-`HideKeys`. It replaces everything after `bok1:`, unless that is only a port of 1 to 5 digits
-as in the address of a computer called `bok1`, and every text of 43 base64 characters
-followed by `=`, by `(hidden)`, and everything after `bokstate1:`, the state of an enrolment. A
-PEM block whose label ends in `PRIVATE KEY` is replaced as a
-whole, including its first and last line, by `(private key hidden)`. This also works for the
+`HideKeys`. It replaces these texts by `(hidden)`:
+
+- everything after `bok1:`, and after `bokstate1:`, the state of an enrolment. An address such as
+  `bok1:4000`, the prefix with 1 to 5 digits, stays unchanged, because a computer can have this
+  name. This does not apply if `...` follows, because the YAML decoder shows only the first 7
+  characters of a value
+- 43 base64 characters followed by `=`
+- a word of exactly 43 base64 characters with an upper case letter, a lower case letter and a
+  digit, which is a key without prefix and `=`. It must not touch `=`, `_`, `-`, `.` or another
+  base64 character, not begin with `/`, and not follow `SHA256:`, the fingerprint of an SSH key
+
+A PEM block whose label ends in `PRIVATE KEY` is replaced as a whole, including its first and
+last line, by `(private key hidden)`. This also works for the
 escaped line breaks of a log line or of JSON. If the last line of the block is missing,
 everything up to the end of the text is replaced. Private keys are replaced in a first pass of
 their own, before other PEM blocks are recognised. Otherwise a damaged block of another kind
@@ -928,11 +936,16 @@ The filter alone is not enough. Nebula splits some values, for example at a slas
 them to lower case before it quotes them, and the parts no longer look like a key. Program and
 library therefore replace misplaced keys in the settings with `HideSecrets` before Nebula sees
 them, at the start and in every reload. `pki.ca`, `pki.cert`, `pki.key` and `sshd.host_key` stay
-as they are.
+as they are. So do `group`, `groups`, `host`, `ca_name` and `ca_sha` in firewall rules, because a
+changed name would never match, and Nebula prints them only whole.
+
+`Clean` also replaces control characters and the characters of the Unicode category Cf, which
+are invisible or change the direction of text, by U+FFFD.
 
 Not hidden are a key wrapped over several lines or in `!!binary`, up to 7 characters of a key
 without prefix in an error of the decoder, a network key inside a PEM block of another kind,
-the first half of the 64 bytes of a CA key without its PEM lines, the reply to `reload`
+a key without prefix and `=` that begins with `/` or contains no digit, the first half of the 64
+bytes of a CA key without its PEM lines, the reply to `reload`
 through Nebula's SSH server, the text of a Go panic, and a key without prefix that was
 entered as a flag on the command line.
 
@@ -995,8 +1008,13 @@ Steps 2 to 9 use package `node`, except for loading the files and the control so
 7. Log the warnings and the line `Disguise is active` (section 5.7).
 8. Call `nebula.Main`. With `-test`, stop here with exit code 0.
 9. Register `bok-status` in `Control.Commands()`.
-10. `Control.Start`, `localapi.Wire`, `go Control.ShutdownBlock`, notify systemd.
-11. `Control.Wait`, then `Endpoints.Stop`.
+10. `Control.Start`, register SIGTERM and SIGINT, `localapi.Wire`, start the goroutine that waits
+    for a signal, logs `Caught signal, shutting down` and calls `Control.Stop`, notify systemd.
+    `Control.ShutdownBlock` is not used, because it registers the signals only in the background:
+    one directly after the notification would end the process and leave the control socket.
+11. `Control.Wait`, then `Endpoints.Stop`. After a signal, the program waits at most 1 second
+    longer than `Control.Stop`, because with `tun.disabled` a reader of Nebula can stay behind for
+    ever.
 
 Errors in steps 2 and 3 are printed on stderr as `bok: TEXT`. Errors of Nebula in steps 8
 and 10 go to the log through `util.LogWithContextIfNeeded`, as in Nebula's command.

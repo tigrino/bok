@@ -418,6 +418,47 @@ func TestControlSocketOfNode(t *testing.T) {
 	p.stop(t, syscall.SIGTERM)
 }
 
+// TestStopAfterReady: a signal directly after the notification must not end the process
+// before it has cleaned up.
+func TestStopAfterReady(t *testing.T) {
+	n := newTestNode(t)
+	n.writeKeys(1)
+	n.write("config.yml", n.section("")+n.base("port: 0", n.ownSocket()))
+	for s, name := range map[syscall.Signal]string{syscall.SIGTERM: "terminated", syscall.SIGINT: "interrupt"} {
+		for range 5 {
+			p := n.start()
+			p.stop(t, s)
+			if !strings.Contains(p.log.String(), `level=INFO msg="Caught signal, shutting down" signal=`+name+"\n") {
+				t.Errorf("no line about the signal %s", name)
+			}
+		}
+	}
+}
+
+func TestAwaitEnd(t *testing.T) {
+	failure := errors.New("read failed")
+	open, closed := make(chan struct{}), make(chan struct{})
+	close(closed)
+	forever := func() error { select {} }
+	later := func() error {
+		time.Sleep(50 * time.Millisecond)
+		return failure
+	}
+	for name, c := range map[string]struct {
+		wait    func() error
+		stopped chan struct{}
+		want    error
+	}{
+		"ends by itself":          {later, open, failure},
+		"ends after the signal":   {later, closed, failure},
+		"a reader is left behind": {forever, closed, nil},
+	} {
+		if err := awaitEnd(c.wait, c.stopped); err != c.want {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
 // TestFinish uses a context that is never cancelled, so only finish removes the socket.
 func TestFinish(t *testing.T) {
 	n := newTestNode(t)

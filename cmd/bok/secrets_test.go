@@ -93,6 +93,26 @@ func TestMisplacedKeys(t *testing.T) {
 	search("log", p.log.String())
 }
 
+// TestComputerCalledBok1: an address like bok1:4000 looks like the beginning of a key.
+func TestComputerCalledBok1(t *testing.T) {
+	n := newTestNode(t)
+	n.writeKeys(1)
+	config := n.section("") + n.base("port: 0", n.ownSocket()) + "static_host_map: {10.99.0.1: ['bok1:4000', 'vpn-bok1:4000']}\n"
+	n.write("config.yml", config+"stats: {type: prometheus, listen: 'bok1:9090', path: /metrics, interval: 10s}\n")
+	stdout, stderr, code := bok(t, "-test", "-config", n.config)
+	if code != 0 || stderr != "" {
+		t.Errorf("-test: exit code %d, stderr %q\n%s", code, stderr, stdout)
+	}
+	for _, address := range []string{"- bok1:4000", "- vpn-bok1:4000", "listen: bok1:9090"} {
+		if !strings.Contains(stdout, address) {
+			t.Errorf("%q is not in the configuration:\n%s", address, stdout)
+		}
+	}
+	// Without the statistics, which would need a computer with this name.
+	n.write("config.yml", config)
+	n.start().stop(t, syscall.SIGTERM)
+}
+
 // sshKey is a key pair of a user.
 type sshKey struct {
 	name   string

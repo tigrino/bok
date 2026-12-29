@@ -6,6 +6,11 @@ import "strings"
 // their values only as a whole, so the filter for the output is enough for them.
 var secretOptions = []string{"pki.ca", "pki.cert", "pki.key", "sshd.host_key"}
 
+// ruleOptions are options of a firewall rule that contain names or fingerprints of
+// certificates. A name can look like a key, and a rule with a changed one would silently
+// never match. Nebula quotes them only as a whole, too.
+var ruleOptions = []string{"group", "groups", "host", "ca_name", "ca_sha"}
+
 // HideSecrets returns a copy of the settings of Nebula without the keys that somebody has
 // put into the wrong option. HideKeys alone is not enough for the output: Nebula splits
 // some values, for example at a slash, or changes them to lower case before it quotes them,
@@ -21,6 +26,18 @@ func HideSecrets(settings map[string]any) map[string]any {
 		if value, ok := from[name]; ok {
 			// Also a map, and as new as hidden itself.
 			hidden[section].(map[string]any)[name] = value
+		}
+	}
+	firewall, _ := settings["firewall"].(map[string]any)
+	for _, table := range []string{"inbound", "outbound"} {
+		list, _ := firewall[table].([]any)
+		for i, entry := range list {
+			rule, _ := entry.(map[string]any)
+			for _, option := range ruleOptions {
+				if value, ok := rule[option]; ok {
+					hidden["firewall"].(map[string]any)[table].([]any)[i].(map[string]any)[option] = value
+				}
+			}
 		}
 	}
 	return hidden
@@ -62,9 +79,4 @@ func hideInText(text string) string {
 		return text
 	}
 	return string(HideKeys([]byte(text)))
-}
-
-// mayContainKey is false only if HideKeys would not change the text.
-func mayContainKey(text string) bool {
-	return strings.Contains(text, "bok1") || strings.Contains(text, "PRIVATE KEY") || strings.Contains(text, "=")
 }
