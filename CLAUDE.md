@@ -14,6 +14,7 @@ removes a file or section.
 | `cmd/libbok/` | The library for apps: C interface and header (planned) |
 | `internal/node/` | Start, reload, stop, shared by program and library (planned) |
 | `internal/libbok/` | The library without its C interface (planned) |
+| `internal/enroll/` | Enrolment of phones: formats, codes, checks for both ends (planned) |
 | `internal/codec/` | Wire formats and keys |
 | `internal/transport/` | Socket wrapper, replay cache, decoys, counters |
 | `internal/config/` | The `bok` section and the key file |
@@ -44,6 +45,7 @@ Section numbers refer to `doc/ARCHITECTURE.md`. Its rules are implemented as des
 | Buffers, concurrency, performance | section 6 |
 | Nebula module, patch, `bok` program | section 7 |
 | Library for the Android app | section 7.1, `doc/DESIGN.md` sections 1.5, 1.6, 6.3 and 12 |
+| Enrolment of phones, change of the CA, lost phone | section 7.2, `doc/DESIGN.md` section 13, `README.md`, Adding a phone |
 | Repository layout, build, Debian package | section 8 |
 | Alternatives that were rejected | section 9 |
 | Test results, required tests, phases | section 10 |

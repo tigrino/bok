@@ -209,12 +209,42 @@ openssl cms -verify -binary -content ca.crt -in ca.crt.p7s -inform PEM \
 Bok itself does not check this signature. On the nodes, only `ca.crt` counts, so keep `ca.key`
 offline and protect it with a passphrase (`bok-cert ca -encrypt`).
 
+### Adding a phone
+
+This is designed, but `bok enroll` is not part of the program yet.
+
+A phone creates its private key itself and never gives it away. The app shows a request,
+which the user sends as a file or text, and a code. Save the request to a file on the
+computer with the CA key, and prepare a configuration for all phones without the options
+`ca`, `cert` and `key`:
+
+```
+bok enroll -networks 10.99.0.7/24 -template phone.yml -out phone.reply request.txt
+```
+
+The program asks for the code. Get it from the user **by telephone or in person**, not the
+way the request came. Whoever controls that way could otherwise replace both and join your
+network. If the phone does not know the network yet, read the code of the CA to the user,
+who compares it in the app.
+
+The reply is encrypted for this phone and can be sent by e-mail or messenger. `-qr` also
+shows it as a QR code. The same command renews a certificate and delivers a new network
+key or configuration. Each time, the phone creates a new request.
+
+Request and reply can be recognised as messages of Bok. Where this is a risk, use QR codes
+in person.
+
+Keep the file `phone.reply.crt`. If the phone is lost, you need the fingerprint in it to
+block the phone. [Section 7.2](doc/ARCHITECTURE.md#72-enrolment-of-phones) of the
+architecture document describes what to do then, and how to change the CA.
+
 ### Changing the network key
 
-This works without an interruption, in three rounds. Run `sudo systemctl reload bok` on
-a node after every change, and finish each round on all nodes before starting the next
-one. `bok ctl bok-status` shows which keys a node has loaded. A node that is offline and misses the
-rounds is cut off until it gets the new key by another way.
+This works without an interruption, in three rounds. Run `sudo systemctl reload bok` on a
+node after every change, and finish each round on all nodes before starting the next one.
+`bok ctl bok-status` shows which keys a node has loaded. A node that is offline and misses
+the rounds is cut off until it gets the new key by another way. Phones get the new key
+with a reply, see the steps for a lost phone in the architecture document.
 
 1. Add the new key to `keys` as the second line.
 2. Move the new key to the first line.

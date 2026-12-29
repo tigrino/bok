@@ -17,12 +17,14 @@ Nebula facts were checked in the source of v1.12.0. Section 11 lists the experim
 ```
 cmd/bok/main.go            command line, configuration files, local sockets
 cmd/bok/ctl.go             "bok ctl", default control socket
+cmd/bok/enroll.go          "bok enroll" (section 13.7)
 cmd/bok/defaults_*.go      default paths per platform
 cmd/bok/notify_linux.go    systemd notification, notify_other.go is empty
 cmd/libbok/bok.h           the C interface, written by hand (section 12.3)
 cmd/libbok/main.go         the exported functions
 internal/node/             start, reload, stop, status, warnings, refused values
 internal/libbok/           the library without its C interface (section 12)
+internal/enroll/           formats, codes and checks of the enrolment (section 13)
 internal/codec/            wire formats and keys
 internal/transport/        socket wrapper and everything with state
 internal/config/           the bok section and the key file
@@ -34,13 +36,17 @@ internal/config/           the bok section and the key file
 | `transport` | `codec` | `udp`, `config`, `logging`, `ratelimit` |
 | `config` | `codec`, `transport` (only the type `Settings`) | none |
 | `node` | `transport` | `nebula`, `udp`, `config`, `commands`, `logging`, `overlay` |
-| `cmd/bok` | `codec`, `config`, `node`, `transport` | `config`, `localapi`, `commands`, `logging`, `util` |
-| `libbok` | `codec`, `config`, `node`, `transport` | `nebula`, `cert`, `config`, `logging`, `overlay` |
+| `enroll` | `codec` | `cert` |
+| `cmd/bok` | `codec`, `config`, `enroll`, `libbok`, `node`, `transport` | `cert`, `config`, `localapi`, `commands`, `logging`, `util` |
+| `libbok` | `codec`, `config`, `enroll`, `node`, `transport` | `nebula`, `cert`, `config`, `logging`, `overlay` |
 | `cmd/libbok` | `libbok` | none |
 
 Third-party packages: `codec` uses `golang.org/x/crypto/chacha20poly1305`, `config` uses
-`go.yaml.in/yaml/v3`, `transport` uses `github.com/rcrowley/go-metrics`. All are already
-part of Nebula's build, at the versions in `go.mod`.
+`go.yaml.in/yaml/v3`, `transport` uses `github.com/rcrowley/go-metrics`, `enroll` uses
+`golang.org/x/crypto/cryptobyte`, and `cmd/bok` uses `github.com/skip2/go-qrcode`,
+`golang.org/x/term` and `golang.org/x/sys`. All are already part of Nebula's build, at the
+versions in `go.mod`. With `bok enroll`, `go-qrcode` and `x/term` become direct requirements
+there, and `go.sum` does not change.
 
 Work on the program was split into three parts: `codec`, `transport`, and the program, which
 consists of `config` and `cmd/bok`. The signatures in sections 1.2 to 1.6 are fixed. Unexported names
@@ -236,6 +242,18 @@ func HideKeys(text []byte) []byte
 func CheckPath(path string) error
 ```
 
+```go
+// ReadSecretFile reads a file by rules 1 to 3 of section 4.3.
+func ReadSecretFile(path string) ([]byte, error)
+
+// ParseSecrets reads the content of a key file like ParseKeys, but returns the keys
+// themselves. Only for "bok enroll", which has to pass them on.
+func ParseSecrets(text []byte) ([][codec.KeyLen]byte, error)
+```
+
+`ReadSecretFile` and `ParseSecrets` belong to the enrolment. `Load` and `ParseKeys` use them,
+so the rules exist once.
+
 `ParseSection` and `ParseKeys` share the code of `Load`, so all rules and limits of section 4
 apply to both. `Load` has no side effects and keeps nothing. It returns either complete settings or an
 error with a text from section 4.4. `cmd/bok` imports it as `bokconfig`, because Nebula
@@ -325,10 +343,13 @@ func (l *Library) Reload(config, keys, pki string) string
 func (l *Library) Status() string // JSON
 func (l *Library) GenerateNetworkKey() string
 func (l *Library) GenerateNodeKeys() string // JSON
+func (l *Library) EnrollRequest(name, nodeKey string) string      // JSON, section 13.9
+func (l *Library) EnrollOpen(state, reply, knownCA string) string // JSON, section 13.9
 ```
 
-The methods correspond to the C functions in section 12. An empty result means NULL. Each
-method catches panics itself, so that Go tests can check this and `cmd/libbok` only converts.
+The methods correspond to the C functions in sections 12 and 13.9. An empty result means NULL.
+Each method catches panics itself, so that Go tests can check this and `cmd/libbok` only
+converts.
 
 ## 2. Codec
 
@@ -895,7 +916,8 @@ duplicate keys the user sees the message of Nebula's loader, for example
 The YAML decoder quotes parts of the file in some errors, which can include a key that was
 put in the wrong place. All output of the program except that of `keygen` therefore passes
 `HideKeys`. It replaces everything after `bok1:`, and every text of 43 base64 characters
-followed by `=`, by `(hidden)`. A PEM block whose label ends in `PRIVATE KEY` is replaced as a
+followed by `=`, by `(hidden)`, and everything after `bokstate1:`, the state of an enrolment. A
+PEM block whose label ends in `PRIVATE KEY` is replaced as a
 whole, including its first and last line, by `(private key hidden)`. This also works for the
 escaped line breaks of a log line or of JSON. If the last line of the block is missing,
 everything up to the end of the text is replaced. Private keys are replaced in a first pass of
@@ -920,6 +942,7 @@ bok -help
 bok keygen
 bok ctl [-config PATH] [-socket PATH] COMMAND [ARGUMENTS]
 bok -config PATH ctl COMMAND   the same, as in Nebula
+bok enroll [FLAGS] REQUEST     create the reply for a phone, section 13.7
 ```
 
 | Call | Output | Exit code |
@@ -927,6 +950,7 @@ bok -config PATH ctl COMMAND   the same, as in Nebula
 | `-help`, `-h` | usage with all flags and subcommands on stdout | 0 |
 | `-version` | `bok VERSION (nebula VERSION)` on stdout | 0 |
 | `keygen` | one key line on stdout | 0, or 1 if the output cannot be written |
+| `enroll` | result on stdout, questions on the terminal | 0, or 1 if no reply was written |
 | `-test`, valid | log lines on stdout, among them Nebula's final configuration | 0 |
 | unknown flag, command or superfluous argument | `bok: ...` and a hint on stderr, nothing starts | 1 |
 | error in configuration or start | section 5.3 | 1 |
@@ -1309,6 +1333,7 @@ build/android/LICENCES.txt
 | macOS, FreeBSD | builds, not tested. No service files |
 | Android 8 (API 26) and newer | library for four ABIs. The build and the use on Android are tested by the developers of the app, not here |
 | Library on Linux | for tests, amd64 |
+| `bok enroll` | for Linux. It has to compile for the other systems and is not tested there |
 | iOS | not supported |
 | FIPS mode of Go, BoringCrypto | not supported. In enforced FIPS mode the start fails, because `codec.Derive` returns an error |
 
@@ -1404,6 +1429,63 @@ an unexported field
 **cmd/libbok** has no tests of its own. The independent suite loads the library with Python's
 `ctypes`, and a small C program is compiled with `-Wall -Wextra -Werror` against `bok.h`.
 
+**enroll**
+
+- the vectors from section 13.10, and a round trip for certificates of both versions
+- each limit in sections 13.2 to 13.6 on both sides
+- each row of the table in section 13.5, with content that is correct except for this one point,
+  and the order of the checks where two points are wrong
+- each changed bit and each truncation of a request and a reply is refused, or gives another
+  code
+- the signature of a reply as a certificate signature and the reverse, for both versions
+- a certificate with additional bytes behind its fields is refused
+- a change of the CA by the steps of A 7.2, and the second step without the first, which is
+  refused
+- names: each rule in section 13.6
+- no error text contains input
+- fuzz targets `FuzzRequest`, `FuzzReply` for the text, and `FuzzContent` for the plaintext
+  behind the decryption. What is accepted gives the same bytes when written again.
+  `FuzzContent` must not encrypt, because random numbers in the target make the fuzzer stall
+
+**bok enroll**
+
+- each row of the table of errors in section 13.7. No reply is written in any of these cases
+- the dialogue with a pseudo terminal: code in lower case with spaces, three wrong codes, empty
+  answer, passphrase right and wrong, request from a pipe at the same time
+- two attacks with a message that contains more than the request: behind the request the code
+  of the attacker, and behind it empty lines and a shell command. As a file and as a pipe they
+  are an error. Pasted at the question, once and three times, the code is not accepted and the
+  shell executes nothing. With `-` on a terminal, the program ends with its error
+- after a wrong code, the expected one appears nowhere in the output
+- the files have mode 0600, and existing files are not changed. With `-cert`, an existing
+  `FILE.crt` does not matter and none is written
+- the QR code, read back from the printed characters, for both levels, and the message for a
+  small window
+- a name with characters outside ASCII is printed in both forms
+
+**Enrolment in libbok**: both functions with each code, `known` in both cases, during a running
+node, and with planted keys.
+
+The independent suite tests the enrolment as follows. Its Python implementation of the formats
+is written from section 13 alone:
+
+| Test | Expected |
+|---|---|
+| request of the library opened by the Python implementation, and reply of that implementation opened by the library | same hash, codes and content |
+| reply of `bok enroll` opened by the Python implementation | signature and content correct |
+| complete procedure with program and library, then a tunnel to a lighthouse | works |
+| renewal with an existing and with a new node key, change of the network keys, reply with `-cert` | works, no new certificate in the last case |
+| attacker with his own CA of the same name, with and without `known_ca` | `other_ca`, or `known` false and a different `ca_check` |
+| replies exchanged between two phones, old reply for a new request, signed content encrypted again for another phone | `other_device` |
+| request exchanged on the way, code of the phone typed | exit code 1, no files |
+| the two messages with more than a request, in a real shell | code not accepted, nothing executed |
+| signature of a reply in a certificate, checked by a real node | no tunnel |
+| corrected second reply for one request | opens, `created` is later |
+| reply with 10 MB, random texts, all prefixes of a valid text | an error within a second, no growth of the memory |
+| planted keys in template, key file and state | in no output of program or library, except in the results |
+| change of the CA by the steps of A 7.2 | tunnels work after each step |
+| lost phone by the steps of A 7.2 | the tunnel is closed and does not return, the old key gets no answer after the last step |
+
 ## 9. Deviations and additions
 
 Differences from ARCHITECTURE.md:
@@ -1436,6 +1518,17 @@ Additions for the library:
 15. A reload in the library is checked completely before it is applied. In the program,
     the parts of a broken configuration that are valid still apply, as before.
 16. Log lines that cannot be written at once are dropped and counted.
+
+Additions for the enrolment:
+
+17. The administrator types the code of the phone, and `bok enroll` compares it. It never
+    shows the expected code.
+18. The codes are calculated with a slow hash (section 13.4).
+19. `bok_enroll_open` requires `known_ca` for a request with an existing node key.
+20. A new certificate is valid from 5 minutes before its creation, and for one year by
+    default. `bok-cert` uses the end of the CA instead. The value is a single constant and can
+    still change.
+21. `bok enroll` accepts a request only from a file or a pipe (section 13.7).
 
 ## 10. Traceability
 
@@ -1520,6 +1613,24 @@ Library, by the points of the request from the app:
 | 5.6 | sleep, repeated starts | 3.6, 12.4 |
 | 5.9 | hidden secrets, refused values | 4.4, 5.9 |
 | 7.1 | library | 6.3, 12 |
+| 2.2 (10) | joining without trust in the channel | 13 |
+| 7.2 | enrolment | 13 |
+
+Enrolment, by the points of the request from the app:
+
+| Point | Here |
+|---|---|
+| E1 private key stays on the phone, existing key possible | 13.3, 13.8, 13.9 |
+| E2 reply encrypted for this phone, separate key pair | 13.3, 13.5 |
+| E3 replaced request noticed, code over everything with enough length | 13.3, 13.4, 13.7 |
+| E3 reply signed by the CA, code of the CA, only known CAs later | 13.4, 13.5, 13.9 |
+| E3 no confusion with the signature of a certificate | 13.5 |
+| E4 size, QR code, file if too large | 13.2, 13.7 |
+| E5 one line with prefix and version, line breaks ignored | 13.2 |
+| Q11 functions | 13.9 |
+| Q12 format, encryption, signature, codes | 13.2 to 13.6 |
+| Q13 command, template, passphrase, existing certificate | 13.7 |
+| lost phone | A 7.2 |
 
 ## 11. Experiments
 
@@ -1562,6 +1673,28 @@ loaded with Python's `ctypes` in a network namespace with a real tun device:
 | `CLOCK_BOOTTIME`? | Works with the 64-bit and the 32-bit system call. `test/net/lib/clock.py` changes only `CLOCK_REALTIME` and still works. It can simulate sleep if its filter also answers clock number 7 |
 
 Not possible here: a build with the NDK, 32-bit cgo, everything on Android, and sleep.
+
+Done for the enrolment with Go 1.27.5 on Linux amd64 and a prototype of section 13:
+
+| Question | Result |
+|---|---|
+| Do two implementations agree? | Yes. Go opens the reply of the Python program and calculates the same hash, codes and state. Python opens and verifies a reply of Go |
+| Is the signature of a reply valid for a certificate, or the reverse? | No, for versions 1 and 2. Also not when the bytes of a real certificate are signed with the context. The text in front of the context form is not a valid point |
+| Replaced, exchanged, old and forwarded replies? | Refused with the codes in section 13.5. Without `known_ca`, a reply of an attacker with a CA of the same name opens, and only `ca_check` differs |
+| Changed bits? | All of about 6700 changed bits of a reply are refused. Each changed bit of a request is refused or gives another hash |
+| Additional bytes in certificates? | Nebula accepts them behind the fields of version 2 with an unchanged fingerprint. The comparison with `Marshal` refuses them |
+| Public keys of low order? | HPKE refuses them |
+| Large and random input? | 10 MB are refused in 6 ms. The largest texts take about 12 ms, most of it for the code. 47532 damaged contents: none accepted, no panic, at most 15 ms. 1.1 million runs of the fuzzer each for the content and for requests: no finding |
+| Is compression worth it? | 1150 characters become 962, and a configuration with comments of 1294 bytes 1607 instead of 2434. Not used, see A 9 |
+| Can the QR code be read? | A decoder read the printed characters of 102 to 2014 characters of text, both levels, from a drawn image. Not tested with a camera |
+| Can the template be checked without the private key of the phone? | Yes, with a temporary CA in Nebula's test mode. A wrong firewall rule was found. A lighthouse outside the network of the certificate was not reported |
+| Can a message with more than a request do harm? | Not with the rules in section 13.7. The two messages of section 8 were tried in a shell in a pseudo terminal, as file, as pipe, and pasted at the question. Without these rules, both attacks worked |
+| Do replies and network keys behave as described in A 7.2? | Two nodes, one of which had only the old key while the other already sent with the new one, did not reach each other, also not through a relay. Both reached the nodes that knew both keys |
+| Size and modules? | 200 KB more for `bok`. `debian/check-copyright` accepts the result without a change |
+| Other systems? | The package passes `go vet` for windows/amd64, darwin/arm64, freebsd/amd64, android/arm64 and linux/arm |
+
+Not possible here: the check of the template with `Library.Check`, which does not exist yet,
+and everything on a phone.
 
 ## 12. Library
 
@@ -1624,6 +1757,17 @@ char *bok_generate_network_key(void);
 /* A new key pair for a node as JSON. */
 char *bok_generate_node_keys(void);
 
+/* Creates a request to join a network or to renew a certificate. node_key is the PEM text of
+ * an existing private key, or NULL for a new one. Returns JSON. Its field "state" contains
+ * private keys. */
+char *bok_enroll_request(const char *name, const char *node_key);
+
+/* Opens the reply to a request. known_ca contains the CA certificates of the network as PEM.
+ * NULL means that the network is new. The field "known" is then false, and the result must
+ * not be trusted before the user has compared "ca_check" with the administrator. Returns
+ * JSON with private keys. */
+char *bok_enroll_open(const char *state, const char *reply, const char *known_ca);
+
 /* Releases a returned text. NULL is allowed. */
 void bok_free(char *s);
 
@@ -1633,6 +1777,9 @@ void bok_free(char *s);
 
 #endif
 ```
+
+The two functions `bok_enroll_*` and the field `enroll` of `bok_version` are added together
+with the enrolment, not before. Until then, the header does not contain them.
 
 A NULL argument counts as an empty text. An empty `pki` counts as NULL.
 
@@ -1649,7 +1796,9 @@ byte array and convert it with `UTF_8`.
 its signature or meaning changes, a JSON field is removed or changes its type or meaning, a
 code of `bok_check` changes its meaning, or a counter of section 3.9 is renamed or removed.
 They do not change for new functions, new JSON fields, new codes, new counters and changed
-texts. Callers ignore unknown fields and treat unknown codes like `internal`.
+texts. The codes of `bok_enroll_request` and `bok_enroll_open` follow the same rule as those
+of `bok_check`. The version of the enrolment formats is independent of this number. Callers
+ignore unknown fields and treat unknown codes like `internal`.
 
 ### 12.3 Results
 
@@ -1658,8 +1807,11 @@ All JSON results are objects in one line. Lists are never `null`.
 **bok_version**
 
 ```json
-{"bok": "0.2.0", "nebula": "1.12.0", "interface": 1}
+{"bok": "0.2.0", "nebula": "1.12.0", "interface": 1, "enroll": 1}
 ```
+
+`enroll` is the version of the formats in section 13. If it is missing, the library has no
+enrolment.
 
 **bok_check**, valid configuration:
 
@@ -1753,7 +1905,8 @@ made with `bok-cert keygen`.
 | `bok_rebind` | nothing | nothing | calls `RebindUDPServer` | nothing |
 | `bok_status` | `stopped` | `starting` | `running` | `stopping` |
 
-`bok_version`, `bok_check`, `bok_generate_*` and `bok_free` do not depend on the state.
+`bok_version`, `bok_check`, `bok_generate_*`, `bok_enroll_*` and `bok_free` do not depend on the
+state.
 `bok_check` can run beside a node, and does not affect it.
 
 - **Result of bok_wait.** A new start clears it. A node that ends by itself sets it to the
@@ -1926,7 +2079,9 @@ the file.
 
 - All texts that come from Nebula, from errors and from certificates pass `Clean` one by one,
   before the JSON is built. The finished JSON is not filtered, because this could damage it.
-- Only `bok_generate_network_key` and `bok_generate_node_keys` return secrets.
+- Only these functions return secrets: `bok_generate_network_key`, `bok_generate_node_keys`,
+  `bok_enroll_request` in `state`, and `bok_enroll_open` in `keys` and `pki.key`. These values
+  do not pass `Clean`, which would destroy them. The error texts of the functions do.
 - Status, check and log contain fingerprints, names, addresses and counters, and no text from the
   arguments except names of options and the values that Nebula quotes in its errors.
 - Secrets in memory are not wiped. Go copies values, so wiping one copy would only appear to help.
@@ -1945,3 +2100,621 @@ the end of a node. Nothing in the library reads it.
 - keep one thread in `bok_wait`, and call `bok_rebind` when the network changes
 - limit the size of the log
 - pass complete texts to `bok_reload`, also if only the network keys change
+- for the enrolment, follow the list in section 13.9
+
+## 13. Enrolment
+
+### 13.1 Package and rules
+
+`internal/enroll` contains the formats, the codes and all checks for both ends. It reads no
+files, asks no questions, writes no log and keeps nothing. `internal/libbok` and `cmd/bok`
+only pass data to it.
+
+```go
+package enroll
+
+const FormatVersion = 1
+
+// Error is the only type of error of this package. Text never contains input.
+type Error struct{ Code, Text string }
+
+func (e *Error) Error() string
+
+// Request is a valid request. Its fields must not be changed.
+type Request struct {
+	Name    string
+	NodeKey [32]byte // public, X25519
+	/* unexported: public encryption key, hash */
+}
+
+// NewRequest creates a request. nodeKey is the PEM text of an existing private key, or empty
+// for a new one. state contains the private keys.
+func NewRequest(name, nodeKey string) (r *Request, state string, err error)
+func ParseRequest(text string) (*Request, error)
+func (r *Request) Text() string  // bokreq1:...
+func (r *Request) Check() string // the code
+
+// Reply is the content of a reply.
+type Reply struct {
+	Created     time.Time              // whole seconds
+	CAs         []cert.Certificate     // 1 to 4
+	Cert        cert.Certificate       // its issuer is the signer of the reply
+	NetworkKeys [][codec.KeyLen]byte   // 1 to 4, the first one is used for sending
+	Config      string
+}
+
+// Seal checks the reply like Open, signs it with the key of the issuer of Cert and
+// encrypts it for the phone.
+func (r *Request) Seal(p *Reply, caKey ed25519.PrivateKey) (string, error)
+
+// Opened is a reply that has passed all checks. If Known is false, it proves nothing
+// before the user has compared CACheck(Signer).
+type Opened struct {
+	Reply
+	Signer  cert.Certificate
+	Known   bool   // Signer is in knownCA
+	NodeKey string // private, PEM
+}
+
+func Open(state, reply, knownCA string) (*Opened, error)
+
+func CACheck(ca cert.Certificate) string
+func SameCheck(code, typed string) bool
+func ValidName(name string) bool
+func DisplayName(name string) string // section 13.6
+```
+
+`Seal` and `Open` share the functions that parse and check the content (steps 5 to 9 in
+section 13.5). `Seal` runs them on the finished content, so that the program cannot create a
+reply that the phone refuses, except for the check of the private key.
+
+The package uses `crypto/hpke`, `crypto/ed25519`, `crypto/ecdh`, `crypto/pbkdf2`,
+`crypto/sha256`, `encoding/base32`, `encoding/base64` and `encoding/pem` of the standard
+library, Nebula's package `cert`, and `golang.org/x/crypto/cryptobyte` for reading and writing
+the fields.
+
+### 13.2 Text form
+
+`bokreq1:`, `bokrep1:` or `bokstate1:`, followed by base64url without padding (RFC 4648
+section 5). The number is the version of the format. It covers everything in this section,
+including algorithms and context texts, and appears in the hash of the request. Request and
+reply always have the same version. There are no optional fields and no negotiation.
+
+Decoding, in this order:
+
+1. More than 65536 bytes: `format`. This is checked before anything else.
+2. All white space (`unicode.IsSpace`) is removed, wherever it is.
+3. The prefix must be the expected word, 1 to 9 digits and a colon. Otherwise `format`. If the
+   digits are not exactly `1`: `version`.
+4. The rest is decoded in strict mode (`base64.RawURLEncoding.Strict()`), so that unused bits
+   must be zero. Padding and every other character: `format`.
+
+A text has exactly one valid binary form, and apart from white space a binary form has exactly
+one valid text. `Seal` creates texts of at most 60000 characters, which leaves room for line
+breaks. All other limits of size follow from these two. Nothing is compressed.
+
+### 13.3 Request
+
+```
+offset  size  content
+0       32    public node key, X25519
+32      32    public encryption key, X25519
+64      1     n, length of the name in bytes, 1 to 253
+65      n     name, UTF-8
+```
+
+The length must be exactly `65 + n`, and the name must be valid (section 13.6). Otherwise
+`format`.
+
+```
+request hash = SHA-256("bok enroll request 1" | request)
+```
+
+A phone with a name of 5 letters has a request of 102 characters.
+
+There is no proof that the sender has the private node key. Without it the certificate is
+useless, and the code shows from whom the request comes.
+
+### 13.4 Codes
+
+```
+code = first 10 bytes of PBKDF2-HMAC-SHA256(value, salt, 65536 iterations)
+```
+
+| Code | `value` | `salt` |
+|---|---|---|
+| request | request hash, 32 bytes | `bok enroll request check 1` |
+| CA | fingerprint of the certificate, 32 bytes | `bok enroll ca check 1` |
+
+The 80 bits are written, highest bits first, as 16 characters of the alphabet
+`0123456789ABCDEFGHJKMNPQRSTVWXYZ` (Crockford's base32) in four groups with hyphens:
+`WFQG-WM6W-TZKC-FPQQ`. I, L, O and U do not occur.
+
+`SameCheck` removes white space and hyphens, converts to upper case, reads O as 0 and I and L
+as 1, and compares all 16 characters.
+
+- **Coverage.** The code of the request covers name, both keys and the version. The code of
+  the CA covers the fingerprint that Nebula uses, and with it the name, validity, public key
+  and signature of the CA certificate. It is not calculated from the transmitted bytes: Nebula
+  ignores bytes behind the fields of a version 2 certificate, so an attacker could vary them
+  freely.
+- **Slow hash.** An attempt costs 131072 calls of the compression function instead of one. For
+  all 80 bits this gives 2^97. The code of a CA stays the same for years, and people tend to
+  compare the first and last group only. For these 40 bits the plain hash would need about a
+  minute on a graphics processor with an assumed 2 * 10^10 hashes per second, PBKDF2 about 80
+  days. An attacker who is content with any one of T codes, for example those of many networks,
+  needs 2^97/T. One calculation takes 10 ms on an x86-64 processor, and 33 ms with all optional
+  processor instructions switched off.
+
+### 13.5 Reply
+
+```
+offset  size  content
+0       8     first 8 bytes of the request hash
+8       32    encapsulated key           \  result of HPKE Seal
+40      ...   ciphertext with tag, 16    /
+```
+
+HPKE (RFC 9180) in base mode, one message, no additional data:
+
+| Parameter | Value |
+|---|---|
+| KEM | DHKEM(X25519, HKDF-SHA256), 0x0020 |
+| KDF | HKDF-SHA256, 0x0001 |
+| AEAD | ChaCha20-Poly1305, 0x0003 |
+| `info` | `bok enroll reply 1`, followed by the 32 bytes of the request hash |
+
+In Go: `hpke.Seal(pk, hpke.HKDFSHA256(), hpke.ChaCha20Poly1305(), info, plaintext)`. It fails
+for a public key of low order.
+
+Plaintext, all integers big endian:
+
+```
+size  content
+32    request hash
+4     time of creation, Unix time in seconds
+1     number of CA certificates, 1 to 4
+      each CA certificate      \  version (1): 1 or 2 | length (2) | certificate
+      certificate of the phone /
+1     number of network keys, 1 to 4
+32    each network key, without prefix
+      configuration, UTF-8 without NUL, up to the signature
+64    signature
+```
+
+A certificate is the binary form that Nebula puts into PEM (`Certificate.Marshal`).
+
+**Signature.** Ed25519ctx (RFC 8032 section 5.1) with the key of the CA, over everything
+before the signature, with the context `bok enroll reply 1`:
+
+```go
+caKey.Sign(nil, content, &ed25519.Options{Context: "bok enroll reply 1"})
+```
+
+It binds the request with both keys, name and version, the time, all CAs including the one of
+the signer, the certificate, the network keys and the configuration.
+
+Nebula signs certificates with plain Ed25519. The context form puts the text
+`SigEd25519 no Ed25519 collisions` in front of all hashed data. In a plain signature its place
+is taken by the point R, and this text is not a valid point. So neither signature can be valid
+as the other, whatever was signed. This holds for certificates of versions 1 and 2, because
+both use the same function.
+
+**Order of the checks in Open:**
+
+| Step | Check | Code |
+|---|---|---|
+| 1 | the state can be read (section 13.8) | `internal` |
+| 2 | text form, at least 56 bytes | `format`, `version` |
+| 3 | the first 8 bytes belong to the request of the state | `other_device` |
+| 4 | `knownCA` is given if the request was made with an existing node key | `other_ca` |
+| 5 | decryption | `format` |
+| 6 | the plaintext has the form above. Each certificate has the curve Curve25519, and `Marshal` returns the same bytes. No network key twice | `format` |
+| 7 | the request hash is that of the state | `other_device` |
+| 8 | each CA is accepted by `CAPool.AddCA`, where `ErrExpired` counts as accepted, and none appears twice. The issuer of the certificate is one of them: the *signer* | `format` |
+| 9 | with `knownCA`: the fingerprint of the signer is in it | `other_ca`, or `ca` if `knownCA` cannot be read |
+| 10 | the signature is valid with the key of the signer | `other_ca` |
+| 11 | the certificate is not a CA, `VerifyCertificate` accepts it at its own `NotBefore`, and it belongs to the private node key | `format` |
+
+- `AddCA` checks the length of the public key. `ed25519.VerifyWithOptions` must not be called
+  before it, because it panics with a key of another length.
+- The CA in the reply is only used if its fingerprint is known. Another certificate with the
+  same name or even the same key is a different CA.
+- Validity is not compared with the clock here. `bok_check` does it and has codes for it.
+- The configuration is not checked here either, except for UTF-8 and NUL.
+- Errors of Nebula's package `cert` are replaced by texts of our own, such as
+  `content: CA certificate not usable`, because they quote names from the certificates.
+- Everybody who has the request can create an encrypted text that reaches step 6. The parser
+  must therefore be as robust as one for network input.
+
+### 13.6 Names
+
+A name is valid if
+
+- it is valid UTF-8 with 1 to 64 characters (code points) and at most 253 bytes, the limit of
+  Nebula
+- `unicode.IsPrint` is true for each character. This excludes control characters, all
+  characters that change the direction of text, zero-width characters, private and unassigned
+  ones, line separators and all spaces except U+0020
+- no character has the property `Other_Default_Ignorable_Code_Point` or `Variation_Selector`,
+  and none is U+2800. These are invisible although they count as printable
+- it neither begins nor ends with a space and does not begin with a combining mark
+
+Letters of all scripts are allowed. Two names can therefore look the same and be different,
+for example with a Cyrillic letter. The program makes this visible: it prints names and groups
+with `strconv.Quote`, a name on a line of its own, and if it contains characters outside
+ASCII, a second line with their numbers (`strconv.QuoteToASCII`). This also shows what a text
+written from right to left contains.
+
+Nebula's firewall rules can name hosts. **A phone that gets the name of another node gets its
+rights in such rules.** The administrator must therefore look at the name, or set it with
+`-name`. No file name is ever formed from it, because it may contain `/`.
+
+Because the tables of Unicode grow, a newer Go version can accept more names than an older
+one. The result is an error, never a different name.
+
+`DisplayName` is for names that did not go through this check, such as that of a CA. It
+replaces each character that is not allowed by U+FFFD and cuts after 64 characters.
+
+### 13.7 bok enroll
+
+```
+bok enroll -template FILE -out FILE (-networks LIST | -cert FILE) [flags] REQUEST
+```
+
+| Flag | Meaning | Default |
+|---|---|---|
+| `REQUEST` | file with the request, or `-` for a pipe | required |
+| `-ca-crt FILE` | CA certificates for the phone, 1 to 4. The first one signs | `ca.crt` |
+| `-ca-key FILE` | private key of the first CA certificate | `ca.key` |
+| `-keys FILE` | network keys in the form of a key file | `keys` |
+| `-template FILE` | configuration for the phone | required |
+| `-networks LIST` | VPN addresses with prefix length, separated by commas | required without `-cert` |
+| `-groups LIST` | groups, separated by commas | none |
+| `-name NAME` | name in the certificate | name in the request |
+| `-duration TIME` | validity from now on, for example `2160h` | `8760h`, at most until the CA ends |
+| `-cert FILE` | existing certificate of this phone. No new one is signed | |
+| `-check CODE` | the code, instead of the question. Requires `-name` or `-cert` | |
+| `-out FILE` | file for the reply. The new certificate goes to `FILE.crt` | required |
+| `-qr` | also show the reply as a QR code | |
+
+**The request is foreign text.** It never passes through a shell or the terminal:
+
+- The text itself is not accepted as an argument, because pasting it into the command line of a
+  shell can execute it.
+- With `-`, standard input must not be a terminal. Otherwise a pasted message could contain more
+  than the request: the code of the attacker as the answer to the question, or commands that the
+  shell executes after the program has ended.
+- File or pipe are read to the end. Only white space may precede or follow the request. All
+  other text is an error, because it damages the prefix or the length.
+- Input that is already waiting on the terminal is discarded before each question and before the
+  program ends: `TCFLSH` on Linux, `TIOCFLUSH` on macOS and BSD, `FlushConsoleInputBuffer` on
+  Windows.
+
+`-cert` excludes `-networks`, `-groups`, `-name` and `-duration`.
+
+**Steps.** Each error ends the program. Nothing is signed before step 8, and nothing written
+before step 9.
+
+1. Read the command line and all files. `ca.key` and the key file follow rules 1 to 3 of
+   section 4.3, so a file that all users can read is refused. The others must be regular files
+   of at most 64 KiB, the template of at most 32 KiB. An encrypted CA key is recognised here,
+   but not opened.
+2. `FILE` and `FILE.crt` must not exist. With `-cert`, this concerns only `FILE`.
+3. Check the CA: Curve25519, not expired.
+4. Determine the content of the certificate:
+   - version: that of the first CA certificate. Version 1 allows exactly one IPv4 address
+   - not before: now minus 5 minutes, but not before the CA. Otherwise a phone whose clock is
+     slightly behind would refuse a reply that it reads at once
+   - not after: now plus `-duration`. The default is one constant, `defaultDuration`. With it,
+     the end of the CA is the limit. An explicit value beyond it is an error
+   - public key: that of the request. No unsafe networks, not a CA
+   - with `-cert`: the file contains one certificate, not expired, issued by the first CA,
+     with the public node key of the request, and not on `pki.blocklist` of the template
+5. Check the template (below).
+6. Print the summary. Ask for the code, at most three times. An empty answer ends the program.
+7. If necessary, ask for the passphrase of the CA key, at most three times. The key must
+   belong to the first CA certificate.
+8. Sign the certificate with `TBSCertificate.Sign`, then create the reply with `Seal`. The
+   time of creation is the clock of this computer.
+9. Write `FILE.crt`, then `FILE`, both with `O_EXCL` and mode 0600, and flush them to the
+   disk. If the second one fails, the first one stays, because the certificate exists. With
+   `-cert`, only `FILE` is written.
+10. Print the result, and the QR code if requested.
+
+**Dialogue**
+
+```
+$ bok enroll -networks 10.99.0.7/24 -groups phones -template phone.yml -out phone.reply request.txt
+Name:      "phone"
+Networks:  10.99.0.7/24
+Groups:    "phones"
+Valid:     2026-12-29 20:55 UTC to 2027-12-29 21:00 UTC
+Keys:      5f0e6d7c8b9a
+CA:        "example-net", code 7W2T-K3N7-R1QP-EB95
+
+Ask the user for the code on the phone, by telephone or in person, not the way the
+request came. If the phone does not know this network yet, read the code of the CA to
+the user.
+Code on the phone: wfqg wm6w tzkc fpqq
+Passphrase of the CA key:
+Certificate: phone.reply.crt, fingerprint 1cd91f924a7e...
+Reply:       phone.reply, 1134 characters
+Keep the certificate. Its fingerprint is needed to block the phone if it is lost.
+```
+
+- With `-cert`, the first line is `Existing certificate, no new one is signed`. The other
+  values come from that certificate.
+- Warnings of the check of the template appear before the question as `Warning: TEXT`.
+- The fingerprint is printed completely. With `-cert`, the lines about the certificate are
+  missing.
+- The expected code is never printed, not even after a wrong answer. Otherwise it would be
+  tempting to copy it.
+- Questions and answers use the terminal of the process: `/dev/tty`, on Windows `CONIN$` and
+  `CONOUT$`. So they work while the request comes from a pipe. Without a terminal, the
+  program needs `-check` and a CA key without a passphrase.
+- The passphrase is read with `term.ReadPassword`. There is no flag and no environment
+  variable for it.
+- The summary goes to the terminal, or to stderr if there is none, so that it is always visible
+  next to the question. The result and the QR code go to stdout. Everything except the QR
+  code passes the filter for output (section 4.4). Neither the reply nor any secret is printed
+  as text.
+
+**Exit codes.** 0 if the reply was written, also if the QR code could not be shown. 1 in all
+other cases, with `bok: TEXT` on stderr as for the other commands.
+
+| Text | Case |
+|---|---|
+| `request: TEXT` | an error of `ParseRequest`, texts in section 13.9 |
+| `request: must come from a file or a pipe, not from the terminal` | |
+| `NAME: ...` | a file cannot be read, texts as in section 4.4 |
+| `CA certificate: uses the curve P256, enrolment needs Curve25519` | |
+| `CA certificate: expired` | |
+| `CA key: does not belong to the first CA certificate` | |
+| `CA key: wrong passphrase or damaged file` | after three attempts |
+| `networks: entry N is not an address with a prefix length` | |
+| `networks: a CA of version 1 allows exactly one IPv4 address` | |
+| `name: not allowed, use -name` | see section 13.6, also for a value of `-name` |
+| `duration: longer than the validity of the CA` | also `duration: must be positive` |
+| `certificate: does not belong to the node key of this request` | with `-cert`. Also `was not issued by the first CA certificate` and `expired` |
+| `certificate: is on the block list of the template` | with `-cert` |
+| `template: contains a secret` | |
+| `template: pki.ca must not be set, the reply contains it` | also `pki.cert`, `pki.key` |
+| `certificate: TEXT` | Nebula refuses the properties, for example a group that the CA does not allow |
+| `template: TEXT` | an error of `bok_check` |
+| `FILE: already exists` | |
+| `the code does not belong to this request, nothing was signed` | after three attempts, or with `-check` |
+| `no terminal for the question, use -check` | |
+| `the reply is too large` | more than 60000 characters |
+
+**Template.** It is the configuration for all phones, without anything that belongs to one of
+them:
+
+- It must not contain a secret: `HideKeys` must return it unchanged. This finds network keys,
+  private keys in PEM form and states of requests, also in comments.
+- `pki.ca`, `pki.cert` and `pki.key` must not be set. Other options of the section are
+  allowed, above all `pki.blocklist`.
+- It must pass `Library.Check`, the function behind `bok_check`, with the network keys. This
+  check needs a private key, which only the phone has. The program therefore creates a
+  temporary CA, node key and certificate in memory, checks with them and discards them. They
+  have the versions, names, networks, groups and validity of the real ones, so that a
+  certificate that the CA may not issue is found here as well. The real CA key is not needed.
+- If `static_host_map` contains names, the check can already look them up on this computer,
+  which sends DNS queries. A warning appears, as in the library. Use addresses.
+- It is sent unchanged, including comments. Comments make the reply larger.
+
+**QR code.** It contains the text of the file, drawn with half blocks in black on white, set
+with escape sequences, so that it does not depend on the colours of the terminal. This output
+does not pass the filter, but it consists only of block characters and these sequences. The
+program takes the error correction level M, or L if M does not fit into the window, and prints
+nothing if L does not fit:
+
+```
+The reply does not fit into a QR code in this window (needs 121 x 61), use the file.
+```
+
+or `The reply is too large for a QR code, use the file.` above 2953 characters. Level M holds
+2331. A window of this size usually needs a smaller font:
+
+| Configuration | Reply | Level M | Level L |
+|---|---|---|---|
+| 331 bytes | 1150 characters | 137 x 69 | 121 x 61 |
+| 897 bytes | 1904 characters | 169 x 85 | 153 x 77 |
+
+The code comes from `github.com/skip2/go-qrcode`, which `bok-cert` already uses. Only
+`cmd/bok` imports it, so it is not part of the library.
+
+### 13.8 State
+
+```
+offset  size  content
+0       1     1 if the request was made with an existing node key, otherwise 0
+1       32    private node key
+33      32    private encryption key
+65      1     n, length of the name
+66      n     name
+```
+
+The text form is `bokstate1:`. `Open` calculates request and hash again from it, so the state
+cannot contradict itself. It is neither encrypted nor authenticated: whoever can read or
+change the storage of the app has everything in any case.
+
+A state opens every reply for its request, as often as needed, also in another process.
+Nothing is recorded in it.
+
+### 13.9 Functions of the library
+
+```c
+char *bok_enroll_request(const char *name, const char *node_key);
+char *bok_enroll_open(const char *state, const char *reply, const char *known_ca);
+```
+
+They do not depend on the state of the node, use no network, no files and no log, and may run
+at the same time as every other function. Each takes some 10 ms or more, so they do not belong
+on the thread of the user interface.
+
+**bok_enroll_request**
+
+```json
+{"request": "bokreq1:...", "check": "WFQG-WM6W-TZKC-FPQQ", "state": "bokstate1:..."}
+```
+
+**bok_enroll_open**
+
+```json
+{
+  "network": "example-net",
+  "ca_check": "7W2T-K3N7-R1QP-EB95",
+  "known": false,
+  "created": "2026-12-30T00:00:00Z",
+  "config": "...",
+  "keys": "bok1:...\n",
+  "pki": {"ca": "-----BEGIN NEBULA CERTIFICATE V2-----\n...", "cert": "...", "key": "..."}
+}
+```
+
+- `network` is the name of the signer, through `DisplayName`. It can be empty for a CA of
+  version 1. The sender chooses it, so at the first enrolment it proves nothing.
+- `ca_check` is the code of the signer.
+- `known` is true if `known_ca` was given and contains the signer. Only then may the app store
+  the result without a comparison of the code.
+- `created` is the time of creation in UTC, as stated by the computer of the administrator.
+- `pki.ca` contains all CAs in the order of the reply. It replaces the stored ones completely.
+- `config`, `keys` and `pki` go unchanged into `bok_check` and `bok_start`.
+
+Errors are `{"code": "...", "error": "..."}`:
+
+| `code` | Function | Text | Meaning |
+|---|---|---|---|
+| `name` | request | `name: not allowed` | section 13.6 |
+| `key` | request | `node key: not a private key for Curve25519` | |
+| `format` | open | `not a reply of Bok`, `damaged`, `longer than 64 KiB`, `content: ...` | copied incompletely, another text, or not made by Bok |
+| `version` | open | `made for another version of Bok` | one side needs an update |
+| `other_device` | open | `made for another request` | also for an older request of the same phone |
+| `other_ca` | open | `not signed by a CA of this network`, `known_ca is needed for a request with an existing node key` | |
+| `ca` | open | `known_ca: not usable` | |
+| `internal` | both | `state: damaged`, `internal error: ...` | |
+
+`ParseRequest` uses the texts of `format` and `version` with `request` instead of `reply`.
+
+A NULL or empty `known_ca` means the first enrolment. **An app that passes NULL by mistake
+loses the protection.** As a safeguard, this is refused for a request with an existing node
+key. For a renewal with a new node key, which is better, the app itself has to remember for
+which network the request was made.
+
+**Procedure in the app**
+
+| State of a request | Event | Result |
+|---|---|---|
+| none | `bok_enroll_request` | open. The app stores `state`, the network or "new", `request` and `check` |
+| open | error of `bok_enroll_open` | open |
+| open | reply with `known` true | checking |
+| open | reply with `known` false | comparing. The result exists in memory only |
+| comparing | code confirmed | checking |
+| comparing | code wrong, or app closed | open |
+| checking | `created` is earlier than that of the stored settings | ask the user, then checking or open |
+| checking | `bok_check` reports any error | open. Nothing is stored. A corrected reply can follow |
+| checking | `bok_check` accepts | stored. Then delete the `state` |
+| open | user discards the request | none |
+
+What the app has to do:
+
+- Offer to share the request without its code, and never put both into one message. Next to
+  the code, say that it is to be read out by telephone or in person.
+- Store `state` encrypted, and delete it as soon as the result is stored.
+- At the first enrolment, let the user type the code of the CA. A button alone will be pressed
+  without a comparison. `SameCheck` in section 13.4 describes the tolerant comparison.
+- Store a result without this comparison only if `known` is true.
+- Never store a result that `bok_check` refuses, also not with `cert_expired` or
+  `cert_not_yet_valid`. Working settings would be lost otherwise.
+- Do not start or store a new network before the comparison. If a network with the same name
+  exists, say that it is a different one.
+- Always pass the stored `pki.ca` as `known_ca` for a known network. If this fails with
+  `other_ca`, do not offer to try again without it, and do not propose to delete the network.
+  This is what an attacker wants to achieve. Deleting a network and enrolling again must be
+  possible, but only as an action that the user starts on the advice of the administrator (A
+  7.2).
+- **Time.** Show `created` before storing, and store it with the network. If the network
+  already has settings with a later time, show both times and ask before replacing them. This
+  also covers several open requests for the same network, whose replies can arrive in any
+  order. If several replies for one request exist, take the latest one. The time is only a
+  statement of the administrator's clock: do not refuse a reply because of it, and do not
+  compare it with the clock of the phone.
+
+### 13.10 Test vectors
+
+Calculated with an independent program in Python. Its HPKE, Ed25519 and Nebula certificates
+are written from the specifications. From libraries it takes only X25519, ChaCha20-Poly1305,
+SHA-2, HMAC and PBKDF2. All keys are counting patterns. White space in the texts has no
+meaning.
+
+```
+private node key
+  000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f
+private encryption key
+  202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f
+Ed25519 seed of the CA
+  404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f
+ephemeral private key of HPKE
+  606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f
+network key
+  808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f
+name
+  phone
+configuration, with a line break at the end
+  bok: {}
+time of creation
+  1798588800
+request
+  bokreq1:j0DFrbaPJWJK5bIU6nZ6bslNgp09e14a0bpvPiE4KF81gHLWNliA0a7qMprfkSE4OFHtIaKOO3XpZdDS
+  zRZiVAVwaG9uZQ
+request hash
+  3b0e567f6f29bedc806ccb6be9a26c96ee35ffa6822987baa42392d35f10106c
+code of the request
+  WFQG-WM6W-TZKC-FPQQ
+state
+  bokstate1:AAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4fICEiIyQlJicoKSorLC0uLzAxMjM0NTY3OD
+  k6Ozw9Pj8FcGhvbmU
+CA certificate: version 2, example-net, 1767225600 to 2082758400
+  308182a01c800b6578616d706c652d6e65748401ff85046955b90086047c245f0082202543b92ff109551147
+  6adc8369db6ddc933665a11978dda1404ee1066ca9559d8340a62f60624c87ea5340a03a817ada5dc9b83dc4
+  1ac21cce9b182e1f49760eaa03205d7c323f489ab1322db063d06788c6277cd1c5397eb74ecbd4588e6adbe8
+  04
+its fingerprint
+  8d707494dcbe65c4b2534df3fbc4158c91d38611b58038021d1bd8a7c03a835d
+code of the CA
+  7W2T-K3N7-R1QP-EB95
+certificate: version 2, phone, 10.99.0.7/24, group phones, 1767225600 to 2082758399
+  3081aea048800570686f6e65a10704050a63000718a3080c0670686f6e657385046955b90086047c245eff87
+  208d707494dcbe65c4b2534df3fbc4158c91d38611b58038021d1bd8a7c03a835d82208f40c5adb68f25624a
+  e5b214ea767a6ec94d829d3d7b5e1ad1ba6f3e2138285f8340a0dbf6ce40e7377956be8d61e50ccc54f25a2a
+  edc2bce0a40b507c6916ccdd4172ea5615f167de7d17f130641ffbf7026171cb8c38b0d77a678a09d110a021
+  03
+signed content
+  3b0e567f6f29bedc806ccb6be9a26c96ee35ffa6822987baa42392d35f10106c6b34498001020085308182a0
+  1c800b6578616d706c652d6e65748401ff85046955b90086047c245f0082202543b92ff1095511476adc8369
+  db6ddc933665a11978dda1404ee1066ca9559d8340a62f60624c87ea5340a03a817ada5dc9b83dc41ac21cce
+  9b182e1f49760eaa03205d7c323f489ab1322db063d06788c6277cd1c5397eb74ecbd4588e6adbe8040200b1
+  3081aea048800570686f6e65a10704050a63000718a3080c0670686f6e657385046955b90086047c245eff87
+  208d707494dcbe65c4b2534df3fbc4158c91d38611b58038021d1bd8a7c03a835d82208f40c5adb68f25624a
+  e5b214ea767a6ec94d829d3d7b5e1ad1ba6f3e2138285f8340a0dbf6ce40e7377956be8d61e50ccc54f25a2a
+  edc2bce0a40b507c6916ccdd4172ea5615f167de7d17f130641ffbf7026171cb8c38b0d77a678a09d110a021
+  0301808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f626f6b3a207b7d0a
+signature
+  c73205d97e247e6f6d17225bf5f19be3c204e0df97ed7268fc29856e487eaf0ed6824353340288a7f48624a4
+  bde202aa78936e3a1bd0c2b9f8c168f50af95309
+reply
+  bokrep1:Ow5Wf28pvtxnXdV07XeJMQs9LnaB83kLRmx3OxUh_s82V3lYNx6lLzWJkZPzh5TvBOuUk8BAUZTPeSUz
+  dqVf7pjG9suVC-fwWCNx_r52S_unDtzbmbVoHfaTklXcnZW6IIjqQFtT4HOyuV-HkAXiwKQoSVfqp3JYpknv9H3N
+  dvGVH8A0u2pIuGW6MC086oeh8wO635O32iQSUzfXz2Y44F7MCAuF7cg_O-rRdjIYpmclpCoP0dyqLMJ73H3UAgE1
+  C1JyOrINpccj_KZA6cbEkBhJVdw9hnx0CKd72iG3G9wpHAp4Jckw-ROpjl1PuUIepiB3ku5QzSrkVr9wNdqcp3Eo
+  rCtJCzM4cpFbnMXp6eK66T7hHFBpJ9P1Z-pCZ_7h9JXD7eHT09PAmIhP_a1DJ9vZ8dGazLkrc3gz78ArdxLE9HwG
+  _6YY81pqT3Jr4XpLXQZ0V9haKTtg3sm_Cl4vrPiflu6FHTNfSbN8XT3y2YS7XDeW_lgr4LbWJir76jQAErcsQFZ-
+  0apDGVy2fjvmZg7zFhuTFwTeT3MXl8-mgBdVv-9xE3bzu90ZCENSBf5uMFwDhz5x1ch1tHYriY-hX1wbaGr2jtl9
+  nGPJsbnQEhxhH97Ls9JKe6iywXBW-LlLjRW9o7gasQ_S_UcXQ3uZukQ6qxAMZj5LjdczHurLUvVVzQ
+```
+
+`Open` with this state, this reply and the CA must return these values. Go's `crypto/hpke`
+does not accept a chosen ephemeral key, so the reply cannot be reproduced with `Seal`. For
+that direction the test opens its own result, and the independent suite opens replies of the
+program with the Python implementation.

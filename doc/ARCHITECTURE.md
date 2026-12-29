@@ -35,6 +35,8 @@ certificates.
   file gives Bok access to the socket.
 - The same code is also available as a library with a small C interface, made for an
   Android app (section 7.1).
+- Phones join a network with a request and a signed, encrypted reply, without a server
+  (section 7.2).
 - All nodes need clocks that agree within two minutes.
 
 ## 2. Goals and threat model
@@ -65,6 +67,8 @@ easily. Section 3 has the details.
 9. A mobile app can run a node inside its own process. Program and library share one
    implementation of start, reload and stop, so that both have the same disguise and the
    same checks.
+10. A phone can join a network and renew its certificate without its private key leaving it,
+    and without trust in the channel that carries the messages.
 
 ### 2.3 Adversary
 
@@ -82,8 +86,13 @@ The adversary
 On a phone, a second adversary matters: another app, a shared log file or a backup. The app
 therefore stores all keys encrypted and passes them in memory. The library writes no files,
 opens no listener except the VPN socket, and gives out no secrets in results and logs. The
-only exceptions are the two functions that create keys. Whoever controls the process of the
-app or the system of the phone can read the keys from memory, and nothing here prevents it.
+only exceptions are the two functions that create keys and the two for the enrolment (section
+7.2). Whoever controls the process of the app or the system of the phone can read the keys from
+memory, and nothing here prevents it.
+
+During an enrolment, the adversary also controls the messenger or mail server. He can read,
+hold back, replace and repeat all messages there. He does not control the telephone call or
+the meeting in which the codes are compared, the phone, and the computer with the CA key.
 
 ### 2.4 Outside the scope
 
@@ -96,6 +105,10 @@ app or the system of the phone can read the keys from memory, and nothing here p
 - **Post-quantum protection** belongs in Nebula's handshake, not in the disguise.
 - **The app.** User interface, storage of secrets, the tun device and its routes belong to
   the app, which has its own repository. Bok provides the library and its C interface.
+- **Hiding the enrolment.** Request and reply can be recognised as messages of Bok.
+- **Identity of the user.** The administrator decides whom he believes on the telephone.
+- **Management of phones**: a list of devices and addresses, reminders before a certificate
+  expires, and automatic distribution of settings.
 
 ### 2.5 Possible later work
 
@@ -104,6 +117,7 @@ app or the system of the phone can read the keys from memory, and nothing here p
 - random variation of Nebula's timers
 - traffic that imitates QUIC, if evidence shows that it helps
 - a library for iOS and a Windows service
+- enrolment for CAs with the curve P256 or with a key in a hardware module
 
 A plugin interface for exchangeable disguises is not planned. One scheme that is
 maintained and reviewed is better than an interface nobody audits.
@@ -468,8 +482,8 @@ reads keys only from a file, so they cannot appear in printed configurations. Th
 gets them as a separate text and does not read `key_file` (section 7.1).
 
 **Secrets in output.** All output of program and library passes a filter that hides network
-keys and PEM blocks with a private key. Nebula allows private keys inside the configuration
-and prints the complete configuration in test mode.
+keys, PEM blocks with a private key and the state of an enrolment. Nebula allows private keys
+inside the configuration and prints the complete configuration in test mode.
 
 **Values that end the node.** Nebula v1.12.0 accepts some values with which it panics or uses
 up the memory, partly minutes later or after a reload that was reported as successful. Bok
@@ -653,7 +667,7 @@ runs it in a process of its own. A build for Linux serves the tests.
 ```
  app (Kotlin, JNI)            VpnService, tun device, stored secrets
         |
- C interface                  11 functions, texts and JSON
+ C interface                  13 functions, texts and JSON
         |
  cmd/libbok                   conversion of arguments and results, nothing else
         |
@@ -694,16 +708,162 @@ runs it in a process of its own. A build for Linux serves the tests.
 The app must keep the UDP socket of the library outside the VPN, on Android by excluding
 itself. Otherwise a default route through the VPN would carry the packets of the VPN itself.
 
+### 7.2 Enrolment of phones
+
+**Purpose.** A phone needs a certificate, the CA, the network key and a configuration. Its
+private key must not leave it, and the CA key must stay where it is. The enrolment carries
+this in two texts, a *request* from the phone and a *reply* from the administrator. The same
+procedure renews a certificate and delivers new network keys or a changed configuration. There
+is no server, and nothing new answers on the network.
+
+```
+ phone                                      computer with the CA key
+   |  1. bok_enroll_request                             |
+   |  ---- request: name, two public keys ------------> |  2. bok enroll
+   |                                                    |
+   |  <=== telephone or in person: code of the ======>  |  3. the administrator types the
+   |       request, code of the CA                      |     code of the request
+   |                                                    |
+   |  <--- reply: encrypted for the phone, ------------ |  4. certificate and reply are
+   |  5. bok_enroll_open     signed with the CA key     |     signed
+   |  6. comparison of the code of the CA, only at the first enrolment
+```
+
+Both ends are in this repository and use the same package. The reply can travel by e-mail,
+messenger, file or QR code.
+
+**Procedure**
+
+1. The phone creates a node key, or takes its existing one, and an encryption key for this
+   request only. It shows the request as text and QR code, and a code of 16 characters.
+2. The administrator passes the request to `bok enroll` as a file or through a pipe. It shows
+   the suggested name, the VPN address, the groups and the validity.
+3. The administrator gets the code from the user by telephone or in person and types it. The
+   program compares it with the code of the request in front of it. It does not show the
+   expected code.
+4. The program signs the certificate, puts everything into the reply, signs the reply with the
+   CA key and encrypts it for the phone.
+5. The phone opens the reply and checks that it belongs to its request.
+6. At the first enrolment, the user compares the code of the CA with the administrator. This
+   code is the same for every phone of the network, so both codes fit into one telephone call.
+   Later replies must come from a CA that the phone already has.
+
+**What protects against what**
+
+| Attack | Protection |
+|---|---|
+| Message that contains more than the request, such as a code or shell commands | The request is never pasted into the terminal. Additional text is an error |
+| Request replaced, or its name changed | The code covers the complete request. The administrator types it, so a similar code is not overlooked |
+| Many keys tried until a code matches | 80 bits, and each attempt costs 2^17 hash operations. With T suitable targets, 2^97/T in total |
+| Reply read by others | Encrypted for a key that belongs to this request only |
+| Reply replaced by one from a foreign CA | Known network: refused. First enrolment: the code of the CA differs |
+| Reply for another phone, or an old reply for a new request | The signature covers a hash of the request |
+| Signed reply passed on by its recipient to another phone | The same |
+| Signature of a reply used as a certificate, or the reverse | Different signature scheme: Ed25519 with a context string |
+| Configuration or network key changed | The signature covers all of it |
+| Name with control, invisible or text direction characters | Refused at both ends |
+| Harmful or oversized texts | Limits before decoding, one valid encoding only, no compression |
+
+**What it does not protect against**
+
+- *Codes sent the same way as the texts.* Whoever controls a messenger and can replace the
+  request and the code in it gets a certificate for a key of his own, and can give the phone a
+  network of his own. The codes help only over another channel.
+- *A user who confirms the first enrolment without a comparison.* The phone then joins the
+  network of the attacker. The program cannot detect this. The app should ask the user to type
+  the code of the CA, instead of showing it with a button. It must share the request without its
+  code, so that both do not travel in one message.
+- *An administrator who is deceived by the caller.* The code shows that the request came from
+  the phone of the person on the telephone, not who this person is.
+- *Recognition.* Request and reply begin with `bokreq1:` and `bokrep1:`. A mail or messenger
+  provider can search for that and learns who uses Bok, the name of the device, its public
+  node key and the size of the reply. Where this matters, show the QR codes in person.
+- *Suppressed messages.* An attacker can hold back a reply. The phone cannot know that a newer
+  one exists.
+- *A stolen phone or a stolen state.* The state of an open request contains the private keys.
+  Together with the reply it is the complete identity of the phone.
+- *A stolen CA key.* Its owner can issue certificates and replies.
+- *A recording kept until quantum computers can break X25519.* It reveals the content of the
+  reply. The private node key can then be calculated from the public one in the request.
+  Nebula's handshake has the same limit.
+
+**Time of the reply.** Several replies for one request are allowed, for example to correct a
+mistake, and several requests can be open at once. An attacker who holds back a reply could
+later let the phone return to old settings. Each reply therefore contains the time at which it
+was created, according to the clock of the administrator's computer and covered by the
+signature. The library reports it and does not judge it. The app stores it with the network
+and asks the user before it replaces settings by older ones.
+
+**Certificates.** The enrolment supports a CA with Curve25519 only. The certificate has the
+version of the CA certificate, is valid for one year by default (decision 22) and never longer
+than the CA. The issuer of the certificate is also the signer of the reply. A renewal should
+come with a new node key. The existing key is possible too.
+
+**Changing the CA** needs no new comparison on the phones, if the old CA introduces the new one:
+
+1. All computers get a CA file with both certificates. Each phone gets a reply of the old CA
+   that contains both.
+2. All nodes get certificates of the new CA. The replies for the phones are now signed by the
+   new CA and still contain both, because other nodes may still use old certificates.
+3. When no node uses a certificate of the old CA any more, remove it from all computers. Each
+   phone gets another reply, with the new CA only.
+
+A phone that misses the first step refuses the reply of the second one. It has to be enrolled
+as if it were new.
+
+**This procedure must not be used if the key of the old CA may have been stolen**, because the
+thief can introduce a CA of his own in the same way. Instead, create a new CA and new
+certificates, and remove the old CA from all computers at once. On each phone, the user
+deletes the network and enrols again as new, with a comparison of the code of the CA. The app
+must allow this, but must never propose it when a reply comes from a foreign CA: that is what
+an attacker would want.
+
+**Lost phone.** The phone has a valid certificate, its private key, the network key and the
+addresses of the lighthouses. Two things have to happen. The first closes the network to the
+phone, the second restores the disguise.
+
+*Block the certificates.* `bok enroll` stores every certificate that it signs. For each one of
+the lost phone that has not expired, also earlier ones and those from corrected replies,
+`bok-cert print -path FILE` shows the fingerprint. Add all of them to `pki.blocklist` on every
+node, lighthouses and relays first, and reload. Nebula then closes existing tunnels, too. A
+node without the entry still accepts the phone. Keep the entries until the certificates have
+expired.
+
+*Change the network key.* Create a new key with `bok keygen`, then:
+
+1. Add it as the second line on all computers, and reload.
+2. Send every other phone a reply with a key file that has the new key first and the old one
+   second, and with the block list in the template. Until all phones have it, a phone with the
+   new reply and one without it cannot reach each other reliably, even through a relay.
+3. When all phones have it, move the new key to the first line on all computers. A phone
+   without the new key is cut off from now on and needs a new reply.
+4. Remove the old key on all computers.
+5. Send every phone another reply, with the new key alone. Until then it still accepts the old
+   key.
+
+*Effort.* This takes two replies for each phone, and each reply needs a new request from the
+phone and a comparison of its code. For ten phones these are twenty requests and twenty
+comparisons. Step 5 can wait for the next renewal, but the change is complete only then.
+
+Until the old key has been removed from all nodes, including the phones, whoever has the lost
+phone can recognise the traffic of the network and get answers from nodes that still accept
+this key. He cannot read the traffic of others. If the phone is found again, treat it as a new
+one with a new node key.
+
+If the CA key was on the lost device, this is not enough. Then the procedure for a stolen CA key
+applies.
+
 ## 8. Repository, build and packages
 
 ```
-cmd/bok/              the bok program, including "bok keygen" and "bok ctl"
+cmd/bok/              the bok program, including "bok keygen", "bok enroll" and "bok ctl"
 cmd/libbok/           the C interface of the library and its header
 internal/codec/       wire formats, keys
 internal/transport/   socket wrapper, replay cache, decoys, counters
 internal/config/      the bok section and the key file
 internal/node/        start, reload and stop of a node, for program and library
 internal/libbok/      the library without its C interface
+internal/enroll/      requests, replies and codes of the enrolment, for both ends
 patches/              the Nebula patch
 test/                 network tests with real binaries
 debian/               Debian packaging
@@ -799,6 +959,13 @@ dependencies are not part of the repository, but binaries contain them.
   with a timestamp (15 seconds tolerance) and a nonce cache. Bok differs in sealing
   the complete handshake, because Nebula's handshake header is constant, and in the
   destination check, the start check and separate keys per use.
+- **Enrolment server.** More convenient, but it would be a service that answers on the
+  network, and the CA key or a part of its power would have to be online.
+- **Shorter codes.** 60 bits without a slow hash are within reach of an adversary with large
+  resources, and 20 characters are tiresome on the telephone.
+- **Compressed replies.** They would save about a sixth for a typical configuration (962
+  instead of 1150 characters). In return, foreign data would be decompressed, there would be
+  several valid encodings, and the length would depend on the content of secrets.
 
 ## 10. Verification
 
@@ -841,11 +1008,12 @@ result.
 The Debian package was installed, upgraded, removed and purged under systemd in an isolated
 Debian 13 system.
 
-**Not tested:** real networks and real filters, NAT and NAT64 gateways, a suspended
-computer, operation on Windows, macOS, BSD and mobile systems, ARM hardware, more than five
-nodes, the package on a real host, and whether the padding and junk defaults are good
-choices. The library is tested on Linux only. Its build with the NDK, its use from an app and
-its behaviour during the sleep of a phone are tested by the developers of the app.
+**Not tested:** real networks and real filters, NAT and NAT64 gateways, a suspended computer,
+operation on Windows, macOS, BSD and mobile systems, ARM hardware, more than five nodes, the
+package on a real host, and whether the padding and junk defaults are good choices, and the
+reading of the QR codes with a real phone. The library is tested on Linux only. Its build with
+the NDK, its use from an app and its behaviour during the sleep of a phone are tested by the
+developers of the app.
 
 ### Required tests
 
@@ -865,6 +1033,19 @@ The permanent test suite must contain at least:
   full or not read, and a search of all results and logs for planted keys
 - every value from section 5.9 that ends a node: refused at the start, and survived in a
   reload
+- the enrolment with an independent second implementation of the formats: each side opens
+  what the other has created
+- messages that contain more than a request: neither a code nor a shell command in them has an
+  effect
+- all attacks of section 7.2 for certificates of both versions: replaced, exchanged,
+  repeated, forwarded, truncated and changed requests and replies, and signatures used for
+  the wrong purpose
+- `bok enroll` as a program in a terminal: right and wrong code, CA key with a passphrase,
+  existing files, a template with a secret, a reply without a new certificate
+- a phone enrolled with the library connects to a real lighthouse, before and after a
+  renewal
+- a change of the CA and the loss of a phone by the steps of section 7.2. A block list entry
+  closes the tunnel
 
 ### Phases
 
@@ -877,6 +1058,7 @@ The permanent test suite must contain at least:
    TCP/TLS carrier is needed.
 6. **Library** for the Android app: shared code, interface, build, tests on Linux. The app
    itself is developed elsewhere.
+7. **Enrolment**, after the library.
 
 Nebula's in-memory test network parses packet headers in transit, so it can only run
 with a hook that returns the sockets unchanged.
@@ -915,6 +1097,14 @@ Taken on 2026-12-29:
     P-256 only, so an existing X.509 CA cannot issue Bok's certificates. It can vouch for the CA
     of the VPN by signing its file, see the README. Curve25519 is Nebula's default and has the
     smaller keys. Library and enrolment of phones support only this curve.
+19. **Enrolment of phones in this repository**, both ends with one implementation. Confirmed
+    by the owner on 2026-12-29.
+20. **Replies are signed with the CA key.** Confirmed by the owner on 2026-12-29. The key is
+    needed for every reply, also for one without a new certificate.
+21. **No enrolment server.** Confirmed by the owner on 2026-12-29.
+22. **Certificates of phones are valid for one year** by default, because a lost phone has to
+    stay on the block list until its certificates expire. This is a proposal that the owner
+    has not confirmed yet. The value is a single constant and easy to change.
 
 ## 12. Remaining exposure
 
@@ -946,6 +1136,15 @@ Accepted for now:
 - unknown faults in Nebula can still end the process of the app
 - in the library, a check of a configuration with host names in `static_host_map` can already
   send DNS queries
+- request and reply of an enrolment are recognisable, and show the name and the public node
+  key of the phone to whoever carries them
+- codes that are compared over a channel of the attacker, or not at all
+- a reply that is held back, and an old reply that the user accepts in spite of the question
+  of the app
+- after the loss of a phone, everything it could do until the block list and the new network
+  key have reached all nodes
+- the CA key is used more often than without the enrolment
+- `bok enroll` can send DNS queries for names in the `static_host_map` of the template
 
 Avoid port 4242 in Bok deployments.
 
