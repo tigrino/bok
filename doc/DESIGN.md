@@ -20,6 +20,7 @@ cmd/bok/ctl.go             "bok ctl", default control socket
 cmd/bok/enroll*.go         "bok enroll" and "bok network-code" (section 13.7)
 cmd/bok/terminal_linux.go  questions on the terminal (section 13.7)
 cmd/bok/invite*.go         "bok invite" (section 14.3)
+cmd/bok/collisions.go      warning about equal names in both (section 15.13)
 cmd/bok/defaults_*.go      default paths per platform
 cmd/bok/notify_linux.go    systemd notification, notify_other.go is empty
 cmd/libbok/bok.h           the C interface, written by hand (section 12.1)
@@ -30,15 +31,17 @@ internal/libbok/           the library without its C interface (section 12)
 internal/enroll/           formats, codes and checks of the enrolment (sections 13, 14)
 internal/codec/            wire formats and keys
 internal/transport/        socket wrapper and everything with state
-internal/config/           the bok section and the key file
+internal/config/           the sections bok and bok_names, and the key file
+internal/names/            names of hosts (section 15)
 ```
 
 | Package | Imports from this project | Imports from Nebula |
 |---|---|---|
 | `codec` | none | none |
 | `transport` | `codec` | `udp`, `config`, `logging`, `ratelimit` |
-| `config` | `codec`, `transport` (only the type `Settings`) | none |
-| `node` | `transport` | `nebula`, `udp`, `config`, `commands`, `logging`, `overlay` |
+| `config` | `codec`, `names`, `transport` (only the type `Settings`) | none |
+| `names` | none | `cert` |
+| `node` | `names`, `transport` | `nebula`, `udp`, `config`, `commands`, `logging`, `overlay` |
 | `enroll` | `codec` | `cert` |
 | `cmd/bok` | `codec`, `config`, `enroll`, `libbok`, `node`, `transport` | `nebula`, `cert`, `config`, `localapi`, `commands`, `logging`, `util` |
 | `libbok` | `codec`, `config`, `enroll`, `node`, `transport` | `nebula`, `cert`, `config`, `logging`, `overlay`, `util` |
@@ -284,6 +287,9 @@ type Options struct {
 	// before everything else, also before logging, Load and the check of values. It must
 	// not change maps in place. May be nil.
 	Prepare func(c *config.C)
+
+	LoadNames func(c *config.C) (*names.Settings, error) // section 15.1
+	StateDir  string                                     // section 15.8
 }
 
 type Node struct{ /* unexported */ }
@@ -312,16 +318,15 @@ func SetOption(c *config.C, option string, value any)
 func ListenPort(c *config.C) int
 ```
 
-`New` applies the `logging` section, calls `Load`, `CheckValues` and `Prepare`, creates the
-`Transport`, registers the reload callback, and logs the warnings and `Disguise is active`.
-This is the order of steps 2 to 7 in section 5.3, so the messages of the program stay the
-same.
+`New` applies the `logging` section, calls `Load`, `LoadNames`, `CheckValues` and `Prepare`, creates
+the `Transport`, registers the reload callback, and logs the warnings and `Disguise is active`. This
+is the order of steps 2 to 7 in section 5.3, so the messages of the program stay the same.
 
-`Create` sets `udp.WrapListener` and calls `nebula.Main`. On success it registers
-`bok-status`. If Nebula panics in this call, `Create` closes the device and the sockets that
-were already created and lets the panic continue. Nebula itself closes them only when it
-returns an error. After a panic in `Start`, the caller calls `Control().Stop()`, which closes
-everything.
+`Create` sets `udp.WrapListener` and calls `nebula.Main`. On success it registers `bok-status`, and
+with `LoadNames` also `bok-names` and the service of a lighthouse. If Nebula panics in this call,
+`Create` closes the device and the sockets that were already created and lets the panic continue.
+Nebula itself closes them only when it returns an error. After a panic in `Start`, the caller calls
+`Control().Stop()`, which closes everything.
 
 Stopping needs no function of its own: `Control().Stop()` and `Control().Wait()`.
 
@@ -348,6 +353,7 @@ func (l *Library) Stop()
 func (l *Library) Rebind()
 func (l *Library) Reload(config, keys, pki string) string
 func (l *Library) Status() string // JSON
+func (l *Library) Names(config, pki, stored string) string // JSON, section 15.11
 func (l *Library) GenerateNetworkKey() string
 func (l *Library) GenerateNodeKeys() string // JSON
 func (l *Library) EnrollRequest(name, nodeKey string) string      // JSON, section 13.9
@@ -355,8 +361,8 @@ func (l *Library) EnrollOpen(state, reply, knownCA string) string // JSON, secti
 func (l *Library) InviteOpen(invitation string, scanned bool, password, knownCA string) string // JSON, section 14.5
 ```
 
-The methods correspond to the C functions in sections 12, 13.9 and 14.5. An empty result means NULL.
-Each method catches panics itself, so that Go tests can check this and `cmd/libbok` only
+The methods correspond to the C functions in sections 12, 13.9, 14.5 and 15.11. An empty result
+means NULL. Each method catches panics itself, so that Go tests can check this and `cmd/libbok` only
 converts.
 
 ## 2. Codec
@@ -1017,14 +1023,16 @@ Steps 2 to 9 use package `node`, except for loading the files and the control so
 1. Parse the command line.
 2. Create Nebula's logger on stdout, load the configuration with `config.C.Load`, hide
    misplaced keys (section 4.4), apply the `logging` section.
-3. `bokconfig.Load` with `listen.port`, then the check of the values in section 5.9.
+3. `bokconfig.Load` with `listen.port`, `bokconfig.LoadNames`, then the check of the values in
+   section 5.9.
 4. Set the default control socket (section 5.5).
 5. Create the `Transport` with `metrics.DefaultRegistry`.
 6. Register Bok's reload callback (section 5.4). It also applies the `logging` section.
 7. Log the warnings and the line `Disguise is active` (section 5.7).
 8. Set `udp.WrapListener` to the `Wrap` method of the `Transport` and call `nebula.Main`. With
    `-test`, stop here with exit code 0.
-9. Register `bok-status` in `Control.Commands()`.
+9. Register `bok-status` and `bok-names` in `Control.Commands()`. A lighthouse reads the stored
+   names and makes its list before step 10.
 10. `Control.Start`, register SIGTERM and SIGINT, `localapi.Wire`, start the goroutine that waits
     for a signal, logs `Caught signal, shutting down` and calls `Control.Stop`, notify systemd.
     `Control.ShutdownBlock` is not used, because it registers the signals only in the background:
@@ -1061,9 +1069,11 @@ It does this:
    as completed with errors, and `bok ctl reload` ends with exit code 1.
 6. Otherwise call `Transport.Apply`, log `Disguise settings reloaded`, and log the
    warnings.
+7. Call `LoadNames`, also after an error in step 4. The result applies as in section 15.2.
 
-There is one callback for all sockets. The `ReloadConfig` method of the wrapped sockets
-only forwards.
+A lighthouse has a second callback behind those of Nebula, which makes the list of names with the
+new CAs and block list. There is one callback for all sockets. The `ReloadConfig` method of the
+wrapped sockets only forwards.
 
 | Change | Result |
 |---|---|
@@ -1146,7 +1156,8 @@ A lighthouse has `lighthouse.am_lighthouse` true, a relay `relay.am_relay`. The
 `always`, or any value except `never` and `private` for which `GetBool` with the default
 true returns true.
 
-The warnings appear at the start, with `-test`, and after each successful reload.
+The warnings appear at the start, with `-test`, and after each successful reload. Those about names
+are in section 15.13.
 
 Without the attribute, as in Nebula's own command: `Failed to start`, `Error while running`,
 `Stopped because of a fatal error`, `Failed to notify systemd`,
@@ -1226,12 +1237,79 @@ for future versions, so the experiment must be repeated when Nebula is upgraded.
 
 ### 6.1 Patch
 
-`patches/nebula-v1.12.0.patch` changes the four files listed in A 7 and nothing else:
+`patches/nebula-v1.12.0.patch` changes the six files listed in A 7 and nothing else:
 
 ```diff
+--- /dev/null
++++ b/bok.go
+@@ -0,0 +1,55 @@
++package nebula
++
++import (
++	"net/netip"
++	"slices"
++
++	"github.com/slackhq/nebula/cert"
++	"github.com/slackhq/nebula/header"
++)
++
++// subtypeBok marks a Control message between two Bok nodes inside their tunnel. A node that does
++// not know it drops the packet before the decryption. It is not in the tables of package header,
++// because Nebula's tests compare them with fixed lists.
++const subtypeBok header.MessageSubType = 0xb0
++
++func isBok(h *header.H) bool { return h.Type == header.Control && h.Subtype == subtypeBok }
++
++// BokHandler gets these messages. from are the VPN addresses in the certificate of the peer.
++// message is valid only during the call. A reply that is not empty goes back through the same
++// tunnel. The handler runs in the goroutine that reads the socket, so it must not block. It must
++// not call SendBok either: Stop holds the lock of Control while it waits for this goroutine.
++type BokHandler func(from []netip.Addr, message []byte) (reply []byte)
++
++// SetBokHandler replaces the handler. Without one, messages are dropped.
++func (c *Control) SetBokHandler(h BokHandler) {
++	c.f.bokHandler.Store(&h)
++}
++
++// SendBok sends a message to a peer, after a handshake if there is no tunnel. It does nothing
++// if the node is not running or the peer is outside of its networks.
++func (c *Control) SendBok(to netip.Addr, message []byte) {
++	c.stateLock.Lock()
++	defer c.stateLock.Unlock()
++	if c.state != StateStarted || !c.f.myVpnNetworksTable.Contains(to) {
++		return
++	}
++	c.f.SendMessageToVpnAddr(header.Control, subtypeBok, to, message, make([]byte, 12), make([]byte, mtu))
++}
++
++// CAPool returns the CAs and the block list that are in force now. It must not be changed.
++func (c *Control) CAPool() *cert.CAPool {
++	return c.f.pki.GetCAPool()
++}
++
++func (f *Interface) handleBok(hostinfo *HostInfo, message []byte, rxc *rxContext) {
++	h := f.bokHandler.Load()
++	if h == nil || *h == nil {
++		return
++	}
++	reply := (*h)(slices.Clone(hostinfo.vpnAddrs), message)
++	if len(reply) == 0 || len(reply)+header.MaxOverhead > len(rxc.scratch) {
++		return
++	}
++	f.send(header.Control, subtypeBok, hostinfo.ConnectionState, hostinfo, reply, rxc.nb, rxc.scratch[:0])
++}
 --- a/interface.go
 +++ b/interface.go
-@@ -660,7 +660,7 @@
+@@ -114,6 +114,8 @@
+ 
+ 	conntrackCacheTimeout time.Duration
+ 
++	bokHandler atomic.Pointer[BokHandler]
++
+ 	ctx     context.Context
+ 	writers []udp.Conn
+ 	queues  []tio.Queue
+@@ -660,7 +662,7 @@
  
  // statsEmitter updates the interface's gauges, the stats server runs it on its capture loop.
  func (f *Interface) statsEmitter() func() {
@@ -1257,6 +1335,28 @@ for future versions, so the experiment must be repeated when Nebula is upgraded.
  			udpServer.ReloadConfig(c, nil)
  			udpConns[i] = udpServer
  
+--- a/outside.go
++++ b/outside.go
+@@ -54,7 +54,7 @@
+ 	}
+ 
+ 	// Check before processing to see if this is a expected type/subtype
+-	if !h.IsValidSubType() {
++	if !h.IsValidSubType() && !isBok(h) {
+ 		f.messageMetrics.RxInvalid(1)
+ 		if f.l.Enabled(context.Background(), slog.LevelDebug) {
+ 			f.l.Debug("Unexpected packet received", "from", via)
+@@ -178,6 +178,10 @@
+ 		f.closeTunnel(hostinfo)
+ 
+ 	case header.Control:
++		if isBok(h) {
++			f.handleBok(hostinfo, out, rxc)
++			return
++		}
+ 		f.relayManager.HandleControlMsg(hostinfo, out, f)
+ 
+ 	default:
 --- /dev/null
 +++ b/udp/wrap.go
 @@ -0,0 +1,20 @@
@@ -1310,8 +1410,8 @@ for future versions, so the experiment must be repeated when Nebula is upgraded.
 ```
 
 When Nebula is upgraded, also check that `Shutdown` is still the only method that Nebula
-looks for on a socket by type assertion, and that tunnel data is still not read after it
-was written.
+looks for on a socket by type assertion, that tunnel data is still not read after it
+was written, and that type and subtype of the messages in `bok.go` still have no other meaning.
 
 ### 6.2 Make targets
 
@@ -1699,6 +1799,7 @@ Library, by the points of the request from the app:
 | 2.2 (10) | joining without trust in the channel | 13 |
 | 7.2 | enrolment | 13 |
 | 7.3 | invitations | 14 |
+| 7.5 | names of hosts | 15 |
 
 Enrolment, by the points of the request from the app:
 
@@ -1794,8 +1895,8 @@ This is the content of `cmd/libbok/bok.h`:
  * returned text belongs to the caller, who releases it with bok_free.
  *
  * All functions may be called from any thread. bok_start, bok_stop, bok_check, bok_reload,
- * bok_enroll_request, bok_enroll_open and bok_invite_open take noticeable time, and bok_wait
- * blocks until the node ends, so none of them belongs on a user interface thread. */
+ * bok_names, bok_enroll_request, bok_enroll_open and bok_invite_open take noticeable time, and
+ * bok_wait blocks until the node ends, so none of them belongs on a user interface thread. */
 #ifndef BOK_H
 #define BOK_H
 
@@ -1835,6 +1936,12 @@ char *bok_reload(const char *config, const char *keys, const char *pki);
 
 /* State of the node as JSON. */
 char *bok_status(void);
+
+/* The known hosts as JSON. With config, pki and names it does not depend on a node: config and pki
+ * are as for bok_check, but pki may leave out the key, and names is the text that bok_names
+ * returned in "stored" for this network, or NULL. If all three are NULL or empty, the result is
+ * the code "no_names", because no node fetches names yet. */
+char *bok_names(const char *config, const char *pki, const char *names);
 
 /* A new network key, one line. */
 char *bok_generate_network_key(void);
@@ -1904,11 +2011,12 @@ enrolment. `invite` says the same about section 14.
 
 ```json
 {
-  "certificate": {"name": "phone", "not_before": "2026-12-01T00:00:00Z", "not_after": "2027-12-01T00:00:00Z"},
+  "certificate": {"name": "phone", "not_before": "2026-12-01T00:00:00Z", "not_after": "2027-12-01T00:00:00Z", "fingerprint": "77aa..."},
   "networks": ["10.20.30.7/24"],
   "unsafe_routes": [{"route": "192.0.2.0/24"}],
   "mtu": 1300,
   "dns": {"servers": ["10.20.30.1"], "search_domains": ["example.com"], "match_domains": ["example.com"]},
+  "names": {"zones": ["bok"], "servers": ["10.20.30.1"], "search_domains": ["bok", "example.com"], "hosts": []},
   "warnings": ["bok.key_file is ignored, the keys are passed separately"]
 }
 ```
@@ -1927,7 +2035,8 @@ otherwise:
 - `mtu` is `tun.mtu`, by default 1300, and at most 8937 as in Nebula.
 - `dns` is `null` if the section is missing or `dns.enabled` is not true. The lists have the
   meaning of Nebula's options, including the default of `match_domains`.
-- `warnings` contains those of sections 5.7 and 12.7 as texts.
+- `names` and `fingerprint` are described in section 15.11.
+- `warnings` contains those of sections 5.7, 12.7 and 15.13 as texts.
 
 | `code` | Error |
 |---|---|
@@ -1994,8 +2103,8 @@ made with `bok-cert keygen`.
 | `bok_rebind` | nothing | nothing | calls `RebindUDPServer` | nothing |
 | `bok_status` | `stopped` | `starting` | `running` | `stopping` |
 
-`bok_version`, `bok_check`, `bok_generate_*`, `bok_enroll_*`, `bok_invite_open` and `bok_free` do
-not depend on the state.
+`bok_version`, `bok_check`, `bok_names` with arguments, `bok_generate_*`, `bok_enroll_*`,
+`bok_invite_open` and `bok_free` do not depend on the state.
 `bok_check` can run beside a node, and does not affect it.
 
 - **Result of bok_wait.** A new start clears it. A node that ends by itself sets it to the
@@ -2060,7 +2169,8 @@ log.
    `pki: not a JSON object with the texts ca, cert and key`. The message of the JSON decoder is
    not used, because it can quote the input.
 2. The text is parsed into `yaml.Node` and checked against the limits of section 12.7, before
-   anything else reads it. A syntax error is left to the next step. Then `ParseSection`, then
+   anything else reads it. A syntax error is left to the next step. Then `ParseSection` and
+   `ParseNames`, then
    `config.C.LoadString` into a new `config.C`. Errors have the form
    of section 4.4 with `config` instead of the file: `config:7: bok.junk: must be a mapping`,
    `no bok section in config`, also for an empty text.
@@ -3173,6 +3283,7 @@ default from `/etc/bok/config.yml`, and prints YAML to stdout with these and onl
 | `relay.relays` | that of the node. If it has `relay.am_relay`, also its own VPN addresses |
 | `listen.host` | `"::"` if one of these entries contains an IPv6 address, or a host name and `static_map.network` is set to something other than `ip4`, which is Nebula's default. Otherwise the phone could not reach it |
 | `tun.mtu`, `cipher`, `pki.blocklist` | if set |
+| `bok_names` | that of the node without `enabled`, section 15.13 |
 | `punchy` | `punch: true`, `respond: true` |
 | `firewall` | everything outbound, only ICMP inbound |
 
@@ -3369,6 +3480,7 @@ const (
 	MaxStored      = 256 << 10  // bytes of what a phone stores, before base64
 	MaxHosts       = 64         // fixed names
 	MaxAddrs       = 8          // of a fixed name, and in one answer
+	MaxZone        = 189        // characters
 	RequestLen     = 1100
 	Grace          = 30 * 24 * time.Hour
 )
@@ -3387,6 +3499,7 @@ type Host struct {
 func Default() *Settings                           // enabled, zone "bok", no hosts
 func CleanName(name string) (string, bool)         // a DNS name in lower case, section 15.2
 func CheckZone(zone string) (warn, ok bool)        // after CleanName
+func Overlap(a, b string) bool                     // the same name, or one lies below the other
 
 // List is a list of certificates as it was made or received. It is never changed.
 type List struct{ /* unexported */ }
@@ -3394,7 +3507,8 @@ type List struct{ /* unexported */ }
 func ParseList(data []byte) (l *List, skipped int, err error)
 func (l *List) Bytes() []byte
 func (l *List) Hash() [32]byte
-func (l *List) Certificates() []cert.Certificate
+func (l *List) Len() int                         // number of certificates
+func (l *List) Certificates() []cert.Certificate // read again with each call
 
 // Lists are the lists of a phone, by the VPN address of the lighthouse.
 type Lists map[netip.Addr]*List
@@ -3407,6 +3521,7 @@ type Store struct{ /* unexported */ }
 
 func ParseStore(data []byte) (s *Store, skipped int, err error)
 func (s *Store) Bytes() []byte
+func (s *Store) Certificates() []cert.Certificate
 func (s *Store) Add(c cert.Certificate) (changed bool, removed []cert.Certificate)
 func (s *Store) List(pool *cert.CAPool, now time.Time) (l *List, left []cert.Certificate)
 
@@ -3539,7 +3654,9 @@ bok_names:
 
 - **DNS name.** 1 to 253 characters in labels of 1 to 63 characters `a-z`, `A-Z`, `0-9` and `-`,
   separated by dots. A label neither begins nor ends with `-`, and the last one does not consist of
-  digits only. `CleanName` changes `A-Z` to lower case. A dot at the end is not allowed.
+  digits only. `CleanName` changes `A-Z` to lower case. A dot at the end is not allowed. The section
+  also refuses a name that the filter for the output would hide as a network key (section 4.4),
+  because the filter would not recognise it in lower case.
 - **Zone.** A DNS name of at most 189 characters, so that a label of 63 fits in front of it. Refused
   are `local`, `localhost`, `onion`, `invalid`, `arpa`, and every name below one of them, except
   `home.arpa` and names below it. There is exactly one zone.
@@ -3604,6 +3721,8 @@ size  content
   certificate that Nebula cannot read or whose `Marshal` returns other bytes, and a CA. `Bytes` and
   `Hash` still cover it. Neither the order nor duplicates are checked, they have no effect. Reading
   works as in `enroll.parseCertificate`, but allows both curves.
+- A `List` keeps only its bytes, because a small hostile certificate needs many times its
+  size once it is read.
 - Certificates are verified later, by `Store.List` and `NewTable`.
 
 **Newer.** A certificate is *newer* than another one if it has a later `NotBefore`, with the same
@@ -3613,9 +3732,11 @@ one a higher version, and then a greater fingerprint, compared as text.
 bytes, or is a CA. It then removes each older certificate with the same name, compared without
 regard to the case of ASCII letters, if the newer one contains all of its addresses. If the new one
 is the older one in this sense, it is not added. If the store exceeds `MaxStore`, those with the
-earliest `NotAfter` are removed first. `removed` contains only the ones that were removed for this
-reason. `Add` looks at neither CA, block list nor clock. `ParseStore` reads the format of a list
-with the limit `MaxStore`.
+earliest `NotAfter` are removed first. If the new one would be among them, only this one is left
+out. Otherwise certificates of different sizes could take turns with every collection. `removed`
+contains only the ones that were removed for this reason. `Add` looks at neither CA, block list nor
+clock. `ParseStore` reads the format of a list with the limit `MaxStore`. Entries that it skips are
+not kept.
 
 **List of a lighthouse.** `Store.List` takes the certificates that the pool accepts at their own
 `NotBefore`, which covers signature, CA, its limits and the block list, and whose `NotAfter` plus
@@ -3645,7 +3766,8 @@ size  content
 - `Marshal` writes them in the order of `lighthouse.hosts`. A list with which the complete content
   would exceed `MaxStored` is left out, later smaller ones are not.
 - `ParseLists` refuses the text as a whole if the form is not exact, bytes follow behind it, an
-  address appears twice or `ParseList` fails. The order is not checked.
+  address appears twice or `ParseList` fails. An IPv4 address in the form with 16 bytes is not exact.
+  The order is not checked.
 - The text needs no signature, because each certificate is checked again. It should be stored
   encrypted, because it describes the network.
 
@@ -3810,7 +3932,7 @@ func (c *Control) CAPool() *cert.CAPool
 - Package `header` stays unchanged: Nebula's `TestTypeMap` compares its tables with a fixed list.
 - Type and subtype can get a meaning in a later Nebula. This has to be checked at every upgrade.
 
-Section 6.1 then names six files instead of four. The packets belong to the class "anything else" in
+Section 6.1 contains the complete patch. The packets belong to the class "anything else" in
 section 2.2 and are sealed.
 
 ### 15.7 Request and reply
@@ -3873,7 +3995,9 @@ A node hands out a list if `lighthouse.am_lighthouse` and `bok_names.enabled` ar
   (`Control.ListHostmapHosts(false)`) and the own one (`Control.GetCertByVpnIp` for the first own
   address). After that, and after each reload, `List` with the present pool and time. If the hash
   has changed, the new list replaces the old one through an `atomic.Pointer`. With `enabled: false`
-  nothing is collected and the file stays as it is.
+  nothing is collected and the file stays as it is. The first list is made before the node starts,
+  and that of a reload before the reload ends. The file is written in the goroutine of the
+  collection, so a slow disk delays neither.
 - **Handler.** `Answer` with the present list, for every peer.
 - **Versions.** Nebula has only the certificate that a peer used in the handshake, and of its own
   only the default one. Addresses that are only in the certificate of the other version are missing
@@ -3891,7 +4015,9 @@ A node hands out a list if `lighthouse.am_lighthouse` and `bok_names.enabled` ar
   `ProtectSystem=strict` this directory is writable. `bok.postrm` removes `names`, `names.new`,
   `names.bad` in `/var/lib/bok` and the directory, if it is empty then, with `purge`. After a
   downgrade to 1.0.0 the directory stays.
-- **Errors** of the file never stop the node.
+- **Errors** of the file never stop the node. A panic in the collection is caught and logged as
+  `Names are no longer renewed`, and the last list stays. One in the handler counts as a message that
+  was dropped and is logged once.
 
 `bok ctl bok-names` prints the table that `NewTable` makes from the own list, networks and settings,
 without search domains. Names from certificates are shown with `strconv.QuoteToASCII`. In this
@@ -3899,18 +4025,18 @@ order:
 
 ```
 list: 14 certificates, 2604 bytes, stored in /var/lib/bok/names
-printer.bok, printer  192.0.2.10  fixed
-nas.bok, nas  10.20.30.5  until 2027-12-01T00:00:00Z
+printer.bok  192.0.2.10  fixed
+nas.bok  10.20.30.5  until 2027-12-01T00:00:00Z
 -  10.20.30.8  until 2027-12-01T00:00:00Z  problem: dots  "desk.lab"  FINGERPRINT
 -  10.20.30.7  until 2027-12-01T00:00:00Z  problem: ambiguous  "nas"  FINGERPRINT
 To solve "ambiguous", put the fingerprint of the old certificate into pki.blocklist on every lighthouse.
 ```
 
-- One line for each entry of `Hosts`, fields separated by two spaces. Names and addresses are
-  separated by a comma and a space. The complete fingerprint is shown only with a problem. The last
-  line appears only if a name is ambiguous.
-- `not stored` replaces `stored in ...` without a file. `certificates` and bytes are those of the
-  list handed out.
+- One line for each entry of `Hosts`, fields separated by two spaces. Addresses are separated by a
+  comma and a space. A hyphen stands for no name and for no address. The complete fingerprint is
+  shown only with a problem. The last line appears only if a name is ambiguous.
+- `not stored` replaces `stored in ...` without a file, also after an error while it was written.
+  `certificates` and bytes are those of the list handed out.
 - With `enabled: false` the only line is `names: switched off`, on a node that is no lighthouse
   `names: this node is no lighthouse`.
 - Nebula's framework offers `-json` for every command. The value is the object `{"hosts": [...]}`
@@ -4284,20 +4410,21 @@ bok_names:
 | `bok_names: dns.nameservers cannot be reached through the VPN, lookups are off` | library | no servers, section `dns` |
 | `bok_names: all traffic goes through the VPN, but lookups of other names do not` | library | route `0.0.0.0/0` or `::/0` to install, no section `dns` |
 
-The last four appear only if `enabled` is true.
+The last four appear only if `enabled` is true. In the library, all of them are part of the result
+of `bok_check`. The log of a node that was started with `bok_start` does not contain them.
 
 **Log messages**, with `subsystem=bok`. `hosts` is the number of certificates in the list.
 
 | Level | Message | Fields |
 |---|---|---|
-| info | `Names are handed out` | `hosts`, `file` (empty if not stored). At the start of a lighthouse |
+| info | `Names are handed out` | `hosts`, `file` (empty if not stored). At the start of a lighthouse, and when a reload switches it on |
 | info | `List of names changed` | `hosts`, on a phone also `lighthouse` |
 | warn | `Two certificates have the same name, it is not answered` | `name`, `fingerprints`. On a lighthouse, once per name and start |
 | warn | `A certificate does not fit into the list of names` | `name`, `fingerprint`. Once per certificate and start |
 | warn | `Certificates in the list of names cannot be read` | `count`, `lighthouse` or `file` |
 | warn | `The stored names cannot be used` | `error`, on a lighthouse also `file` |
 | warn | `The names cannot be stored` | `file`, `error`. Once, again after a success |
-| error | `Names are no longer renewed`, `A lookup has failed` | `error` |
+| error | `Names are no longer renewed`, `A message about names cannot be handled`, `A lookup has failed` | `error` |
 | debug | `No list of names from a lighthouse` | `lighthouse`, `state` |
 
 Names that are looked up are never logged, also not with `debug`.
@@ -4420,7 +4547,7 @@ Not tested: the wrapped device, the resolver, and storage under systemd.
 ### 15.16 Order of the implementation
 
 Two steps, each with its tests and complete in itself. Only the version after the second one is
-released.
+released. **The first step is implemented, the second one is not.**
 
 **Step 1: settings, lighthouse, list of hosts**
 

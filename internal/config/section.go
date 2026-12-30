@@ -14,10 +14,19 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// findSection returns the bok section and the file that contains it. Nebula merges its
+// findSection returns the bok section and the file that contains it.
+func findSection(path string) (*section, error) {
+	bok, err := findOptional(path, "bok")
+	if err == nil && bok == nil {
+		return nil, noSection(path)
+	}
+	return bok, err
+}
+
+// findOptional returns the section with this name, or nil if there is none. Nebula merges its
 // files, which can hide a broken section behind a valid one and ignores a later 0 or
 // empty list. Bok reads the files itself for this reason, and accepts only one section.
-func findSection(path string) (*section, error) {
+func findOptional(path, name string) (*section, error) {
 	if err := CheckPath(path); err != nil {
 		return nil, err
 	}
@@ -45,18 +54,18 @@ func findSection(path string) (*section, error) {
 		if err != nil {
 			return nil, err
 		}
-		if _, ok := r.options["bok"]; ok {
+		if _, ok := r.options[name]; ok {
 			found = append(found, f)
 			root = r
 		}
 	}
 	switch len(found) {
 	case 0:
-		return nil, noSection(path)
+		return nil, nil
 	case 1:
-		return root.subsection("bok")
+		return root.subsection(name)
 	}
-	return nil, fmt.Errorf("bok section in more than one file: %s", strings.Join(found, ", "))
+	return nil, fmt.Errorf("%s section in more than one file: %s", name, strings.Join(found, ", "))
 }
 
 func noSection(place string) error {
@@ -228,12 +237,18 @@ func (s *section) checkNames() error {
 	first := slices.MinFunc(unknown, func(a, b option) int {
 		return cmp.Compare(a.section.name+"."+a.name, b.section.name+"."+b.name)
 	})
-
-	line := first.section.lineOf(first.name)
 	if !printableName.MatchString(first.name) {
-		return s.errorAt(line, "", "unknown option")
+		return s.errorAt(first.section.lineOf(first.name), "", "unknown option")
 	}
-	return first.section.errorAt(line, first.name, "unknown option")
+	return first.section.unknown(first.name)
+}
+
+func (s *section) unknown(name string) error {
+	line := s.lineOf(name)
+	if !printableName.MatchString(name) {
+		name = ""
+	}
+	return s.errorAt(line, name, "unknown option")
 }
 
 // target replaces an alias by the node it refers to.

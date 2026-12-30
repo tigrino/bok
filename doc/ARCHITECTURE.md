@@ -605,12 +605,14 @@ without it are not exported. Bok therefore carries one patch:
 
 | File | Change |
 |---|---|
+| `bok.go` | New file with the messages of Bok inside a tunnel (section 7.5) |
+| `outside.go` | Accept these messages and hand them over (5 lines) |
 | `main.go` | Pass each new socket through `udp.WrapListener`, and fail if it is not set (4 added lines) |
-| `interface.go` | Give the statistics code the unwrapped sockets (1 changed line) |
+| `interface.go` | Give the statistics code the unwrapped sockets (1 changed line), and a field for the handler of the messages |
 | `udp/wrap.go` | New file with the `WrapListener` hook and `Unwrap` |
 | `remote_list.go` | Keep at most 8 addresses from a DNS reply for a name in `static_host_map` |
 
-The second change is mandatory on Linux. `NewUDPStatsEmitter` contains an unchecked
+The change for the statistics is mandatory on Linux. `NewUDPStatsEmitter` contains an unchecked
 type assertion to the concrete socket type and panics at startup if it receives a
 wrapper.
 
@@ -677,7 +679,7 @@ runs it in a process of its own. A build for Linux serves the tests.
 ```
  app (Kotlin, JNI)            VpnService, tun device, stored secrets
         |
- C interface                  14 functions, texts and JSON
+ C interface                  15 functions, texts and JSON
         |
  cmd/libbok                   conversion of arguments and results, nothing else
         |
@@ -1186,7 +1188,8 @@ cmd/bok/              the bok program, including "bok keygen", "bok enroll",
 cmd/libbok/           the C interface of the library and its header
 internal/codec/       wire formats, keys
 internal/transport/   socket wrapper, replay cache, decoys, counters
-internal/config/      the bok section and the key file
+internal/config/      the sections bok and bok_names, and the key file
+internal/names/       names of hosts: lists, rules and messages
 internal/node/        start, reload and stop of a node, for program and library
 internal/libbok/      the library without its C interface
 internal/enroll/      requests, replies, invitations and codes, for both ends
@@ -1209,7 +1212,7 @@ not download another version. Binaries are static and built with `-trimpath`.
 |---|---|
 | `/usr/bin/bok` | |
 | `/usr/bin/bok-cert` | `nebula-cert` renamed, because Debian's `nebula` package owns that name |
-| `bok.service` | runs as system user `bok` with `CAP_NET_ADMIN` and `CAP_NET_BIND_SERVICE`, the latter for ports below 1024 |
+| `bok.service` | runs as system user `bok` with `CAP_NET_ADMIN` and `CAP_NET_BIND_SERVICE`, the latter for ports below 1024. Systemd creates `/var/lib/bok`, mode 0700, in which a lighthouse stores the list of names (section 7.5) |
 | system user `bok`, `/etc/bok` | directory owned by root, group `bok`, mode 0750. Key files have mode 0640 |
 | example configuration, manual pages | in the documentation directories, no active file in `/etc` |
 | licence notices | Bok, Nebula, all linked modules with their NOTICE files, and the Go standard library |
@@ -1224,7 +1227,8 @@ created through `sysusers.d`, `/etc/bok` through `tmpfiles.d`, and `/run/bok` by
 `dh_installtmpfiles`. With `--no-start`, the debhelper of Debian 13 does not stop the
 service on removal either, so `bok.prerm` does. `systemctl reload` uses `bok ctl reload`,
 which reports a configuration that cannot be used, while SIGHUP cannot. A purge keeps
-`/etc/bok` unless it is empty, because it contains private keys. The package recommends a
+`/etc/bok` unless it is empty, because it contains private keys, and removes the list of names. The
+package recommends a
 time service. The package is built with `debhelper` from vendored and
 patched sources without network access. Static linking needs a lintian override.
 

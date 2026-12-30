@@ -15,9 +15,10 @@ removes a file or section.
 | `internal/node/` | Start, reload, stop, shared by program and library |
 | `internal/libbok/` | The library without its C interface |
 | `internal/enroll/` | Enrolment and invitation of phones: formats, codes, checks for both ends |
+| `internal/names/` | Names of hosts: lists of certificates, rules, messages |
 | `internal/codec/` | Wire formats and keys |
 | `internal/transport/` | Socket wrapper, replay cache, decoys, counters |
-| `internal/config/` | The `bok` section and the key file |
+| `internal/config/` | The sections `bok` and `bok_names`, and the key file |
 | `patches/` | Patch for Nebula |
 | `test/` | Independent tests, see `test/README.md` |
 | `debian/` | Debian package |

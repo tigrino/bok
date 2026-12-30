@@ -1,6 +1,73 @@
+--- /dev/null
++++ b/bok.go
+@@ -0,0 +1,55 @@
++package nebula
++
++import (
++	"net/netip"
++	"slices"
++
++	"github.com/slackhq/nebula/cert"
++	"github.com/slackhq/nebula/header"
++)
++
++// subtypeBok marks a Control message between two Bok nodes inside their tunnel. A node that does
++// not know it drops the packet before the decryption. It is not in the tables of package header,
++// because Nebula's tests compare them with fixed lists.
++const subtypeBok header.MessageSubType = 0xb0
++
++func isBok(h *header.H) bool { return h.Type == header.Control && h.Subtype == subtypeBok }
++
++// BokHandler gets these messages. from are the VPN addresses in the certificate of the peer.
++// message is valid only during the call. A reply that is not empty goes back through the same
++// tunnel. The handler runs in the goroutine that reads the socket, so it must not block. It must
++// not call SendBok either: Stop holds the lock of Control while it waits for this goroutine.
++type BokHandler func(from []netip.Addr, message []byte) (reply []byte)
++
++// SetBokHandler replaces the handler. Without one, messages are dropped.
++func (c *Control) SetBokHandler(h BokHandler) {
++	c.f.bokHandler.Store(&h)
++}
++
++// SendBok sends a message to a peer, after a handshake if there is no tunnel. It does nothing
++// if the node is not running or the peer is outside of its networks.
++func (c *Control) SendBok(to netip.Addr, message []byte) {
++	c.stateLock.Lock()
++	defer c.stateLock.Unlock()
++	if c.state != StateStarted || !c.f.myVpnNetworksTable.Contains(to) {
++		return
++	}
++	c.f.SendMessageToVpnAddr(header.Control, subtypeBok, to, message, make([]byte, 12), make([]byte, mtu))
++}
++
++// CAPool returns the CAs and the block list that are in force now. It must not be changed.
++func (c *Control) CAPool() *cert.CAPool {
++	return c.f.pki.GetCAPool()
++}
++
++func (f *Interface) handleBok(hostinfo *HostInfo, message []byte, rxc *rxContext) {
++	h := f.bokHandler.Load()
++	if h == nil || *h == nil {
++		return
++	}
++	reply := (*h)(slices.Clone(hostinfo.vpnAddrs), message)
++	if len(reply) == 0 || len(reply)+header.MaxOverhead > len(rxc.scratch) {
++		return
++	}
++	f.send(header.Control, subtypeBok, hostinfo.ConnectionState, hostinfo, reply, rxc.nb, rxc.scratch[:0])
++}
 --- a/interface.go
 +++ b/interface.go
-@@ -660,7 +660,7 @@
+@@ -114,6 +114,8 @@
+ 
+ 	conntrackCacheTimeout time.Duration
+ 
++	bokHandler atomic.Pointer[BokHandler]
++
+ 	ctx     context.Context
+ 	writers []udp.Conn
+ 	queues  []tio.Queue
+@@ -660,7 +662,7 @@
  
  // statsEmitter updates the interface's gauges, the stats server runs it on its capture loop.
  func (f *Interface) statsEmitter() func() {
@@ -26,6 +93,28 @@
  			udpServer.ReloadConfig(c, nil)
  			udpConns[i] = udpServer
  
+--- a/outside.go
++++ b/outside.go
+@@ -54,7 +54,7 @@
+ 	}
+ 
+ 	// Check before processing to see if this is a expected type/subtype
+-	if !h.IsValidSubType() {
++	if !h.IsValidSubType() && !isBok(h) {
+ 		f.messageMetrics.RxInvalid(1)
+ 		if f.l.Enabled(context.Background(), slog.LevelDebug) {
+ 			f.l.Debug("Unexpected packet received", "from", via)
+@@ -178,6 +178,10 @@
+ 		f.closeTunnel(hostinfo)
+ 
+ 	case header.Control:
++		if isBok(h) {
++			f.handleBok(hostinfo, out, rxc)
++			return
++		}
+ 		f.relayManager.HandleControlMsg(hostinfo, out, f)
+ 
+ 	default:
 --- /dev/null
 +++ b/udp/wrap.go
 @@ -0,0 +1,20 @@
