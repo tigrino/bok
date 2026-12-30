@@ -36,6 +36,14 @@ expire. `-j` sets how much runs at the same time.
 The tests of the groups `enroll`, `invite` and `names` are skipped as long as program or library have
 no enrolment, no invitations or no names of hosts. Those in `test_names.py` (step 1 of D 15.16) look
 for the section `bok_names` in the program and for the field `names` of `bok_check` in the library.
+Those in `test_names_node.py` (step 2) need `"names": 1` in `bok_version`.
+
+The suite has a phone of its own (`net/lib/model_phone.py`), made from the same documents. It can
+take the place of the library, to try the tests of step 2 without it:
+
+```
+test/net/run --libbok test/net/lib/model_phone.py names.lookups names.fetching
+```
 
 Some tests need Bok 1.0.0. It is built once from the tag `v1.0.0` into `build/test-net/previous`. Without
 the tag these tests are skipped.
@@ -66,7 +74,7 @@ for data races. A race in which only Nebula's code takes part is shown, but is n
 | `build` | `make libbok` and `make android` with an imitated NDK, builds without a C compiler |
 | `enroll` | enrolment of phones: `bok enroll`, `bok_enroll_request` and `bok_enroll_open`, each against the suite's own implementation in `net/lib/enroll.py`, and both together with real nodes |
 | `invite` | invitations of phones: `bok invite` and `bok_invite_open`, each against the suite's own implementation in `net/lib/enroll.py`. The QR codes are read back from a pseudo terminal (`net/lib/screen.py`) |
-| `names` | names of hosts: the section `bok_names`, the list of a lighthouse, `bok ctl bok-names`, the warnings of `bok invite` and `bok enroll`, `bok_check` and `bok_names`, each against the suite's own implementation in `net/lib/names.py` |
+| `names` | names of hosts: the section `bok_names`, the list of a lighthouse, `bok ctl bok-names`, the warnings of `bok invite` and `bok enroll`, `bok_check` and `bok_names`, and on a phone fetching, lookups, the socket to the app and its descriptor. Each against the suite's own implementation in `net/lib/names.py`, `lookup.py` and `phone.py` |
 | `docs` | the instructions in the main README and `doc/examples`, read from there and followed |
 | `perf` | speed, only with `--perf` |
 | `self` | shows that the checks can fail |
@@ -89,6 +97,7 @@ The tests judge measured values by these limits, which the project has confirmed
 | Library, end of a node, and a call while the log is blocked | 2 s |
 | Loss of throughput, direct | 5% (A 2.2) |
 | Loss of throughput, through a relay | 30% |
+| Loss of throughput with names, compared with 1.0.0 | 2% (D 15.14) |
 | Additional latency | 60 microseconds |
 
 ## Wrong clocks
@@ -200,12 +209,21 @@ A is `doc/ARCHITECTURE.md`, D is `doc/DESIGN.md`.
 | Names: what is collected and handed out (D 15.3, 15.8) | `names.list_content`, `names.collecting`, `names.clock_and_ca`, `names.largest_list` |
 | Names: file in the state directory (D 15.8) | `names.storage`, `names.storage_errors`, `names.collecting`, `names.package` |
 | Names: who answers, `enabled`, firewall, no tun device (D 15.8) | `names.who_answers`, `names.switched_off` |
-| Names: together with 1.0.0 and with plain Nebula (A 7.5) | `names.previous_version`, `names.old_lighthouse` |
+| Names: together with 1.0.0 and with plain Nebula (A 7.5) | `names.previous_version`, `names.old_lighthouse`, `names.previous_library`, `names.silent_lighthouse` |
 | `bok ctl bok-names` (D 15.8) | `names.command`, `names.who_answers` |
 | Names in `bok invite -settings`, warning about equal names (D 15.13) | `names.invite_settings`, `names.equal_names` |
 | Names in `bok_check`, `bok_names` with arguments (D 15.4, 15.5, 15.11) | `names.check`, `names.hosts_rules`, `names.hosts_calls` |
+| Names on a phone: fetching, repetitions, rounds, waiting (D 15.7, 15.9) | `names.fetching`, `names.new_host`, `names.silent_lighthouse`, `names.waiting_queries`, `names.largest_fetch`, `names.without_lighthouse` |
+| Names on a phone: hostile lighthouses (A 7.5, D 15.7) | `names.hostile_lighthouses` |
+| Names on a phone: own answers, packets, what stays inside (D 15.5, 15.10) | `names.lookups`, `names.over_ipv6`, `names.resolver`, `names.dns_section`. Control: `names.own_phone` |
+| Names on a phone: answers of the app, TTL, sizes, 256 places (D 15.10, 15.12) | `names.app_answers`. Control: `names.own_phone` |
+| Names on a phone: ports 53 and 853, fragments, forged answers (D 15.10) | `names.other_packets`, `names.without_socket` |
+| `bok_names` and `bok_status` in all states, reload, `restart_required` (D 15.11) | `names.calls`, `names.reloads`, `names.without_socket` |
+| `names_fd`, stops, floods (D 15.12) | `names.descriptors`, `names.stopping`, `names.flood` |
+| Names with real program and library together | `names.together` |
 | No C compiler for program and package (D 6.2) | `build.no_compiler` |
 | Throughput and latency (A 2.2) | `perf.direct`, `perf.offloads`, `perf.relayed` |
+| Throughput with names compared with 1.0.0 (D 15.14) | `perf.names_lighthouse`, `perf.names_library` |
 
 `self.readme` checks that this table names every test.
 
@@ -223,6 +241,9 @@ A is `doc/ARCHITECTURE.md`, D is `doc/DESIGN.md`.
 - An attacker on the path who holds back a packet and delivers it first.
 - NAT and NAT64 gateways. The address arithmetic for 64:ff9b::/96 is tested by injection.
 - A computer that really sleeps. The tests simulate it, but `CLOCK_MONOTONIC` does not stop.
+- Names of hosts: panics in fetching and lookups, 32-bit lengths with `GOARCH=386`, segmented packets
+  of the tun device, the limit of 1 hour for a list, storage under systemd itself, and that no
+  system call at all is made while nothing is looked up. The tests only see that nothing is sent.
 - Android, the real NDK, 32-bit libraries, and the use through JNI.
 - That the library itself makes the tun descriptor non-blocking. Nebula does it too on Linux.
 - A log line after the end of a node. The tests look for one, but cannot provoke it.

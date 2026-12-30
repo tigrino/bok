@@ -1,0 +1,530 @@
+"""The suite's own phone with names, a model of the sections 15.9 to 15.12 of doc/DESIGN.md.
+
+    model_phone.py REAL_LIBRARY SOCKET_DESCRIPTOR
+
+It takes the place of libhost.py and of the library, so that the tests can be tried without the
+program: test/net/run --libbok test/net/lib/model_phone.py 'names.*'. The environment variable
+BOK_MODEL_FAULTS contains mistakes, separated by commas, that the tests must find. Tunnels come from
+peer.py. The model is for the tests of names only: no roaming, no firewall, configurations in JSON.
+Everything that is not about names comes from the real library.
+"""
+import fcntl
+import ipaddress
+import json
+import os
+import select
+import socket
+import sys
+import threading
+import time
+
+sys.path[:0] = [os.path.dirname(os.path.abspath(__file__))]
+
+import enroll  # noqa: E402
+import libhost  # noqa: E402
+import lookup  # noqa: E402
+import names  # noqa: E402
+import wire  # noqa: E402
+from peer import Peer  # noqa: E402
+
+FAULTS = os.environ.get("BOK_MODEL_FAULTS", "").split(",")
+
+
+def certificates(text):
+    return [enroll.parse_cert(2 if label.endswith("V2") else 1, raw) for label, raw in enroll.from_pem(text)]
+
+
+class Setup:
+    """What bok_names and bok_check say about a configuration."""
+
+    def __init__(self, config, pki):
+        self.config, self.pki = json.loads(config), json.loads(pki)
+        section = self.config.get("bok_names") or {}
+        self.enabled = section.get("enabled", True)
+        self.settings = names.Settings(names.lower(section.get("zone", "bok")), section.get("hosts") or {})
+        if names.check_zone(self.settings.zone) == "reserved":
+            raise ValueError("bok_names.zone: reserved")
+        self.cert = max(certificates(self.pki["cert"]), key=lambda c: c.version)
+        self.pool = names.Pool(certificates(self.pki["ca"]), (self.config.get("pki") or {}).get("blocklist") or ())
+        self.own = {str(a) for a in names.addresses(self.cert)}
+        self.networks = [ipaddress.ip_interface(n).network for n in self.cert.networks]
+        self.hosts = [h for h in (self.config.get("lighthouse") or {}).get("hosts") or [] if h not in self.own][:16]
+        self.routes = [ipaddress.ip_network(r["route"], False) for r in (self.config.get("tun") or {}).get("unsafe_routes") or [] if r.get("install", True)]
+        dns = self.config.get("dns") or {}
+        self.dns = {"match_domains": dns.get("search_domains"), **dns} if dns.get("enabled") else None
+        zone = self.settings.zone
+        self.search = [zone]
+        for d in map(names.lower, (self.dns or {}).get("search_domains") or []):
+            if d not in self.search and not names.is_below(d, zone) and not names.is_below(zone, d):
+                self.search.append(d)
+        if self.dns:
+            self.servers = [s for s in self.dns["nameservers"] if s not in self.own and any(ipaddress.ip_address(s) in n for n in self.networks + self.routes)]
+        else:
+            self.servers = [h for h in self.hosts if any(ipaddress.ip_address(h) in n for n in self.networks)][:1]
+
+    def table(self, lists):
+        certs = [c for h, data in lists.items() if h in self.hosts for c in names.parse_list(data)[0] if self.pool.accepts(c)]
+        return names.Table(self.settings, self.cert.networks, certs, self.search, not any(h in self.hosts for h in lists), FAULTS)
+
+    def check(self):
+        return {"zones": [self.settings.zone], "servers": self.servers, "search_domains": self.search,
+                "hosts": [{"names": [n], "addrs": [str(a) for a in addrs]} for n, addrs in self.settings.fixed.items()]}
+
+    def warnings(self):
+        zone, out = self.settings.zone, []
+        if names.check_zone(zone) == "warn":
+            out.append(f"bok_names.zone: names in {zone} are never looked up on the Internet")
+        if self.enabled:
+            out += [f"bok_names.hosts: {n} has an address outside of the VPN and its routes" for n, addrs in self.settings.fixed.items()
+                    if any(not any(a in x for x in self.networks + self.routes) for a in addrs)]
+            if not self.servers:
+                out.append("bok_names: dns.nameservers cannot be reached through the VPN, lookups are off" if self.dns else "bok_names: no lighthouse has an address in the VPN, lookups are off")
+            if not self.dns and any(r.prefixlen == 0 for r in self.routes):
+                out.append("bok_names: all traffic goes through the VPN, but lookups of other names do not")
+        return out
+
+    def result(self, lists, states=None, usable=True, tunnels=None):
+        out = {"node": self.cert.fingerprint.hex(), "zones": [self.settings.zone], "hosts": [], "lighthouses": [], "stored": None}
+        if not self.enabled:
+            return out
+        for e in self.table(lists).hosts(time.time()):
+            c = e.cert
+            out["hosts"].append({"names": e.names, "certificate": c and "".join(x if x.isprintable() else "\ufffd" for x in c.name), "fingerprint": c and c.fingerprint.hex(), "addrs": [str(a) for a in e.addrs],
+                                 "expires": c and time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(c.not_after)), "problem": e.problem,
+                                 "connected": bool({str(a) for a in names.addresses(c)} & tunnels) if c and tunnels is not None else None})
+        out["lighthouses"] = [{"addr": h, "state": (states or {}).get(h, "none"), "certificates": len(names.parse_list(lists.get(h, b""))[0])} for h in self.hosts]
+        out["stored"] = names.stored_text([(h, lists[h]) for h in self.hosts if h in lists]) if usable else None
+        return out
+
+
+class Fetching:
+    """The rounds of section 15.9."""
+
+    def __init__(self, node):
+        self.node, self.states, self.replied, self.first = node, {}, {}, True
+        self.version, self.changed, self.begun, self.asking = 0, 0, None, set()
+        self.lock = threading.Condition()
+
+    def round(self):
+        if self.begun is not None:
+            self.first = False
+        self.begun = time.monotonic()
+        for h in self.node.setup.hosts:
+            if h not in self.asking:
+                self.asking.add(h)
+                self.states[h] = "asking"
+                threading.Thread(target=self.attempt, args=(h,), daemon=True).start()
+
+    def refresh(self, missing):
+        """Returns what wait needs, or None if there is nothing to wait for."""
+        with self.lock:
+            if not self.node.setup.enabled or not self.node.running:
+                return None
+            now = time.monotonic()
+            due = missing or not self.replied or now - max(self.replied.values()) > 3600
+            if due and now - self.begun >= (5 if "impatient" in FAULTS else 30):
+                self.round()
+            return self.version if self.counted() and now < self.begun + 2 else None
+
+    def counted(self):
+        return [h for h in self.asking if self.first or h in self.replied or "waits for all" in FAULTS]
+
+    def wait(self, version):
+        limit = 6 if "slow" in FAULTS else 2
+        with self.lock:
+            while self.version == version and self.counted() and self.node.running and (left := self.begun + limit - time.monotonic()) > 0:
+                self.lock.wait(left)
+
+    def attempt(self, host):
+        inbox, size = [], min(names.REQUEST_SIZE, self.node.setup.config["bok"].get("max_datagram", 1392) - 116)
+        have, end, state = self.node.lists.get(host), time.monotonic() + 120, "silent"
+        f = names.Fetch(have, size)
+        self.node.inboxes[host] = inbox
+        while time.monotonic() < end and state != "over":
+            step, asked = None, time.monotonic()
+            for pause in (1, 2, 4):
+                self.node.send_names(host, f.message)
+                stop = time.monotonic() + pause
+                while time.monotonic() < stop and self.node.running and not step:
+                    while inbox and not step:
+                        got = f.step(inbox.pop(0))
+                        step = None if got == "ignored" else got
+                        if step in ("more", "unchanged", "done"):
+                            self.replied[host] = time.monotonic()
+                    time.sleep(0.002)
+                if step or not self.node.running:
+                    break
+            if step == "more" and time.monotonic() - asked < 7:
+                state = "failed"  # if the time is over
+                continue
+            state = {"done": "current", "unchanged": "current", None: "silent"}.get(step, "failed")
+            break
+        with self.lock:
+            if f.result is not None and state == "current":
+                self.node.lists[host] = f.result
+                if self.node.setup.enabled:
+                    self.node.make()
+                self.version += 1
+                self.changed += 1
+                certs, skipped = names.parse_list(f.result)
+                self.node.log("INFO", "List of names changed", hosts=len(certs), lighthouse=host)
+                if skipped:
+                    self.node.log("WARN", "Certificates in the list of names cannot be read", count=skipped, lighthouse=host)
+                self.node.to_app(b"\3" + bytes(4))
+            self.states[host] = state
+            self.asking.discard(host)
+            self.lock.notify_all()
+
+
+class Node:
+    """A running node."""
+
+    def __init__(self, setup, key, lists, tun, app, log, ended):
+        self.log, self.ended = log, ended
+        self.setup, self.lists, self.tun, self.app, self.running = setup, lists, tun, app, True
+        self.at_start = setup.check() if setup.enabled else None
+        self.lookups = app is not None and setup.enabled and bool(setup.servers)
+        self.servers, self.inboxes, self.kept, self.waiting = setup.servers, {}, {}, 0
+        self.lock, self.writing = threading.RLock(), threading.Lock()
+
+        class Here:
+            pass
+        lab = Here()
+        lab.key, lab.inside = key, lambda place, func: func()
+        self.peer = Peer(lab, setup.cert, enroll.from_pem(setup.pki["key"])[0][1], names=self.from_lighthouse, packet=self.from_vpn)
+        self.make()
+        self.resolver = lookup.Resolver(lambda: self.table if self.setup.enabled else None, now=lambda: int(time.time()), dns=setup.dns, faults=FAULTS)
+        self.fetching = Fetching(self)
+        for h in setup.hosts:
+            threading.Thread(target=self.contact, args=(h,), daemon=True).start()
+        if setup.enabled:
+            self.fetching.round()
+        self.threads = [threading.Thread(target=self.read_tun, daemon=True)] + ([threading.Thread(target=self.read_app, daemon=True)] if app else [])
+        [t.start() for t in self.threads]
+
+    def make(self):
+        self.table = self.setup.table(self.lists)
+
+    def contact(self, host):
+        at, port = self.setup.config["static_host_map"][host][0].rsplit(":", 1)
+        while self.running and not self.peer.of(host):
+            self.peer.connect(at, int(port), 5)
+
+    def send_names(self, host, message):
+        t = self.peer.of(host)
+        if t:
+            self.peer.send_names(t, message)
+        else:  # as Nebula, which keeps it until the handshake is over
+            def later():
+                end = time.monotonic() + 5
+                while self.running and time.monotonic() < end:
+                    if t := self.peer.of(host):
+                        return self.peer.send_names(t, message)
+                    time.sleep(0.02)
+            threading.Thread(target=later, daemon=True).start()
+
+    def from_lighthouse(self, tunnel, message):
+        if tunnel.vpn in self.inboxes and "anybody" not in FAULTS:
+            self.inboxes[tunnel.vpn].append(message)
+        elif "anybody" in FAULTS:
+            [box.append(message) for box in self.inboxes.values()]
+
+    def from_vpn(self, _, raw):
+        p = lookup.parse_packet(raw)
+        if p.protocol == 17 and not self.setup.dns and p.src in self.servers and p.ports[0] == 53 and self.lookups and "forged" not in FAULTS:
+            return
+        self.write(raw)
+
+    def write(self, raw):
+        with self.writing:
+            if self.running:
+                try:
+                    os.write(self.tun, raw)
+                except OSError:
+                    pass
+
+    def to_app(self, raw):
+        with self.lock:
+            try:
+                self.app.send(raw)
+                return True
+            except (OSError, AttributeError):
+                return False
+
+    def read_tun(self):
+        while self.running:
+            if not select.select([self.tun], [], [], 0.05)[0]:
+                continue
+            try:
+                raw = os.read(self.tun, 1 << 16)
+            except OSError as e:
+                return self.ended(str(e))
+            try:
+                self.outgoing(raw)
+            except Exception as e:
+                print("A lookup has failed", repr(e), file=sys.stderr, flush=True)
+
+    def outgoing(self, raw):
+        p = lookup.parse_packet(raw)
+        if p.dst in self.servers and self.lookups:
+            if p.protocol == 17 and (p.fragment or p.flags & 1) or p.protocol == 44:
+                return
+            if p.protocol in (6, 17) and len(p.content) >= 4:
+                port = p.ports[1]
+                if p.protocol == 17 and (len(p.content) < 8 or int.from_bytes(p.content[4:6], "big") != len(p.content)):
+                    return
+                if p.protocol == 17 and port == 53:
+                    return self.query(p, raw)
+                if port == 853 or port == 53 and not self.setup.dns:
+                    out = lookup.rejection(raw)
+                    return self.write(out) if out and "853" not in FAULTS else None
+        self.forward(p, raw)
+
+    def forward(self, p, raw):
+        if t := self.peer.of(p.dst):
+            self.peer.send(t, wire.MESSAGE, raw)
+
+    def reply(self, p, data):
+        self.write(lookup.answer_packet((p.dst, p.ports[1]), (p.src, p.ports[0]), data))
+
+    def query(self, p, raw):
+        with self.lock:
+            what, content = self.resolver.ask(p.data, p)
+            self.refresh(p.data, what)
+            if what != "wait" or self.waiting >= 32:
+                return self.act(p, raw, *(self.resolver.ask(p.data, p, waited=True) if what == "wait" else (what, content)))
+            self.waiting += 1
+        threading.Thread(target=self.wait, args=(p, raw), daemon=True).start()
+
+    def refresh(self, data, what):
+        if what != "reply":
+            return
+        try:
+            m = lookup.parse(data)
+            r = self.table.lookup(m.questions[0][0], time.time())
+        except (lookup.DNSError, LookupError):
+            return
+        if r.kind != "foreign" and m.questions[0][2] == 1:
+            self.fetching.refresh(False)
+
+    def wait(self, p, raw):
+        while (version := self.fetching.refresh(True)) is not None:
+            self.fetching.wait(version)
+            with self.lock:
+                if self.resolver.ask(p.data, p)[0] != "wait":
+                    break
+        with self.lock:
+            self.waiting -= 1
+            self.act(p, raw, *self.resolver.ask(p.data, p, waited=True))
+
+    def act(self, p, raw, what, content):
+        if what == "reply":
+            self.reply(p, content)
+        elif what == "pass":
+            self.forward(p, raw)
+        elif what == "app":
+            number, data, old = content
+            if old:
+                self.reply(old.sender, self.resolver.failed(old))
+            if not self.to_app(b"\1" + number.to_bytes(4, "big") + data):
+                w = self.resolver.places.pop(number % 256)[1]
+                self.reply(p, self.resolver.failed(w))
+
+    def read_app(self):
+        while self.running:
+            if not select.select([self.app], [], [], 0.05)[0]:
+                continue
+            try:
+                raw = self.app.recv(1 << 16)
+            except OSError:
+                return
+            if not raw:
+                return
+            if raw[0] == 2 and len(raw) >= 5:
+                with self.lock:
+                    out = self.resolver.answer(int.from_bytes(raw[1:5], "big"), raw[5:])
+                    if out:
+                        self.reply(out[0].sender, out[1])
+
+    def tunnels(self):
+        return {str(a) for t in list(self.peer.tunnels.values()) for a in names.addresses(t.cert)}
+
+    def result(self, running=True):
+        return self.setup.result(self.lists, self.fetching.states, tunnels=self.tunnels() if running else None)
+
+    def close(self):
+        self.running = False
+        [t.join() for t in self.threads]
+        with self.writing:
+            os.close(self.tun)
+        if self.app:
+            self.app.close()
+        self.peer.close()
+        self.log(None, "")
+
+
+class Phone(libhost.Host):
+    """Answers the calls that concern names itself, passes on the others."""
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.node = self.last = None
+        self.state, self.restart, self.reason = "stopped", False, None
+        self.ended = threading.Event()
+
+    def call(self, function, args=()):
+        own = getattr(self, function, None)
+        r = own(*args) if own else super().call(function, args)
+        return json.dumps(r) if isinstance(r, dict) else r
+
+    def bok_version(self):
+        return {**json.loads(super().call("bok_version")), "names": 1}
+
+    def bok_check(self, config, keys, pki):
+        r = json.loads(super().call("bok_check", [config, keys, pki]))
+        if "error" not in r:
+            try:
+                s = Setup(config, pki)
+            except ValueError as e:
+                return {"code": "config", "error": f"config:1: {e}"}
+            r["names"] = s.check() if s.enabled else None
+            r["warnings"] += s.warnings()
+            r["certificate"]["fingerprint"] = s.cert.fingerprint.hex()
+        return r
+
+    def bok_names(self, config, pki, stored):
+        if not (config or pki or stored):
+            if self.state in ("running", "stopping") and self.node:
+                return self.node.result()
+            return self.last or {"code": "no_names", "error": "no node with names"}
+        r = json.loads(super().call("bok_check", [config, wire.Key().text, pki]))
+        if r.get("code") in ("config", "ca", "cert", "internal"):
+            return r
+        try:
+            s = Setup(config, pki)
+        except ValueError as e:
+            return {"code": "config", "error": str(e)}
+        try:
+            lists, usable = {str(a): x for a, x in names.parse_text(stored).items()} if stored else {}, True
+        except names.FormatError:
+            lists, usable = {}, False
+        return s.result(lists, usable=usable)
+
+    def bok_start_names(self, config, keys, pki, stored, tun, log, app):
+        def refuse(text):
+            for fd in {tun, app} - {-1}:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            if text != "a node is already running":
+                self.state = "stopped"
+            return text
+        if self.state != "stopped":
+            return refuse("a node is already running")
+        self.state, self.last, self.reason = "starting", None, None
+        if not self.valid(tun):
+            return refuse("tun descriptor: bad file descriptor")
+        if log >= 0 and not self.valid(log):
+            return refuse("log descriptor: bad file descriptor")
+        if app != -1:
+            if not self.valid(app):
+                return refuse("names descriptor: bad file descriptor")
+            try:
+                s = socket.socket(fileno=os.dup(app))
+                good = s.family == socket.AF_UNIX and s.type == socket.SOCK_SEQPACKET
+                s.close()
+            except OSError:
+                good = False
+            if not good:
+                return refuse("names descriptor: not a socket for packets")
+        r = self.bok_check(config, keys, pki)
+        if "error" in r:
+            return refuse(r["error"])
+        copy = os.dup(log) if log >= 0 else os.open("/dev/null", os.O_WRONLY)
+
+        def write(level, text, **fields):
+            nonlocal copy
+            if level is None:
+                os.close(copy)
+                copy = None
+            elif copy is not None:
+                os.write(copy, f'level={level} msg="{text}" subsystem=bok {" ".join(f"{k}={v}" for k, v in fields.items())}\n'.encode())
+        try:
+            lists = {str(a): x for a, x in names.parse_text(stored).items()} if stored else {}
+        except names.FormatError as e:
+            lists = {}
+            write("WARN", "The stored names cannot be used", error=str(e))
+        s = Setup(config, pki)
+        sock = None
+        if app != -1:
+            os.set_blocking(app, False)
+            fcntl.fcntl(app, fcntl.F_SETFD, fcntl.FD_CLOEXEC)
+            sock = socket.socket(fileno=app)
+        self.node = Node(s, wire.Key(wire.parse_key(keys.split()[0])), {h: x for h, x in lists.items() if h in s.hosts}, tun, sock, write, self.gone)
+        self.ended.clear()
+        self.state, self.restart = "running", False
+        return None
+
+    def bok_start(self, *args):
+        self.last = None
+        return super().call("bok_start", args)
+
+    def bok_stop(self):
+        if not self.node:
+            return super().call("bok_stop")
+        self.state = "stopping"
+        n = self.node
+        n.close()
+        self.last, self.node, self.state = n.result(False), None, "stopped"
+        self.ended.set()
+
+    def gone(self, reason):
+        """The device has disappeared."""
+        self.reason = reason
+        threading.Thread(target=self.bok_stop).start()
+
+    def bok_wait(self):
+        if not self.node:
+            return self.reason
+        self.ended.wait()
+        return self.reason
+
+    def bok_rebind(self):
+        if self.node:
+            self.node.fetching.refresh(False)
+
+    def bok_reload(self, config, keys, pki):
+        if not self.node:
+            return super().call("bok_reload", [config, keys, pki])
+        r = self.bok_check(config, keys, pki)
+        if "error" in r:
+            return r["error"]
+        n, before = self.node, self.node.setup.enabled
+        with n.lock:
+            n.setup = Setup(config, pki)
+            n.lists = {h: x for h, x in n.lists.items() if h in n.setup.hosts}
+            n.make()
+            now = n.setup.check() if n.setup.enabled else None
+            self.restart = (now and {k: v for k, v in now.items() if k != "hosts"}) != (n.at_start and {k: v for k, v in n.at_start.items() if k != "hosts"})
+        with n.fetching.lock:
+            n.fetching.version += 1
+            n.fetching.lock.notify_all()
+            if n.setup.enabled and not before:
+                n.fetching.round()
+        return None
+
+    def bok_status(self):
+        r = json.loads(super().call("bok_status"))
+        n = self.node
+        r["names"] = None
+        if n or self.state != "stopped":
+            r["state"] = self.state
+        if n:
+            table = n.table.hosts(time.time()) if n.setup.enabled else []
+            r.update(restart_required=self.restart, names={"hosts": sum(bool(e.names) for e in table), "changed": n.fetching.changed})
+        return r
+
+
+if __name__ == "__main__":
+    Phone(sys.argv[1], socket.socket(fileno=int(sys.argv[2]))).run()
