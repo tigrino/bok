@@ -16,7 +16,9 @@ It installs no configuration, and the service is neither enabled nor started.
  4. Start the service:
       sudo systemctl enable --now bok
 
-See bok(1), bok-cert(1) and bok-config(5).
+See bok(1), bok-cert(1) and bok-config(5). The architecture document, which describes what
+to do about a lost phone and how to change the CA, is not in the package. It is at
+https://github.com/tigrino/bok in doc/ARCHITECTURE.md.
 
 The owner and mode of /etc/bok itself (root:bok, 0750) are set again at every start of
 the system and every upgrade.

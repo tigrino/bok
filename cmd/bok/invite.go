@@ -34,7 +34,8 @@ Flags:
   -file FILE       write an encrypted file and show its password, instead of the QR codes
   -networks LIST   VPN addresses of the phone with prefix length, separated by commas
                    (default: the next free address)
-  -groups LIST     groups of the phone, separated by commas
+  -groups LIST     groups of the phone, separated by commas (default: none, or those of
+                   the earlier certificate, which an empty value removes)
   -duration TIME   validity of the certificate from now on, for example 2160h
                    (default 8760h, at most until the CA ends)
   -template FILE   configuration for the phone, without keys and certificates

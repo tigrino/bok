@@ -136,6 +136,18 @@ be set for the CA with `-duration`, for example `-duration 43800h` for five year
 are not renewed automatically yet, and a node whose certificate has expired drops out of the
 network. Note when they end, `bok-cert print -path FILE` shows it.
 
+To renew the certificate of a computer, sign a new one with the same name, addresses and groups
+into other files:
+
+```
+bok-cert sign -name "laptop" -networks "10.20.30.2/24" -out-crt laptop-2.crt -out-key laptop-2.key
+```
+
+Replace certificate and key on the node, set the permissions as below, and run
+`sudo systemctl reload bok`. No certificate can be valid for longer than its CA. Before the CA
+ends, create a new one and change to it as described in
+[section 7.2](doc/ARCHITECTURE.md#72-enrolment-of-phones) of the architecture document.
+
 `bok-cert` is Nebula's certificate tool, and the certificates are normal Nebula
 certificates. Every node gets `ca.crt`, its own certificate and key, and the file
 `keys`. The file `ca.key` stays where it is.

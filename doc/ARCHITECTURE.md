@@ -498,7 +498,7 @@ are refused, all others are Nebula's business. [DESIGN.md](DESIGN.md) section 5.
 **Strictness.** Bok refuses to start if the section is missing or broken. Broken
 means: not a mapping, an unknown option, a wrong type, a value outside the table, or a
 key file that is unreadable, breaks the rules in section 5.8, contains a key with a wrong
-prefix or length, or on Unix is readable by all users. Windows access lists are not
+prefix or length, or on Unix is readable or writable by all users. Windows access lists are not
 checked, because Go does not report them as file modes. Checks run before Nebula
 starts, so `bok -test` reports the same errors. There is no option to run without the
 disguise.
@@ -698,9 +698,10 @@ runs it in a process of its own. A build for Linux serves the tests.
 - **Checks.** Everything is checked as strictly as in the program. A refused reload changes
   nothing.
 - **Only the VPN socket.** Sections that would open other listeners or change the system are
-  removed before Nebula sees them, with a warning: `sshd`, `stats`, `local_api`, the DNS server
-  of a lighthouse, and Nebula's `dns` section, whose content is handed to the app instead.
-  This makes configurations usable that were written for computers.
+  removed before Nebula sees them. For `sshd`, `stats`, `local_api` and the DNS server of a
+  lighthouse there is a warning. Nebula's `dns` section is removed without one, because its
+  content is handed to the app instead. This makes configurations usable that were written for
+  computers.
 - **The tun descriptor** belongs to the library from the call of `bok_start` on. It is closed
   exactly once, also if the start fails. Nebula closes it only if the start gets as far as the
   device, so the library has to handle the earlier failures. It also makes the descriptor
@@ -946,12 +947,13 @@ renewal is a requirement (decision 24). There is no design yet.
 
 **What a solution must do**
 
-- renew phones and computers without an action on the device, long enough before the end
+- renew phones and computers without an action on the device, long enough before the end. The user
+  of a phone confirms nothing as long as name, addresses and routes stay the same
 - not renew a certificate that is blocked, or whose device was removed
 - keep name, addresses and groups. A device must not be able to change them
 - open no port on the Internet. A service may only answer inside the VPN
-- also deal with a device that was switched off until after the end of its certificate, and with
-  the end of the CA itself
+- also deal with a phone that sleeps for days or is switched off for weeks, and therefore comes back
+  only after the end of its certificate, and with the end of the CA itself
 - tell the administrator when a renewal fails
 
 **What limits the solution**
@@ -1126,7 +1128,7 @@ its 235 tests pass, three more measure the speed. See `test/README.md`.
 | Codec fuzzing, 8 seconds | No failure |
 | Nebula's own unit and end-to-end tests on the patched source | Pass |
 | Builds for Windows, macOS, FreeBSD, 32-bit ARM | Compile, not run |
-| Debian package, built offline | Builds (6.4 MB). The generated scripts create user and directory in the right order and restart a running service on upgrade. The program itself runs with no capability except `CAP_NET_ADMIN` |
+| Debian package, built offline | Builds (6.8 MB for amd64). The generated scripts create user and directory in the right order and restart a running service on upgrade. The program itself runs with no capability except `CAP_NET_ADMIN` |
 
 The observer, relay and replay tests were repeated with four routines, with the same
 result.
@@ -1154,11 +1156,15 @@ The test confirmed that nodes offer the addresses of other VPNs on the same comp
 in plain Nebula. bok-config(5) describes the setting against it.
 
 **Not tested:** operation over days, filters whose behaviour is known, NAT64 gateways, IPv6 on
-the Internet, a suspended computer, operation on Windows, macOS, BSD and mobile systems, the
+the Internet, a suspended computer, operation on Windows, macOS and BSD, the
 speed on ARM hardware, more than five nodes, and whether the padding and junk defaults are good
-choices. The library is tested on Linux only. Its build with the NDK, its use from an app, its
-behaviour during the sleep of a phone and the scan of the QR codes are tested by the developers
-of the app.
+choices. The library is tested here on Linux only.
+
+**Reported by the developers of the app**, not repeated here: the library builds for all four ABIs of
+Android, and two builds in different directories are identical. In the emulator, the app joins a
+network with a request and with an invitation from a file, and renews an expired one. On a tablet with
+Android 16, the library passed its tests, and a phone enrolled with a request reached a lighthouse.
+No results yet: the QR codes of `bok invite` with a real camera, and a long sleep.
 
 ### Required tests
 
@@ -1206,7 +1212,8 @@ The permanent test suite must contain at least:
    traffic is next. The results decide when a TCP/TLS carrier is needed.
 6. **Library** for the Android app, done: shared code, interface, build, tests on Linux. The app
    itself is developed elsewhere.
-7. **Enrolment** and **invitations**, done. The test with the real app is next.
+7. **Enrolment** and **invitations**, done, and used by the app in the emulator. The scan with a
+   real camera is next.
 8. **Automatic renewal** of certificates, required, not designed yet (section 7.4).
 
 Nebula's in-memory test network parses packet headers in transit, so it can only run

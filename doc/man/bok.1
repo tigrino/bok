@@ -245,6 +245,7 @@ The default is the next free address, according to the certificates in
 and in the current directory.
 .It Fl groups Ar list
 The groups of the phone, separated by commas.
+In a renewal, the default are the earlier groups, and an empty value removes them.
 .It Fl duration Ar time
 The validity of the certificate, as for
 .Cm enroll .
@@ -260,7 +261,12 @@ As for
 .Pp
 .Nm Cm invite Fl settings
 prints a configuration for phones that is taken from the one of a node: its lighthouses,
-relays, MTU, cipher and block list.
+relays, MTU, cipher and block list, and the options of the section
+.Va bok
+except
+.Va key_file
+and
+.Va public_addrs .
 The default is the configuration of this computer, which usually only root can read:
 .Pp
 .Dl $ sudo bok invite -settings > phone.yml
@@ -363,9 +369,13 @@ or
 .Dv SIGINT .
 .It 1
 Wrong command line, the configuration cannot be used, the start failed, the node refused a
-command, or
+command,
 .Cm enroll
-has written no reply.
+has written no reply, or
+.Cm invite
+or
+.Cm network-code
+has failed.
 .It 2
 A running node ended because of a fatal error.
 .El

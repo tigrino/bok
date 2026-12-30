@@ -1793,9 +1793,9 @@ This is the content of `cmd/libbok/bok.h`:
  * Texts are UTF-8 and end with a zero byte. Arguments are only read during the call. Each
  * returned text belongs to the caller, who releases it with bok_free.
  *
- * All functions may be called from any thread. bok_start, bok_stop, bok_check and
- * bok_reload take noticeable time, and bok_wait blocks until the node ends, so none of
- * them belongs on a user interface thread. */
+ * All functions may be called from any thread. bok_start, bok_stop, bok_check, bok_reload,
+ * bok_enroll_request, bok_enroll_open and bok_invite_open take noticeable time, and bok_wait
+ * blocks until the node ends, so none of them belongs on a user interface thread. */
 #ifndef BOK_H
 #define BOK_H
 
@@ -3270,8 +3270,9 @@ accepted by then is thrown away, so that the codes do not appear later.
 
 **A receiver** collects parts with the same `ID` and `N` in any order and ignores repeated
 ones. A part with another `ID` or `N` begins a new collection. If the joined text is refused
-with `format`, it discards the collection and begins again. It also accepts a single QR code
-with the whole text.
+with `format`, it discards the collection. It then shows the error and only begins again when
+the user asks for it, because the camera would otherwise read the same codes at once and the
+message would vanish. It also accepts a single QR code with the whole text.
 
 ### 14.5 Function of the library
 

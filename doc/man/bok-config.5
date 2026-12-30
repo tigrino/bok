@@ -85,8 +85,12 @@ There is no option to run without the disguise.
 .Pp
 It also refuses some values in Nebula's sections with which Nebula would crash or use up the
 memory, for example
-.Ql lighthouse.interval: -1 .
-In a reload, the previous value stays active then.
+.Ql lighthouse.interval: -1
+or
+.Ql counters.try_promote: 0 .
+.Ql bok -test
+reports them.
+In a reload, the previous value stays active then, and the reload is reported as failed.
 .Pp
 If a name in
 .Va static_host_map
@@ -190,24 +194,14 @@ and IPv6 headers.
 Reduce the value if the path between nodes carries less than about 1400 bytes per packet.
 .It Va stats
 Exports Nebula's statistics, including the counters of Bok, whose names start with
-.Ql bok. .
+.Ql bok. ,
+or with
+.Ql bok_
+for Prometheus.
+.Ql certificate.ttl_seconds
+.Pq Ql certificate_ttl_seconds
+is the time until the certificate of the node expires.
 .El
-.Ss Values that stop a node
-Nebula 1.12.0 accepts some values that let the node end later, partly not even
-.Ql bok -test
-reports them.
-Do not set
-.Ic counters.try_promote
-or
-.Ic counters.requery_every_packets
-to 0, do not use a negative
-.Ic lighthouse.interval ,
-and do not use zero or negative values in
-.Ic timers
-and
-.Ic handshakes .
-If a computer can only be reached through the VPN, keep another way to it when
-changing such options.
 .Ss Reloading
 .Ql systemctl reload bok
 or

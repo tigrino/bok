@@ -3,9 +3,9 @@
  * Texts are UTF-8 and end with a zero byte. Arguments are only read during the call. Each
  * returned text belongs to the caller, who releases it with bok_free.
  *
- * All functions may be called from any thread. bok_start, bok_stop, bok_check and
- * bok_reload take noticeable time, and bok_wait blocks until the node ends, so none of
- * them belongs on a user interface thread. */
+ * All functions may be called from any thread. bok_start, bok_stop, bok_check, bok_reload,
+ * bok_enroll_request, bok_enroll_open and bok_invite_open take noticeable time, and bok_wait
+ * blocks until the node ends, so none of them belongs on a user interface thread. */
 #ifndef BOK_H
 #define BOK_H
 
