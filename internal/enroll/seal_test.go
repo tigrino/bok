@@ -90,13 +90,9 @@ func TestSealLowOrder(t *testing.T) {
 	honest, _ := newPhone(t, "")
 	one := append([]byte{1}, make([]byte, 31)...)
 	for _, key := range [][]byte{make([]byte, 32), one} {
-		raw := honest.binary()
-		copy(raw[32:], key)
-		r, err := ParseRequest(encodeText(wordRequest, raw))
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, err = r.Seal(ca.reply(t, r), ca.key)
+		// ParseRequest refuses it already.
+		r := newRequest("phone", honest.NodeKey, [32]byte(key))
+		_, err := r.Seal(ca.reply(t, r), ca.key)
 		wantError(t, err, codeFormat, "encryption key of the request: not usable")
 	}
 }

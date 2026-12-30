@@ -67,11 +67,15 @@ func TestSecretsAreNotPrinted(t *testing.T) {
 			"decimal": strings.Trim(fmt.Sprint(part), "[]"),
 			"list":    strings.ReplaceAll(strings.Trim(fmt.Sprint(part), "[]"), " ", ","),
 			"Go":      strings.TrimSuffix(strings.TrimPrefix(fmt.Sprintf("%#v", part), "[]byte{"), "}"),
-			"raw":     string(part),
 		} {
 			if strings.Contains(text, strings.ToLower(form)) {
 				t.Errorf("a key is printed in the form %s", name)
 			}
+		}
+		// Not in lower case, because ToLower turns all bytes that are not UTF-8 into the same
+		// character, and the public keys are printed as well.
+		if bytes.Contains(out.Bytes(), part) {
+			t.Error("a key is printed in the form raw")
 		}
 	}
 	if strings.Contains(text, "private key") {

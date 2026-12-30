@@ -67,7 +67,7 @@ func (e *enrolment) determineContent() error {
 	if e.given["name"] {
 		name = e.name
 	}
-	if !enroll.ValidName(name) {
+	if !enroll.ValidName(name) || !displayable(name) {
 		return errors.New("name: not allowed, use -name")
 	}
 
@@ -119,12 +119,15 @@ func parseGroups(list string) ([]string, error) {
 		if groups[i] = strings.TrimSpace(group); groups[i] == "" {
 			return nil, fmt.Errorf("groups: entry %d is empty", i+1)
 		}
+		if !displayable(groups[i]) {
+			return nil, fmt.Errorf("groups: entry %d is not allowed", i+1)
+		}
 	}
 	return groups, nil
 }
 
 // useExisting checks the certificate from -cert and takes over its content. checkTemplate
-// compares it with the block list.
+// compares it with the block list, and summary checks its names.
 func (e *enrolment) useExisting() error {
 	c := e.existing
 	if err := checkValidity("certificate", c, e.now); err != nil {
@@ -177,14 +180,20 @@ func (e *enrolment) decryptCAKey() ([]byte, error) {
 	if e.terminal == nil {
 		return nil, errors.New("CA key: needs a passphrase, but there is no terminal")
 	}
+	var problem string // of the last attempt
 	for attempt := range maxAttempts {
 		if attempt > 0 {
-			e.terminal.print("Wrong passphrase or damaged file.\n")
+			e.terminal.print(problem)
 		}
-		passphrase, err := e.terminal.askSecret("Passphrase of the CA key: ")
+		passphrase, pasted, err := e.terminal.askSecret("Passphrase of the CA key: ")
 		if err != nil {
 			return nil, err
 		}
+		if pasted {
+			problem = pastedText + "Type the passphrase.\n"
+			continue
+		}
+		problem = "Wrong passphrase or damaged file.\n"
 		if _, key, _, err := cert.DecryptAndUnmarshalSigningPrivateKey(passphrase, slices.Clone(e.caKeyText)); err == nil {
 			return key, nil
 		}

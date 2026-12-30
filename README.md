@@ -231,6 +231,9 @@ telephone or in person**, not the way the request came. Whoever controls that wa
 otherwise replace both and join your network. If the phone does not know the network yet,
 read the code of the CA to the user, who compares it in the app.
 
+Before you type the code, read the name, addresses and groups that the program shows. They are
+exactly what it signs. The phone will trust every CA in the list, not only the one that signs.
+
 The reply is encrypted for this phone and can be sent by e-mail or messenger. `-qr` also
 shows it as a QR code. The same command renews a certificate and delivers a new network
 key or configuration. Each time, the phone creates a new request.

@@ -2328,8 +2328,9 @@ offset  size  content
 65      n     name, UTF-8
 ```
 
-The length must be exactly `65 + n`, and the name must be valid (section 13.6). Otherwise
-`format`.
+The length must be exactly `65 + n`, neither key may have a low order, and the name must be valid
+(section 13.6). Otherwise `format`. With a key of low order, every exchange has a result that
+everybody knows.
 
 ```
 request hash = SHA-256("bok enroll request 1" | request)
@@ -2515,10 +2516,17 @@ bok enroll -template FILE -out FILE (-networks LIST | -cert FILE) [flags] REQUES
 - File or pipe are read to the end. Only white space may precede or follow the request. All
   other text is an error, because it damages the prefix or the length.
 - Input on the terminal is discarded before each question and before the program ends, until
-  nothing has arrived for a tenth of a second, because a pasted text comes in several parts. This
-  also finds an incomplete line.
-- If more input follows directly behind an answer, the answer was pasted and counts as wrong. A
-  message could begin with the code of the attacker.
+  nothing has arrived for 0.5 seconds, because a pasted text comes in several parts. This also finds
+  an incomplete line. After 5 seconds, the program says that input is still arriving, and goes on
+  discarding until there is silence.
+- The program switches on bracketed paste (`ESC[?2004h`) and switches it off at the end, also after
+  a signal, but not if `TERM` is `dumb`. The terminal then puts pasted text between `ESC[200~` and
+  `ESC[201~`. An answer with one of these marks counts as wrong, also for the passphrase. As long
+  as the second mark is missing, the program waits for 2 seconds of silence.
+- Without these marks, an answer counts as pasted if more input follows within 0.1 seconds. A
+  message could begin with the code of the attacker. If the terminal has no marks and the paste
+  pauses for longer directly behind the code, it is not recognised. Its rest reaches the shell only
+  after a pause of more than 0.5 seconds.
 - `SIGINT`, `SIGQUIT`, `SIGTERM` and `SIGHUP` end the program in the same way, and `SIGTSTP` is
   ignored. The characters for them can be part of a pasted text.
 
@@ -2565,7 +2573,7 @@ Networks:  10.99.0.7/24
 Groups:    "phones"
 Valid:     2026-12-29 20:55 UTC to 2027-12-29 21:00 UTC
 Keys:      5f0e6d7c8b9a
-CA:        "example-net", code 7W2T-K3N7-R1QP-EB95
+CA:        "example-net", code 7W2T-K3N7-R1QP-EB95, signs
 
 Ask the user for the code on the phone, by telephone or in person, not the way the
 request came. If the phone does not know this network yet, read the code of the CA to
@@ -2578,7 +2586,20 @@ Keep the certificate. Its fingerprint is needed to block the phone if it is lost
 ```
 
 - With `-cert`, the first line is `Existing certificate, no new one is signed`. The other
-  values come from that certificate.
+  values come from that certificate. If it has unsafe networks, there is a line `Unsafe:`.
+- **What is signed is shown completely, or nothing is signed.** The filter for output (section 4.4)
+  is applied to each line on its own. A name or group that it would change is refused before the
+  question, because the administrator would sign something that he cannot see.
+- There is one line `CA:` with name and code for each CA certificate, because the phone will trust
+  all of them. The first ends with `signs`, the others with `also trusted`. If the filter would
+  change the name of a CA, `name cannot be shown` without quotes replaces it. The code is always
+  shown.
+- If a group contains characters outside ASCII, each group has a line of its own. Letters written
+  from right to left would otherwise change the order of the groups.
+- The program breaks long lines itself and indents the rest by 11 characters. If the terminal did
+  it, a name with the right length could look like another line of the summary. If the window is
+  too low for the summary and the question, a text in front of the question says so:
+  `The window has 24 lines, but this needs 31. Scroll up and read all of it.`
 - Warnings of the check of the template appear before the question as `Warning: TEXT`.
 - The fingerprint is printed completely. With `-cert`, the lines about the certificate are
   missing.
@@ -2612,7 +2633,7 @@ other cases, with `bok: TEXT` on stderr as for the other commands.
 | `CA key: wrong passphrase or damaged file` | after three attempts |
 | `networks: entry N is not an address with a prefix length` | |
 | `networks: a CA of version 1 allows exactly one IPv4 address` | |
-| `name: not allowed, use -name` | see section 13.6, also for a value of `-name` |
+| `name: not allowed, use -name` | see section 13.6, or the filter for output would change it. Also for a value of `-name` |
 | `duration: longer than the validity of the CA` | also `duration: must be positive` |
 | `certificate: does not belong to the node key of this request` | with `-cert`. Also `was not issued by the first CA certificate` and `expired` |
 | `certificate: is on the block list of the template` | with `-cert` |
@@ -2628,9 +2649,9 @@ other cases, with `bok: TEXT` on stderr as for the other commands.
 | `CA certificate: not valid yet`, `certificate: not valid yet` | |
 | `CA certificate: number N is not the certificate of a CA` | also `appears twice` |
 | `NAME: not the private key of a CA` | also `not a certificate of Nebula`, `certificate N is not usable`, `more than one certificate`, `more than four certificates` |
-| `groups: entry N is empty` | |
+| `groups: entry N is empty` | also `is not allowed`, if the filter for output would change it |
+| `certificate: contains a name that cannot be shown` | with `-cert`, the same for its name and groups |
 | `template: not a text in UTF-8` | also with NUL |
-| `encryption key of the request: not usable` | see section 13.1 |
 | `the codes cannot be calculated` | the Go runtime refuses the algorithm |
 | `the reply is too large` | more than 60000 characters |
 

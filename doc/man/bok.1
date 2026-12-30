@@ -136,8 +136,10 @@ The text comes from somebody else, so never paste it into a terminal.
 The command shows what it is going to sign and asks for the code that the phone displays.
 Get this code from the user by telephone or in person, not the way the request came, and
 type it.
-After three wrong codes nothing is signed.
+A pasted code counts as wrong, and after three wrong codes nothing is signed.
 If the phone does not know the network yet, read the code of the CA to the user.
+.Pp
+The phone will trust every CA that the command lists, not only the one that signs.
 .Pp
 The command works on Linux only.
 The flags stand before

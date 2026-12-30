@@ -95,6 +95,7 @@ func TestParseRequest(t *testing.T) {
 		"one byte more":     {binary: append(slices.Clone(raw), 'x'), err: "damaged"},
 		"one byte less":     {binary: raw[:len(raw)-1], err: "damaged"},
 		"only the keys":     {binary: raw[:64], err: "damaged"},
+		"node key zero":     {binary: append(make([]byte, 32), raw[32:]...), err: "damaged"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got, err := ParseRequest(encodeText(wordRequest, c.binary))
@@ -116,6 +117,34 @@ func TestParseRequest(t *testing.T) {
 	} {
 		_, err := ParseRequest(text)
 		wantError(t, err, want[0], want[1])
+	}
+}
+
+// The points of low order, also in the forms that are not reduced.
+func TestLowOrder(t *testing.T) {
+	r, _ := newPhone(t, "")
+	last := func(b byte) []byte { return append(append([]byte{b}, bytes.Repeat([]byte{0xff}, 30)...), 0x7f) }
+	keys := [][]byte{
+		make([]byte, 32), append([]byte{1}, make([]byte, 31)...),
+		fromHex(t, "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800"),
+		fromHex(t, "5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157"),
+		last(0xec), last(0xed), last(0xee),
+	}
+	for _, key := range keys {
+		for _, high := range []byte{0, 0x80} { // X25519 ignores this bit
+			for _, at := range []int{0, 32} {
+				raw := r.binary()
+				copy(raw[at:], key)
+				raw[at+31] |= high
+				_, err := ParseRequest(encodeText(wordRequest, raw))
+				wantError(t, err, codeFormat, "damaged")
+			}
+		}
+	}
+	for _, key := range [][]byte{append([]byte{9}, make([]byte, 31)...), last(0xeb), r.NodeKey[:]} {
+		if lowOrder([32]byte(key)) {
+			t.Errorf("%x refused", key)
+		}
 	}
 }
 

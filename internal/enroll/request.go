@@ -1,6 +1,7 @@
 package enroll
 
 import (
+	"crypto/ecdh"
 	"crypto/rand"
 	"crypto/sha256"
 
@@ -59,10 +60,30 @@ func ParseRequest(text string) (*Request, error) {
 		!s.ReadUint8LengthPrefixed(&name) || !s.Empty() {
 		return nil, fail(codeFormat, "damaged")
 	}
+	if lowOrder(node) || lowOrder(encryption) {
+		return nil, fail(codeFormat, "damaged")
+	}
 	if !ValidName(string(name)) {
 		return nil, fail(codeFormat, "content: name not allowed")
 	}
 	return newRequest(string(name), node, encryption), nil
+}
+
+// lowOrder reports whether every exchange with this public key gives the same result, which
+// everybody knows. No phone creates such a key.
+func lowOrder(key [32]byte) bool {
+	public, err := ecdh.X25519().NewPublicKey(key[:])
+	if err != nil {
+		return true
+	}
+	// The private key does not matter. X25519 makes each one a multiple of 8, and with it
+	// exactly the points of low order become zero, which is an error.
+	private, err := ecdh.X25519().NewPrivateKey(make([]byte, 32))
+	if err != nil {
+		return true
+	}
+	_, err = private.ECDH(public)
+	return err != nil
 }
 
 // newRequest needs a valid name.

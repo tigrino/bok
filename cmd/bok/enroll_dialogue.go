@@ -5,76 +5,197 @@ package main
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
 	"github.com/tigrino/bok/internal/codec"
+	bokconfig "github.com/tigrino/bok/internal/config"
 	"github.com/tigrino/bok/internal/enroll"
 )
 
 const maxAttempts = 3
 
-// showSummary shows what is about to be signed, on the terminal or without one on stderr,
-// so that it is always visible next to the question.
-func (e *enrolment) showSummary(warnings []string) error {
-	var b strings.Builder
-	line := func(label, text string) { fmt.Fprintf(&b, "%-11s%s\n", label, text) }
-	// The same characters again as numbers, because different names can look the same.
-	quoted := func(label string, names ...string) {
-		plain, numbers := make([]string, len(names)), make([]string, len(names))
-		for i, name := range names {
-			plain[i], numbers[i] = strconv.Quote(name), strconv.QuoteToASCII(name)
-		}
-		line(label, strings.Join(plain, ", "))
-		if strings.ContainsFunc(strings.Join(names, ""), func(r rune) bool { return r > unicode.MaxASCII }) {
-			line("", strings.Join(numbers, ", "))
-		}
-	}
+const pastedText = "There was more input behind this line, so it does not count. "
 
+// displayable reports whether a name reaches the terminal as it is. The filter for the output
+// would hide a name that looks like a secret, and somebody would sign what he cannot see.
+func displayable(name string) bool {
+	for _, form := range []string{strconv.Quote(name), strconv.QuoteToASCII(name)} {
+		if string(bokconfig.Clean([]byte(form))) != form {
+			return false
+		}
+	}
+	return true
+}
+
+// summary collects the lines that describe what is about to be signed.
+type summary struct {
+	lines []string
+	// complete becomes false if the filter would change a line. The lines must not be shown
+	// then.
+	complete bool
+}
+
+const labelWidth = 11
+
+func (s *summary) add(label, text string) {
+	line := fmt.Sprintf("%-*s%s", labelWidth, label, text)
+	// Each line on its own, so that none can hide another one.
+	s.complete = s.complete && string(bokconfig.Clean([]byte(line))) == line
+	s.lines = append(s.lines, line)
+}
+
+// addNames shows names in quotes. If there are characters outside ASCII, each name has a
+// line of its own, because letters that are written from right to left would change the order
+// of names in one line. Another line shows the same characters as numbers, because different
+// names can look the same.
+func (s *summary) addNames(label string, names []string) {
+	quoted := make([]string, len(names))
+	plain := true
+	for i, name := range names {
+		quoted[i] = strconv.Quote(name)
+		plain = plain && strconv.QuoteToASCII(name) == quoted[i]
+	}
+	if plain {
+		s.add(label, strings.Join(quoted, ", "))
+		return
+	}
+	for i, name := range names {
+		s.add(label, quoted[i])
+		if numbers := strconv.QuoteToASCII(name); numbers != quoted[i] {
+			s.add("", numbers)
+		}
+		label = ""
+	}
+}
+
+// summary returns an error if something that is about to be signed cannot be shown.
+func (e *enrolment) summary(warnings []string) ([]string, error) {
+	s := &summary{complete: true}
 	if e.existing != nil {
-		b.WriteString("Existing certificate, no new one is signed\n")
+		s.lines = append(s.lines, "Existing certificate, no new one is signed")
 	}
-	quoted("Name:", e.content.Name)
-	networks := make([]string, len(e.content.Networks))
-	for i, network := range e.content.Networks {
-		networks[i] = network.String()
+	s.addNames("Name:", []string{e.content.Name})
+	s.add("Networks:", joined(e.content.Networks))
+	if len(e.content.UnsafeNetworks) > 0 {
+		s.add("Unsafe:", joined(e.content.UnsafeNetworks))
 	}
-	line("Networks:", strings.Join(networks, ", "))
 	if len(e.content.Groups) == 0 {
-		line("Groups:", "none")
+		s.add("Groups:", "none")
 	} else {
-		quoted("Groups:", e.content.Groups...)
+		s.addNames("Groups:", e.content.Groups)
 	}
-	line("Valid:", minutes(e.content.NotBefore)+" to "+minutes(e.content.NotAfter))
+	s.add("Valid:", minutes(e.content.NotBefore)+" to "+minutes(e.content.NotAfter))
 	fingerprints := make([]string, len(e.networkKeys))
 	for i, secret := range e.networkKeys {
 		key, err := codec.Derive(secret)
 		if err != nil {
-			return fmt.Errorf("%s: %w", e.keys, err)
+			return nil, fmt.Errorf("%s: %w", e.keys, err)
 		}
 		fingerprints[i] = key.Fingerprint()
 	}
-	line("Keys:", strings.Join(fingerprints, ", "))
-	name := enroll.DisplayName(e.cas[0].Name())
-	code := enroll.CACheck(e.cas[0])
-	if code == "" || e.request.Check() == "" {
-		return errors.New("the codes cannot be calculated")
+	s.add("Keys:", strings.Join(fingerprints, ", "))
+
+	// The phone will trust all of them.
+	role := "signs"
+	for _, ca := range e.cas {
+		code := enroll.CACheck(ca)
+		if code == "" {
+			return nil, errNoCode
+		}
+		name := enroll.DisplayName(ca.Name())
+		shown := strconv.Quote(name)
+		if !displayable(name) {
+			// Without quotes, so that no name can look like this.
+			name, shown = "", "name cannot be shown"
+		}
+		s.add("CA:", shown+", code "+code+", "+role)
+		if numbers := strconv.QuoteToASCII(name); name != "" && numbers != shown {
+			s.add("", numbers)
+		}
+		role = "also trusted"
 	}
-	quotedName := strconv.Quote(name)
-	line("CA:", quotedName+", code "+code)
-	if numbers := strconv.QuoteToASCII(name); numbers != quotedName {
-		line("", numbers)
+	if !s.complete {
+		return nil, errNotShown
 	}
 	for _, warning := range warnings {
-		b.WriteString("Warning: " + warning + "\n")
+		s.lines = append(s.lines, string(bokconfig.Clean([]byte("Warning: "+warning))))
 	}
-	if e.terminal == nil {
-		_, err := fmt.Fprint(stderr, b.String())
+	return s.lines, nil
+}
+
+var (
+	errNoCode   = errors.New("the codes cannot be calculated")
+	errNotShown = errors.New("certificate: contains a name that cannot be shown")
+)
+
+func joined(networks []netip.Prefix) string {
+	texts := make([]string, len(networks))
+	for i, network := range networks {
+		texts[i] = network.String()
+	}
+	return strings.Join(texts, ", ")
+}
+
+// showSummary shows the summary on the terminal, or without one on stderr, so that it is
+// always visible next to the question.
+func (e *enrolment) showSummary(warnings []string) error {
+	lines, err := e.summary(warnings)
+	if err != nil {
 		return err
 	}
-	return e.terminal.print(b.String())
+	if e.terminal == nil {
+		for _, line := range lines {
+			if _, err := fmt.Fprintln(stderr, line); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	width, height := e.terminal.size()
+	var rows []string
+	for _, line := range lines {
+		rows = append(rows, wrap(line, width)...)
+	}
+	for _, row := range rows {
+		if err := e.terminal.printRow(row); err != nil {
+			return err
+		}
+	}
+	// The question and the text in front of it follow.
+	if needed := len(rows) + strings.Count(instructions, "\n") + 1; height > 0 && needed > height {
+		return e.terminal.print(fmt.Sprintf("\nThe window has %d lines, but this needs %d. Scroll up and read all of it.\n", height, needed))
+	}
+	return nil
+}
+
+// wrap breaks a line itself. The terminal would continue at the left edge, and a name with
+// the right length could then look like another line of the summary.
+func wrap(line string, width int) []string {
+	// A window that is too narrow for it gets the line as it is.
+	if width < 2*labelWidth {
+		return []string{line}
+	}
+	var rows []string
+	row, used := strings.Builder{}, 0
+	for _, r := range line {
+		cells := 1
+		if r > unicode.MaxASCII {
+			cells = 2 // or less, but then the row only ends too early
+		}
+		if used+cells > width {
+			rows = append(rows, row.String())
+			row.Reset()
+			row.WriteString(strings.Repeat(" ", labelWidth))
+			used = labelWidth
+		}
+		row.WriteRune(r)
+		used += cells
+	}
+	return append(rows, row.String())
 }
 
 func minutes(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 UTC") }
@@ -90,6 +211,9 @@ the user.
 func (e *enrolment) compareCode() error {
 	wrong := errors.New("the code does not belong to this request, nothing was signed")
 	expected := e.request.Check()
+	if expected == "" {
+		return errNoCode
+	}
 	if e.given["check"] {
 		if !enroll.SameCheck(expected, e.check) {
 			return wrong
@@ -110,7 +234,7 @@ func (e *enrolment) compareCode() error {
 		switch {
 		case pasted:
 			// A pasted message could begin with the code of an attacker.
-			e.terminal.print("There was more input behind this line, so it does not count. Type the code.\n")
+			e.terminal.print(pastedText + "Type the code.\n")
 		case strings.TrimSpace(answer) == "":
 			return errors.New("no code, nothing was signed")
 		case enroll.SameCheck(expected, answer):

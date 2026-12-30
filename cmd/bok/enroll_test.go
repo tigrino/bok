@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	mathrand "math/rand/v2"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -239,7 +240,7 @@ func TestEnroll(t *testing.T) {
 				t.Fatal(err)
 			}
 			format := "2006-01-02 15:04 UTC"
-			wantErr := fmt.Sprintf("Name:      \"phone 7\"\nNetworks:  10.99.0.7/24\nGroups:    \"phones\", \"staff\"\nValid:     %s to %s\nKeys:      %s\nCA:        \"example-net\", code %s\n",
+			wantErr := fmt.Sprintf("Name:      \"phone 7\"\nNetworks:  10.99.0.7/24\nGroups:    \"phones\", \"staff\"\nValid:     %s to %s\nKeys:      %s\nCA:        \"example-net\", code %s, signs\n",
 				crt.NotBefore().UTC().Format(format), crt.NotAfter().UTC().Format(format), must[*codec.Key](t)(codec.Derive(key)).Fingerprint(), enroll.CACheck(o.ca))
 			if stderr != wantErr {
 				t.Errorf("stderr %q\nwant   %q", stderr, wantErr)
@@ -313,6 +314,7 @@ func TestEnrollErrors(t *testing.T) {
 		"more.txt":     o.phone.Request + "\nWFQG-WM6W-TZKC-FPQQ\n",
 		"other.txt":    newPhone(t, "phone", "").Request,
 		"loworder.txt": lowOrder(t, o.phone.Request),
+		"private.txt":  newPhone(t, "lighthouse BEGIN PRIVATE KEY", "").Request,
 		"empty":        "",
 	}
 	for range 5 {
@@ -359,7 +361,7 @@ func TestEnrollErrors(t *testing.T) {
 		"request damaged":           {with("damaged.txt"), "request: damaged"},
 		"request with a code":       {with("more.txt"), "request: damaged"},
 		"request as an argument":    {with(o.phone.Request), o.phone.Request + missing},
-		"key of low order":          {with("-name", "phone", "-check", checkOf(t, files["loworder.txt"]), "loworder.txt"), "encryption key of the request: not usable"},
+		"key of low order":          {with("-name", "phone", "-check", o.phone.Check, "loworder.txt"), "request: damaged"},
 		"CA missing":                {extra("-ca-crt", "nothing"), "nothing" + missing},
 		"CA is a pipe":              {extra("-ca-crt", "pipe"), "pipe: not a regular file"},
 		"CA is empty":               {extra("-ca-crt", "empty"), "empty: not a certificate of Nebula"},
@@ -391,6 +393,11 @@ func TestEnrollErrors(t *testing.T) {
 		"group empty":               {extra("-groups", "a,,b"), "groups: entry 2 is empty"},
 		"group not allowed":         {extra("-groups", "phones,admins"), "certificate: certificate contained a group not present on the signing ca: admins"},
 		"name":                      {with("-name", "a\u202eb", "-check", o.phone.Check, "request.txt"), "name: not allowed, use -name"},
+		"name like a private key":   {with("-name", "lighthouse BEGIN PRIVATE KEY", "-check", o.phone.Check, "request.txt"), "name: not allowed, use -name"},
+		"name like a key":           {with("-name", strings.Repeat("aB3", 14)+"a", "-check", o.phone.Check, "request.txt"), "name: not allowed, use -name"},
+		"request with such a name":  {with("private.txt"), "name: not allowed, use -name"},
+		"group like a private key":  {extra("-groups", "phones,BEGIN PRIVATE KEY"), "groups: entry 2 is not allowed"},
+		"group like a key":          {extra("-groups", "bok1:x"), "groups: entry 1 is not allowed"},
 		"name empty":                {with("-name", "", "-check", o.phone.Check, "request.txt"), "name: not allowed, use -name"},
 		"duration too long":         {extra("-duration", "24001h"), "duration: longer than the validity of the CA"},
 		"duration of zero":          {extra("-duration", "0"), "duration: must be positive"},
@@ -467,11 +474,6 @@ func lowOrder(t *testing.T, request string) string {
 	return "bokreq1:" + base64.RawURLEncoding.EncodeToString(data)
 }
 
-func checkOf(t *testing.T, request string) string {
-	t.Helper()
-	return must[*enroll.Request](t)(enroll.ParseRequest(request)).Check()
-}
-
 func TestEnrollHelp(t *testing.T) {
 	for _, flag := range []string{"-h", "-help", "--help"} {
 		if stdout, stderr, code := bok(t, "enroll", flag); stdout != enrollUsage || stderr != "" || code != 0 {
@@ -485,6 +487,7 @@ func TestEnrollHelp(t *testing.T) {
 }
 
 func TestEnrollKeepsFiles(t *testing.T) {
+	t.Parallel() // most of the time is waiting
 	o := newOffice(t, nil)
 	args := with("-name", "phone", "-check", o.phone.Check, "request.txt")
 	for _, c := range []struct {
@@ -551,6 +554,7 @@ func TestCreateFile(t *testing.T) {
 }
 
 func TestEnrollDialogue(t *testing.T) {
+	t.Parallel() // most of the time is waiting
 	o := newOffice(t, nil)
 	passphrase := "a passphrase of the test"
 	o.write("ca.key", string(must[[]byte](t)(cert.EncryptAndMarshalSigningPrivateKey(cert.Curve_CURVE25519, o.caKey,
@@ -633,6 +637,7 @@ func (o *office) message(marker string) string {
 }
 
 func TestEnrollPastedMessage(t *testing.T) {
+	t.Parallel() // most of the time is waiting
 	o := newOffice(t, nil)
 	marker := filepath.Join(o.dir, "marker")
 	message := o.message(marker)
@@ -652,9 +657,9 @@ func TestEnrollPastedMessage(t *testing.T) {
 	}
 
 	// In a shell, which reads what the program leaves behind.
-	line := func(request string) string {
-		quoted := []string{"'" + os.Args[0] + "'", "enroll"}
-		return strings.Join(append(append(quoted, usual...), request), " ") + "; echo end-$?\n"
+	line := func(reply, request string) string {
+		words := []string{"'" + os.Args[0] + "'", "enroll", "-networks", "10.99.0.7/24", "-template", "phone.yml", "-out", reply, request}
+		return strings.Join(words, " ") + "; echo end-$?\n"
 	}
 	codeFirst := o.phone.Check + "\n" + message
 	long := strings.Repeat("# a long message\n", 2000) + message
@@ -667,19 +672,23 @@ func TestEnrollPastedMessage(t *testing.T) {
 			request string
 			paste   []string // each at the next question
 		}{
-			"once":                {"request.txt", []string{message}},
-			"three times":         {"request.txt", []string{message, message, message}},
-			"code first":          {"request.txt", []string{codeFirst, codeFirst, codeFirst}},
-			"long":                {"request.txt", []string{long}},
-			"in parts":            {"request.txt", []string{message + strings.Repeat("touch "+marker+"\n", 5)}},
-			"interrupt in it":     {"request.txt", []string{"x\x03\n" + message}},
-			"stop in it":          {"request.txt", []string{"x\x1a\n" + message}},
-			"end of input in it":  {"request.txt", []string{"\x04" + message}},
-			"code without an end": {"request.txt", []string{o.phone.Check + "\ntouch " + marker}},
-			"instead of a pipe":   {"-", nil},
+			"once":                   {"request.txt", []string{message}},
+			"three times":            {"request.txt", []string{message, message, message}},
+			"code first":             {"request.txt", []string{codeFirst, codeFirst, codeFirst}},
+			"long":                   {"request.txt", []string{long}},
+			"in parts":               {"request.txt", []string{message + strings.Repeat("touch "+marker+"\n", 5)}},
+			"interrupt, then pauses": {"request.txt", []string{"\x03" + message}},
+			"quit, then pauses":      {"request.txt", []string{"\x1c" + message}},
+			"stop, then pauses":      {"request.txt", []string{"\x1a" + message}},
+			"interrupt in it":        {"request.txt", []string{"x\x03\n" + message}},
+			"stop in it":             {"request.txt", []string{"x\x1a\n" + message}},
+			"end of input in it":     {"request.txt", []string{"\x04" + message}},
+			"code without an end":    {"request.txt", []string{o.phone.Check + "\ntouch " + marker}},
+			"instead of a pipe":      {"-", nil},
 		} {
 			t.Run(shell+", "+name, func(t *testing.T) {
-				t.Parallel() // most of the time is waiting
+				t.Parallel()
+				own := marker + "-" + shell + "-" + strings.ReplaceAll(strings.ReplaceAll(name, " ", "-"), ",", "")
 				cmd := exec.CommandContext(t.Context(), path, "-i")
 				cmd.Dir = o.dir
 				cmd.Env = append(command(t.Context()).Env, "PS1=$ ", "ENV=", "HOME="+o.dir, "TERM=dumb")
@@ -689,21 +698,25 @@ func TestEnrollPastedMessage(t *testing.T) {
 				s.await("$ ")
 				if c.request == "-" {
 					// The rest arrives while the program is running.
-					s.write(line("-"))
-					s.write(message)
+					s.write(line(own+"-reply", "-"))
+					s.write(strings.ReplaceAll(message, marker, own))
 					s.await("request: must come from a file or a pipe, not from the terminal")
 				} else {
-					s.write(line(c.request))
+					s.write(line(own+"-reply", c.request))
 				}
 				for _, text := range c.paste {
+					text = strings.ReplaceAll(text, marker, own)
 					s.await("Code on the phone: ")
-					if name != "in parts" {
+					pause := 30 * time.Millisecond
+					if strings.HasSuffix(name, "then pauses") {
+						pause = 300 * time.Millisecond
+					} else if name != "in parts" {
 						s.write(text)
 						continue
 					}
 					for part := range strings.SplitAfterSeq(text, "\n") {
 						s.write(part)
-						time.Sleep(30 * time.Millisecond)
+						time.Sleep(pause)
 					}
 				}
 				// An answer that ends the program, if it still asks.
@@ -719,7 +732,7 @@ func TestEnrollPastedMessage(t *testing.T) {
 				s.await("end-1")
 				s.write("echo still-$((1+1))-here\n")
 				s.await("still-2-here")
-				if o.exists("marker") || o.exists("reply") || o.exists("reply.crt") {
+				if files := must[[]string](t)(filepath.Glob(own + "*")); len(files) > 0 {
 					t.Error("the pasted text had an effect")
 				}
 				if text := s.text.String(); strings.Contains(text, "not found") || strings.Contains(text, "Stopped") {
@@ -730,7 +743,118 @@ func TestEnrollPastedMessage(t *testing.T) {
 	}
 }
 
+// TestEnrollMarkedPaste: a terminal that knows this mode marks pasted text. Then neither
+// pauses nor a single line without anything behind it help an attacker.
+func TestEnrollMarkedPaste(t *testing.T) {
+	t.Parallel() // most of the time is waiting
+	o := newOffice(t, nil)
+	passphrase := "a passphrase of the test"
+	o.write("ca.key", string(must[[]byte](t)(cert.EncryptAndMarshalSigningPrivateKey(cert.Curve_CURVE25519, o.caKey,
+		[]byte(passphrase), cert.NewArgon2Parameters(64, 1, 1)))))
+	const question, secret = "Code on the phone: ", "Passphrase of the CA key: "
+	s := o.onTerminal("", with("request.txt")...)
+	s.await("\x1b[?2004h")
+	s.await(question)
+	s.write("\x1b[200~" + o.phone.Check + "\x1b[201~\n")
+	s.await("There was more input behind this line, so it does not count. Type the code.")
+	s.await(question)
+	// The code first, and pauses that are longer than the program usually waits.
+	for _, part := range []string{"\x1b[20", "0~" + o.phone.Check + "\n", o.phone.Check + "\n", o.phone.Check + "\n\x1b[2", "01~"} {
+		s.write(part)
+		time.Sleep(700 * time.Millisecond)
+	}
+	s.await("There was more input behind this line")
+	s.await(question)
+	s.write(o.phone.Check + "\n")
+	s.await(secret)
+	s.write("\x1b[200~" + passphrase + "\x1b[201~\n")
+	s.await("There was more input behind this line, so it does not count. Type the passphrase.")
+	s.answer(secret, passphrase)
+	if code := s.wait(); code != 0 || !o.exists("reply") {
+		t.Errorf("exit code %d", code)
+	}
+	if text := s.text.String(); !strings.HasSuffix(text, "\x1b[?2004l") || strings.Contains(text, passphrase) {
+		t.Error("the mode is still switched on, or the passphrase is visible")
+	}
+
+	// The paste begins before the question, and its first mark arrives in two parts.
+	os.Remove(filepath.Join(o.dir, "reply"))
+	os.Remove(filepath.Join(o.dir, "reply.crt"))
+	s = o.onTerminal("", with("request.txt")...)
+	s.await("the user.")
+	for _, part := range []string{"\x1b[20", "0~", o.phone.Check + "\n", "\x1b[201~"} {
+		s.write(part)
+		if part != "\x1b[20" {
+			time.Sleep(700 * time.Millisecond)
+		} else {
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	s.answer(question, "")
+	if code := s.wait(); code != 1 || strings.Contains(s.text.String(), secret) {
+		t.Errorf("exit code %d, or the code was accepted", code)
+	}
+}
+
+func TestEnrollRestoresTerminal(t *testing.T) {
+	t.Parallel() // most of the time is waiting
+	o := newOffice(t, nil)
+	for name, stop := range map[string]func(s *screen){
+		"signal":    func(s *screen) { s.cmd.Process.Signal(syscall.SIGTERM) },
+		"interrupt": func(s *screen) { s.write("\x03") },
+		"error":     func(s *screen) { s.write("\n") },
+	} {
+		master, slave := openPty(t)
+		before := *must[*unix.Termios](t)(unix.IoctlGetTermios(int(slave.Fd()), unix.TCGETS))
+		s := startOnTerminal(t, master, slave, o.command(with("request.txt")...))
+		s.await("Code on the phone: ")
+		stop(s)
+		if code := s.wait(); code != 1 {
+			t.Errorf("%s: exit code %d", name, code)
+		}
+		s.await("\x1b[?2004l")
+		if after := *must[*unix.Termios](t)(unix.IoctlGetTermios(int(slave.Fd()), unix.TCGETS)); after != before {
+			t.Errorf("%s: other settings", name)
+		}
+	}
+	// A terminal that knows no sequences.
+	cmd := o.command(with("request.txt")...)
+	cmd.Env = append(cmd.Env, "TERM=dumb")
+	master, slave := openPty(t)
+	s := startOnTerminal(t, master, slave, cmd)
+	s.answer("Code on the phone: ", "")
+	s.wait()
+	if strings.Contains(s.text.String(), "\x1b") {
+		t.Error("sequences for a terminal without them")
+	}
+}
+
+// TestEnrollEndlessInput: the program does not give the terminal back before it is silent.
+func TestEnrollEndlessInput(t *testing.T) {
+	t.Parallel() // most of the time is waiting
+	o := newOffice(t, nil)
+	s := o.onTerminal("", with("-name", "phone", "-check", "wrong", "request.txt")...)
+	s.await("CA: ")
+	for begin := time.Now(); time.Since(begin) < 7*time.Second; time.Sleep(50 * time.Millisecond) {
+		s.write("touch marker\n")
+	}
+	select {
+	case <-s.done:
+		t.Error("the program has ended during the input")
+	default:
+	}
+	s.await("Input is still arriving on the terminal and is thrown away.")
+	silent := time.Now()
+	if code := s.wait(); code != 1 {
+		t.Errorf("exit code %d", code)
+	}
+	if d := time.Since(silent); d < 300*time.Millisecond {
+		t.Errorf("ended %v after the input", d)
+	}
+}
+
 func TestEnrollExistingCertificate(t *testing.T) {
+	t.Parallel() // most of the time is waiting
 	for name, version := range map[string]cert.Version{"version 1": cert.Version1, "version 2": cert.Version2} {
 		t.Run(name, func(t *testing.T) {
 			o := newOffice(t, func(tbs *cert.TBSCertificate) { tbs.Version = version })
@@ -777,7 +901,12 @@ func TestEnrollExistingCertificate(t *testing.T) {
 			}
 			other, otherKey := signCA(t, nil)
 			args[5] = "test.crt"
+			secret := must[cert.Certificate](t)((&cert.TBSCertificate{
+				Version: version, Name: "phone BEGIN PRIVATE KEY", Networks: crt.Networks(), PublicKey: crt.PublicKey(),
+				NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+			}).Sign(o.ca, cert.Curve_CURVE25519, o.caKey))
 			for text, want := range map[string]string{
+				pemOf(t, secret): "certificate: contains a name that cannot be shown",
 				sign(o.ca, o.caKey, -2*time.Hour, -time.Hour): "certificate: expired",
 				sign(o.ca, o.caKey, time.Hour, 2*time.Hour):   "certificate: not valid yet",
 				sign(other, otherKey, -time.Hour, time.Hour):  "certificate: was not issued by the first CA certificate",
@@ -828,6 +957,7 @@ func TestEnrollValidity(t *testing.T) {
 
 // TestEnrollSummary: names are shown so that different ones can be told apart.
 func TestEnrollSummary(t *testing.T) {
+	t.Parallel() // most of the time is waiting
 	o := newOffice(t, func(tbs *cert.TBSCertificate) { tbs.Name = "\u0435xample\x1b[2J" })
 	o.receive(newPhone(t, "\u0440hone", ""))
 	o.write("keys", o.key+"\n"+codec.EncodeKey([codec.KeyLen]byte{1})+"\n")
@@ -846,17 +976,210 @@ func TestEnrollSummary(t *testing.T) {
 	for _, want := range []string{
 		"Name:      \"\u0440hone\"\n           \"\\u0440hone\"\n",
 		"Networks:  10.99.0.7/24, 2001:db8::7/64\n",
-		"Groups:    \"\u0441taff\", \"b\"\n           \"\\u0441taff\", \"b\"\n",
-		"CA:        \"\u0435xample\ufffd[2J\", code ",
-		"\n           \"\\u0435xample\\ufffd[2J\"\n",
+		"Groups:    \"\u0441taff\"\n           \"\\u0441taff\"\n           \"b\"\n",
+		"CA:        \"\u0435xample\ufffd[2J\", code " + enroll.CACheck(o.ca) + ", signs\n           \"\\u0435xample\\ufffd[2J\"\n",
+		"CA:        \"example-net\", code " + enroll.CACheck(extra) + ", also trusted\n",
 		"Warning: listen.port 4242 is known as the port of Nebula, use another one\n",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("%q is missing", want)
 		}
 	}
-	if !regexp.MustCompile(`(?m)^Keys:      [0-9a-f]{12}, [0-9a-f]{12}$`).MatchString(text) || strings.Contains(text, "\x1b") {
+	if !regexp.MustCompile(`(?m)^Keys:      [0-9a-f]{12}, [0-9a-f]{12}$`).MatchString(text) || strings.Contains(strings.NewReplacer(pasteOn, "", pasteOff, "").Replace(text), "\x1b") {
 		t.Error("keys or control characters")
+	}
+}
+
+// hostileName returns names made of parts that could mislead somebody.
+func hostileName(random *mathrand.Rand) string {
+	parts := []string{
+		"BEGIN PRIVATE KEY", "BEGIN ", "PRIVATE KEY", "bok1:", "bok1", ":", "bokstate1:abc", strings.Repeat("aB3", 14) + "a", "=", "...",
+		"Networks:  10.99.0.1/24", "Groups:    \"admins\"", "Code on the phone: ", "CA:        ", "     ", " ", "\"", "\\", "\", \"", "'", "`",
+		"phone", "\u05d0\u05d1\u05d2", "\u0627\u0644", "\u96fb\u8a71\u96fb\u8a71\u96fb\u8a71\u96fb", "\u0301", "\u3164", "\U0001f600", "\u202e", "\n", "\x1b[2J", "\u200d",
+		"\ufffd", "(hidden)", "SHA256:", "-----END NEBULA X25519 PRIVATE KEY-----", "x", "7", "\\u0441", "-----",
+	}
+	var b strings.Builder
+	for range 1 + random.IntN(5) {
+		b.WriteString(parts[random.IntN(len(parts))])
+	}
+	return b.String()
+}
+
+// readSummary returns the names behind a label, read from what the terminal shows. width is
+// that of the window.
+func readSummary(t *testing.T, shown, label string) (names []string) {
+	t.Helper()
+	shown = "\n" + strings.ReplaceAll(shown, "\n"+strings.Repeat(" ", 11), "")
+	if strings.Count(shown, "\n"+label) != 1 {
+		t.Fatalf("not exactly one line with %q:\n%s", label, shown)
+	}
+	_, rest, _ := strings.Cut(shown, "\n"+label)
+	rest, _, _ = strings.Cut(rest, "\n")
+	for rest = strings.TrimSpace(rest); rest != ""; rest = strings.TrimPrefix(rest, ", ") {
+		quoted, err := strconv.QuotedPrefix(rest)
+		if err != nil {
+			t.Fatalf("%v: %q", err, rest)
+		}
+		rest = rest[len(quoted):]
+		name := must[string](t)(strconv.Unquote(quoted))
+		// The numbers follow the name directly.
+		if numbers := strconv.QuoteToASCII(name); numbers != quoted {
+			if !strings.HasPrefix(rest, numbers) {
+				t.Fatalf("no numbers behind %q: %q", quoted, rest)
+			}
+			rest = rest[len(numbers):]
+		}
+		names = append(names, name)
+	}
+	return names
+}
+
+// TestEnrollShowsWhatItSigns: every name is refused or shown completely.
+func TestEnrollShowsWhatItSigns(t *testing.T) {
+	var screen bytes.Buffer
+	before := stderr
+	stderr = safeWriter{&screen}
+	defer func() { stderr = before }()
+
+	random := mathrand.New(mathrand.NewPCG(1, 2))
+	ca, _ := signCA(t, nil)
+	refused, shown := 0, 0
+	for range 20000 {
+		groups := []string{}
+		for range random.IntN(4) {
+			groups = append(groups, strings.ReplaceAll(hostileName(random), ",", ""))
+		}
+		e := &enrolment{now: time.Now().Truncate(time.Second), request: &enroll.Request{Name: hostileName(random)}, cas: []cert.Certificate{ca}}
+		e.networks, e.groups, e.duration = "10.99.0.7/24", strings.Join(groups, ","), time.Hour
+		if err := e.determineContent(); err != nil {
+			refused++
+			continue
+		}
+		e.cas = nil // their codes take most of the time
+		if random.IntN(2) == 0 {
+			e.content.UnsafeNetworks = []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("198.51.100.0/24")}
+		}
+		lines, err := e.summary(nil)
+		if got := slices.Contains(lines, "Unsafe:    192.0.2.0/24, 198.51.100.0/24"); got != (e.content.UnsafeNetworks != nil) {
+			t.Fatalf("unsafe networks %v, shown %v", e.content.UnsafeNetworks, got)
+		}
+		if err != nil {
+			t.Fatalf("%q, %q: %v", e.content.Name, e.content.Groups, err)
+		}
+		shown++
+
+		// Without a terminal, and as rows of a window.
+		screen.Reset()
+		if err := e.showSummary(nil); err != nil {
+			t.Fatal(err)
+		}
+		width := 22 + random.IntN(100)
+		var window strings.Builder
+		for _, line := range lines {
+			for i, row := range wrap(line, width) {
+				window.WriteString(row + "\n")
+				if i > 0 && !strings.HasPrefix(row, strings.Repeat(" ", 11)) {
+					t.Fatalf("row %q could be another line", row)
+				}
+				if columnsOf(row) > width {
+					t.Fatalf("row %q in a window of %d", row, width)
+				}
+			}
+		}
+		for _, text := range []string{screen.String(), window.String()} {
+			if got := readSummary(t, text, "Name:"); len(got) != 1 || got[0] != e.content.Name {
+				t.Fatalf("name %q is shown as %q", e.content.Name, got)
+			}
+			if len(e.content.Groups) == 0 {
+				if !strings.Contains(text, "\nGroups:    none\n") {
+					t.Fatalf("no groups:\n%s", text)
+				}
+			} else if got := readSummary(t, text, "Groups:"); !slices.Equal(got, e.content.Groups) {
+				t.Fatalf("groups %q are shown as %q", e.content.Groups, got)
+			}
+		}
+	}
+	if refused < 1000 || shown < 1000 {
+		t.Errorf("%d refused, %d shown", refused, shown)
+	}
+}
+
+// columnsOf returns the width of a text if all characters outside ASCII are wide.
+func columnsOf(row string) int {
+	columns := 0
+	for _, r := range row {
+		if columns++; r > 127 {
+			columns++
+		}
+	}
+	return columns
+}
+
+func TestSummaryOfCAs(t *testing.T) {
+	var lines []string
+	e := &enrolment{}
+	for _, name := range []string{"first", "BEGIN PRIVATE KEY", strings.Repeat("aB3", 14) + "a", "\u05d0\u05d1"} {
+		ca, _ := signCA(t, func(tbs *cert.TBSCertificate) { tbs.Name = name })
+		e.cas = append(e.cas, ca)
+		lines = append(lines, enroll.CACheck(ca))
+	}
+	want := []string{
+		"CA:        \"first\", code " + lines[0] + ", signs",
+		"CA:        name cannot be shown, code " + lines[1] + ", also trusted",
+		"CA:        name cannot be shown, code " + lines[2] + ", also trusted",
+		"CA:        \"\u05d0\u05d1\", code " + lines[3] + ", also trusted",
+		"           \"\\u05d0\\u05d1\"",
+	}
+	got, err := e.summary([]string{"BEGIN PRIVATE KEY", "second"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = append(want, "Warning: (private key hidden)", "Warning: second")
+	if len(got) < len(want) || !slices.Equal(got[len(got)-len(want):], want) {
+		t.Errorf("%q\nwant %q", got, want)
+	}
+	// If a name gets past the first checks, nothing is signed either.
+	e.content.Groups = []string{"a", "BEGIN PRIVATE KEY"}
+	if _, err := e.summary(nil); err != errNotShown {
+		t.Errorf("error %v", err)
+	}
+}
+
+// TestEnrollWindow: the program breaks long lines itself and says if the window is too low.
+func TestEnrollWindow(t *testing.T) {
+	t.Parallel() // most of the time is waiting
+	o := newOffice(t, nil)
+	name := "\u96fb" + strings.Repeat(" ", 12) + "Networks:  10.99.0.1/24"
+	long := strings.Repeat("aB3", 21) + "x" // whose first 43 characters look like a key
+	for _, c := range []struct {
+		width, height int
+		note          string
+	}{{25, 100, ""}, {55, 100, ""}, {80, 11, "\nThe window has 11 lines, but this needs 12. Scroll up and read all of it.\n"}, {80, 12, ""}} {
+		want := name
+		if c.width == 55 {
+			want = long
+		}
+		o.receive(newPhone(t, want, ""))
+		master, slave := openPty(t)
+		if err := unix.IoctlSetWinsize(int(slave.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Row: uint16(c.height), Col: uint16(c.width)}); err != nil {
+			t.Fatal(err)
+		}
+		s := startOnTerminal(t, master, slave, o.command(with("-groups", "phones", "request.txt")...))
+		s.answer("Code on the phone: ", "")
+		s.wait()
+		text := strings.TrimPrefix(strings.ReplaceAll(s.text.String(), "\r\n", "\n"), pasteOn)
+		if got := readSummary(t, text, "Name:"); len(got) != 1 || got[0] != want {
+			t.Errorf("name %q", got)
+		}
+		rows, _, _ := strings.Cut(text, "\n\n")
+		for row := range strings.Lines(rows) {
+			if columnsOf(strings.TrimSuffix(row, "\n")) > c.width {
+				t.Errorf("row %q in a window of %d", row, c.width)
+			}
+		}
+		if strings.Contains(text, "The window has") != (c.note != "") || !strings.Contains(text, c.note) {
+			t.Errorf("window of %d x %d:\n%s", c.width, c.height, text)
+		}
 	}
 }
 
@@ -884,6 +1207,7 @@ func readQR(t *testing.T, printed string) [][]bool {
 }
 
 func TestEnrollQR(t *testing.T) {
+	t.Parallel() // most of the time is waiting
 	o := newOffice(t, nil)
 	run := func(comment, width, height int) (printed string) {
 		t.Helper()
@@ -911,7 +1235,7 @@ func TestEnrollQR(t *testing.T) {
 		// The output may still be on its way.
 		slave.WriteString("the end\n")
 		s.await("the end\r\n")
-		text := strings.TrimSuffix(s.text.String(), "the end\r\n")
+		text := strings.TrimSuffix(s.text.String(), pasteOff+"the end\r\n")
 		_, printed, _ = strings.Cut(text, "if it is lost.\r\n")
 		return printed
 	}
