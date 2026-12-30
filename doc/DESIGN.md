@@ -2,7 +2,7 @@
 
 Author: Albert 'Tigr' Zenkoff
 Status: Reviewed
-Date: 2026-12-29
+Date: 2026-12-30
 
 This document fixes the implementation details that [ARCHITECTURE.md](ARCHITECTURE.md)
 leaves open. ARCHITECTURE.md is the source of truth for behaviour and reasons. "A 5.6"
@@ -17,11 +17,13 @@ Nebula facts were checked in the source of v1.12.0. Section 11 lists the experim
 ```
 cmd/bok/main.go            command line, configuration files, local sockets
 cmd/bok/ctl.go             "bok ctl", default control socket
-cmd/bok/enroll.go          "bok enroll" and "bok network-code" (section 13.7)
+cmd/bok/enroll*.go         "bok enroll" and "bok network-code" (section 13.7)
+cmd/bok/terminal_linux.go  questions on the terminal (section 13.7)
 cmd/bok/invite*.go         "bok invite" (section 14.3)
 cmd/bok/defaults_*.go      default paths per platform
 cmd/bok/notify_linux.go    systemd notification, notify_other.go is empty
-cmd/libbok/bok.h           the C interface, written by hand (section 12.3)
+cmd/libbok/bok.h           the C interface, written by hand (section 12.1)
+cmd/libbok/exports.map     the visible functions (section 6.3)
 cmd/libbok/main.go         the exported functions
 internal/node/             start, reload, stop, status, warnings, refused values
 internal/libbok/           the library without its C interface (section 12)
@@ -38,20 +40,21 @@ internal/config/           the bok section and the key file
 | `config` | `codec`, `transport` (only the type `Settings`) | none |
 | `node` | `transport` | `nebula`, `udp`, `config`, `commands`, `logging`, `overlay` |
 | `enroll` | `codec` | `cert` |
-| `cmd/bok` | `codec`, `config`, `enroll`, `libbok`, `node`, `transport` | `cert`, `config`, `localapi`, `commands`, `logging`, `util` |
-| `libbok` | `codec`, `config`, `enroll`, `node`, `transport` | `nebula`, `cert`, `config`, `logging`, `overlay` |
+| `cmd/bok` | `codec`, `config`, `enroll`, `libbok`, `node`, `transport` | `nebula`, `cert`, `config`, `localapi`, `commands`, `logging`, `util` |
+| `libbok` | `codec`, `config`, `enroll`, `node`, `transport` | `nebula`, `cert`, `config`, `logging`, `overlay`, `util` |
 | `cmd/libbok` | `libbok` | none |
 
-Third-party packages: `codec` uses `golang.org/x/crypto/chacha20poly1305`, `config` uses
-`go.yaml.in/yaml/v3`, `transport` uses `github.com/rcrowley/go-metrics`, `enroll` uses
-`golang.org/x/crypto/cryptobyte` and `chacha20poly1305`, and `cmd/bok` uses `github.com/skip2/go-qrcode`,
-`golang.org/x/term` and `golang.org/x/sys`. All are already part of Nebula's build, at the
-versions in `go.mod`. With `bok enroll`, `go-qrcode` and `x/term` become direct requirements
-there, and `go.sum` does not change.
+Third-party packages: `codec` uses `golang.org/x/crypto/chacha20poly1305`, `enroll` uses the same
+and `golang.org/x/crypto/cryptobyte`. `config`, `libbok` and `cmd/bok` use `go.yaml.in/yaml/v3`.
+`transport`, `node`, `libbok` and `cmd/bok` use `github.com/rcrowley/go-metrics`. `transport`,
+`libbok` and `cmd/bok` use `golang.org/x/sys`. Only `cmd/bok` uses `github.com/skip2/go-qrcode`
+and `golang.org/x/term`. All are already part of Nebula's build, at the versions in `go.mod`.
+With `bok enroll`, `go-qrcode` and `x/term` become direct requirements there, and `go.sum` does
+not change.
 
 Work on the program was split into three parts: `codec`, `transport`, and the program, which
-consists of `config` and `cmd/bok`. The signatures in sections 1.2 to 1.6 are fixed. Unexported names
-in this document are suggestions. No other identifier is exported.
+consists of `config` and `cmd/bok`. The signatures in sections 1.2 to 1.6, 13.1 and 14.1 are
+fixed. Unexported names in this document are suggestions. No other identifier is exported.
 
 All packages listed here are already in `vendor/`. `make` renews it when an import of a
 new package appears.
@@ -250,17 +253,18 @@ func HideSecrets(settings map[string]any) map[string]any
 func ReadSecretFile(path string) ([]byte, error)
 
 // ParseSecrets reads the content of a key file like ParseKeys, but returns the keys
-// themselves. Only for "bok enroll", which has to pass them on.
+// themselves. Only for "bok enroll" and "bok invite", which have to pass them on.
 func ParseSecrets(text []byte) ([][codec.KeyLen]byte, error)
 ```
 
-`ReadSecretFile` and `ParseSecrets` belong to the enrolment. `Load` and `ParseKeys` use them,
-so the rules exist once.
+`ReadSecretFile` and `ParseSecrets` belong to the enrolment and the invitations. `Load` also
+uses the first one, and `ParseKeys` shares its code with the second one, so the rules exist
+once.
 
-`ParseSection` and `ParseKeys` share the code of `Load`, so all rules and limits of section 4
-apply to both. `Load` has no side effects and keeps nothing. It returns either complete settings or an
-error with a text from section 4.4. `cmd/bok` imports it as `bokconfig`, because Nebula
-has a package of the same name.
+`LoadSection`, `ParseSection` and `ParseKeys` share the code of `Load`, so all rules and limits of
+section 4 apply to them. `Load` has no side effects and keeps nothing. It returns either complete
+settings or an error with a text from section 4.4. `cmd/bok` imports it as `bokconfig`, because
+Nebula has a package of the same name.
 
 ### 1.5 node
 
@@ -309,7 +313,7 @@ func ListenPort(c *config.C) int
 ```
 
 `New` applies the `logging` section, calls `Load`, `CheckValues` and `Prepare`, creates the
-`Transport`, registers the reload callbacks, and logs the warnings and `Disguise is active`.
+`Transport`, registers the reload callback, and logs the warnings and `Disguise is active`.
 This is the order of steps 2 to 7 in section 5.3, so the messages of the program stay the
 same.
 
@@ -598,7 +602,8 @@ go back when the write has returned. All sockets of v1.12.0 have copied the data
 4. Otherwise build new slices. The caller's slices are not changed, only the bytes of
    masked packets.
    - A packet of at least 16 bytes with first byte `0x11` that was not masked is a relayed
-     handshake, test or control packet. It is sealed into a buffer from the pool and keeps its position.
+     handshake, test or control packet. It is sealed into a buffer from the pool and keeps its
+     position.
    - Any other packet does not occur in a batch in v1.12.0. It goes through `WriteTo` of
      the wrapper, so that all rules apply, and is left out of the new slices. It counts as
      written if `WriteTo` returns nil.
@@ -767,8 +772,8 @@ are registered in `New` in `Deps.Metrics`.
 Sent packets are counted before the write, whether it succeeds or not. When a key
 disappears in a reload, its counter is removed from the registry. A key that comes back
 starts at 0. Nebula's Prometheus export never forgets a value: there, a removed key keeps
-its last count until the restart. Nebula's Prometheus export replaces the dots by underscores and puts the
-configured namespace and subsystem in front.
+its last count until the restart. It also replaces the dots by
+underscores and puts the configured namespace and subsystem in front.
 
 `Status.Counters` contains all of them except those of the keys.
 
@@ -846,9 +851,9 @@ is dropped by the decoder, as in the rest of the configuration.
 
 #### 4.2.1 Public addresses
 
-An entry is a text (`!!str`) with an IPv4 or IPv6 address, or `IPv4:port`, or `[IPv6]:port`, as accepted by
-`netip.ParseAddr` and `netip.ParseAddrPort`. Not allowed are names, zones, port 0, and
-the unspecified and multicast addresses. Duplicate entries are harmless and allowed.
+An entry is a text (`!!str`) with an IPv4 or IPv6 address, or `IPv4:port`, or `[IPv6]:port`, as
+accepted by `netip.ParseAddr` and `netip.ParseAddrPort`. Not allowed are names, zones, port 0,
+and the unspecified and multicast addresses. Duplicate entries are harmless and allowed.
 
 An IPv6 address with a port needs brackets. `2001:db8::1:4242` without them is a valid
 address, not a port, and cannot be detected as a mistake. For this reason Bok logs the
@@ -918,8 +923,8 @@ duplicate keys the user sees the message of Nebula's loader, for example
 `FILE: yaml: ...` or `open FILE: permission denied`.
 
 The YAML decoder quotes parts of the file in some errors, which can include a key that was
-put in the wrong place. All output of the program except that of `keygen` therefore passes
-`HideKeys`. It replaces these texts by `(hidden)`:
+put in the wrong place. All output of the program except that of `keygen` and QR codes therefore
+passes `HideKeys`. It replaces these texts by `(hidden)`:
 
 - everything after `bok1:`, and after `bokstate1:`, the state of an enrolment. Also `bokinv1:` and
   `bokpart1:`, see section 14.6. An address such as
@@ -1012,14 +1017,13 @@ Steps 2 to 9 use package `node`, except for loading the files and the control so
 1. Parse the command line.
 2. Create Nebula's logger on stdout, load the configuration with `config.C.Load`, hide
    misplaced keys (section 4.4), apply the `logging` section.
-3. `bokconfig.Load` with `listen.port`.
+3. `bokconfig.Load` with `listen.port`, then the check of the values in section 5.9.
 4. Set the default control socket (section 5.5).
-5. Create the `Transport` with `metrics.DefaultRegistry` and set `udp.WrapListener` to its
-   `Wrap` method.
-6. Register the reload callbacks: first the one for logging, as Nebula's own command does,
-   then Bok's (section 5.4).
+5. Create the `Transport` with `metrics.DefaultRegistry`.
+6. Register Bok's reload callback (section 5.4). It also applies the `logging` section.
 7. Log the warnings and the line `Disguise is active` (section 5.7).
-8. Call `nebula.Main`. With `-test`, stop here with exit code 0.
+8. Set `udp.WrapListener` to the `Wrap` method of the `Transport` and call `nebula.Main`. With
+   `-test`, stop here with exit code 0.
 9. Register `bok-status` in `Control.Commands()`.
 10. `Control.Start`, register SIGTERM and SIGINT, `localapi.Wire`, start the goroutine that waits
     for a signal, logs `Caught signal, shutting down` and calls `Control.Stop`, notify systemd.
@@ -1211,9 +1215,9 @@ An accepted value can be without effect at first, and a reload can activate it, 
 help then, so the option that activates it is restored as well (`static_host_map`,
 `stats.type`, `tun.disabled`).
 
-- All output of the program except that of `keygen` shows control characters other than
-  newline and tab as U+FFFD. Otherwise a compromised node could send commands to the terminal
-  of an administrator who runs `bok ctl`.
+All output of the program except that of `keygen` and QR codes shows control characters other than
+newline and tab as U+FFFD. Otherwise a compromised node could send commands to the terminal
+of an administrator who runs `bok ctl`.
 
 The list comes from the source and from an experiment (section 11). It cannot be complete
 for future versions, so the experiment must be repeated when Nebula is upgraded.
@@ -1330,8 +1334,8 @@ All targets set `CGO_ENABLED=0` (except for the race detector and the library) a
 `vendor/`.
 
 `test` also runs `go vet` for `GOOS=android GOARCH=arm64` on `./internal/...`. This is the only
-Android architecture that Go can check without a C compiler for Android. It also runs
-`GOOS=linux GOARCH=arm go vet ./...`, to find numbers that do not fit into 32 bits. If a C compiler for the
+Android architecture that Go can check without a C compiler for Android. It also runs `GOOS=linux
+GOARCH=arm go vet ./...`, to find numbers that do not fit into 32 bits. If a C compiler for the
 local system exists, it runs `go vet` on `cmd/libbok` with `CGO_ENABLED=1`, which also compares
 `bok.h` with the exported functions. Without cgo, `./...` leaves `cmd/libbok` out without an
 error, so `build`, `deb` and their requirements do not change.
@@ -1342,7 +1346,7 @@ Both targets call
 
 ```
 GOENV=off GOAMD64=v1 GO386=sse2 GOARM64=v8.0 GOEXPERIMENT= GOFIPS140=off \
-CGO_ENABLED=1 CGO_CFLAGS=-O2 CGO_LDFLAGS= CC=... \
+CGO_ENABLED=1 CGO_CFLAGS=-O2 CGO_CPPFLAGS= CGO_CXXFLAGS= CGO_LDFLAGS= CC=... \
 go build -mod=vendor -trimpath -buildmode=c-shared \
   -ldflags "-s -w -buildid= -X main.version=VERSION -linkmode=external
             '-extldflags=-Wl,--build-id=none -Wl,-z,max-page-size=16384 -Wl,-soname,libbok.so
@@ -1516,9 +1520,10 @@ an unexported field
   refused
 - names: each rule in section 13.6
 - no error text contains input
-- fuzz targets `FuzzRequest`, `FuzzReply` for the text, and `FuzzContent` for the plaintext
-  behind the decryption. What is accepted gives the same bytes when written again.
-  `FuzzContent` must not encrypt, because random numbers in the target make the fuzzer stall
+- fuzz targets `FuzzRequest`, `FuzzReply` and `FuzzState` for the texts, `FuzzName` for names,
+  and `FuzzContent` for the plaintext behind the decryption. What is accepted gives the same
+  bytes when written again. `FuzzContent` must not encrypt, because random numbers in the target
+  make the fuzzer stall
 
 **bok enroll**
 
@@ -1540,8 +1545,8 @@ an unexported field
 
 **bok invite**: section 14.7.
 
-**Enrolment in libbok**: both functions with each code, `known` in both cases, during a running
-node, and with planted keys.
+**Enrolment and invitations in libbok**: the three functions with each code, `known` in both cases,
+during a running node, and with planted keys.
 
 The independent suite tests the enrolment as follows. Its Python implementation of the formats
 is written from section 13 alone:
@@ -1572,40 +1577,38 @@ Differences from ARCHITECTURE.md:
 2. Nonces are kept for 241 instead of 240 seconds (section 3.7), for the same reason.
 3. Small globally reachable ranges inside 192.0.0.0/24 and 2001::/23 count as not routable
    (section 3.7).
-4. The configuration has its own package `internal/config`. A 8 places it in
-   `internal/transport`.
 
 Additions where ARCHITECTURE.md is silent:
 
-5. A key file that others can write to is rejected, not only one that they can read.
-6. `public_addrs` rejects unspecified and multicast addresses, zones and port 0.
-7. Malformed but authenticated packets count as foreign.
-8. Default paths for the configuration and for control sockets other than on Linux.
-9. The command `bok-status`. `bok ctl` alone prints the help, as in Nebula.
-10. Clock steps are noticed with the next authenticated packet, from 2 seconds on.
-11. Values of options never appear in errors.
+4. A key file that others can write to is rejected, not only one that they can read.
+5. `public_addrs` rejects unspecified and multicast addresses, zones and port 0.
+6. Malformed but authenticated packets count as foreign.
+7. Default paths for the configuration and for control sockets other than on Linux.
+8. The output of `bok-status` (section 5.6). `bok ctl` alone prints the help, as in Nebula.
+9. Clock steps are noticed with the next authenticated packet, from 2 seconds on.
+10. Values of options never appear in errors.
 
 Additions for the library:
 
-12. The library refuses host names in `listen.host` and `lighthouse.advertise_addrs`, because
+11. The library refuses host names in `listen.host` and `lighthouse.advertise_addrs`, because
     Nebula resolves them during the start without a time limit, and `bok_stop` would have to
     wait (section 12.7).
-13. The library refuses a `tun.mtu` below 576, which Android would not accept or could not use.
-14. The library sets `routines` to 1, since a given tun descriptor is a single queue.
-15. A reload in the library is checked completely before it is applied. In the program,
+12. The library refuses a `tun.mtu` below 576, which Android would not accept or could not use.
+13. The library sets `routines` to 1, since a given tun descriptor is a single queue.
+14. A reload in the library is checked completely before it is applied. In the program,
     the parts of a broken configuration that are valid still apply, as before.
-16. Log lines that cannot be written at once are dropped and counted.
+15. Log lines that cannot be written at once are dropped and counted.
 
 Additions for the enrolment:
 
-17. The administrator types the code of the phone, and `bok enroll` compares it. It never
+16. The administrator types the code of the phone, and `bok enroll` compares it. It never
     shows the expected code.
-18. The codes are calculated with a slow hash (section 13.4).
-19. `bok_enroll_open` requires `known_ca` for a request with an existing node key.
-20. A new certificate is valid from 5 minutes before its creation, and for one year by
+17. The codes are calculated with a slow hash (section 13.4).
+18. `bok_enroll_open` requires `known_ca` for a request with an existing node key.
+19. A new certificate is valid from 5 minutes before its creation, and for one year by
     default. `bok-cert` uses the end of the CA instead. The value is a single constant and can
     still change.
-21. `bok enroll` accepts a request only from a file or a pipe (section 13.7).
+20. `bok enroll` accepts a request only from a file or a pipe (section 13.7).
 
 ## 10. Traceability
 
@@ -1668,6 +1671,9 @@ Required tests in A 10:
 | Bok against plain Nebula | 3.5 |
 | rotation, restart, address change, wrong clocks | 3.2, 3.6, 5.4, 5.6 |
 | throughput and latency | 6.2 (`test-net`), limits in A 2.2 |
+| library, values that end a node | 5.9, 8, 12 |
+| enrolment, change of the CA, lost phone | 8, 13 |
+| invitations | 14.7 |
 
 Library, by the points of the request from the app:
 
@@ -1692,6 +1698,7 @@ Library, by the points of the request from the app:
 | 7.1 | library | 6.3, 12 |
 | 2.2 (10) | joining without trust in the channel | 13 |
 | 7.2 | enrolment | 13 |
+| 7.3 | invitations | 14 |
 
 Enrolment, by the points of the request from the app:
 
@@ -1771,8 +1778,8 @@ Done for the enrolment with Go 1.27.5 on Linux amd64 and a prototype of section 
 | Size and modules? | 200 KB more for `bok`. `debian/check-copyright` accepts the result without a change |
 | Other systems? | The package passes `go vet` for windows/amd64, darwin/arm64, freebsd/amd64, android/arm64 and linux/arm |
 
-Not possible here: the check of the template with `Library.Check`, which does not exist yet,
-and everything on a phone.
+Not possible at that time: the check of the template with `Library.Check`, which did not exist
+yet. Not possible here: everything on a phone.
 
 ## 12. Library
 
@@ -1861,9 +1868,6 @@ void bok_free(char *s);
 #endif
 ```
 
-The two functions `bok_enroll_*` and the field `enroll` of `bok_version` are added together
-with the enrolment, not before. Until then, the header does not contain them.
-
 A NULL argument counts as an empty text. An empty `pki` counts as NULL.
 
 `cmd/libbok/main.go` includes this header and declares `typedef const char bok_text;` in its
@@ -1876,11 +1880,11 @@ byte array and convert it with `UTF_8`.
 ### 12.2 Version of the interface
 
 `BOK_INTERFACE` and the field `interface` in `bok_version` change if a function disappears,
-its signature or meaning changes, a JSON field is removed or changes its type or meaning, a
-code of `bok_check` changes its meaning, or a counter of section 3.9 is renamed or removed.
-They do not change for new functions, new JSON fields, new codes, new counters and changed
-texts. The codes of `bok_enroll_request`, `bok_enroll_open` and `bok_invite_open` follow the same rule as those
-of `bok_check`. The version of the enrolment formats is independent of this number. Callers
+its signature or meaning changes, a JSON field is removed or changes its type or meaning, a code
+of `bok_check` changes its meaning, or a counter of section 3.9 is renamed or removed. They do
+not change for new functions, new JSON fields, new codes, new counters and changed texts. The
+codes of `bok_enroll_request`, `bok_enroll_open` and `bok_invite_open` follow the same rule as
+those of `bok_check`. The version of the enrolment formats is independent of this number. Callers
 ignore unknown fields and treat unknown codes like `internal`.
 
 ### 12.3 Results
@@ -1990,8 +1994,8 @@ made with `bok-cert keygen`.
 | `bok_rebind` | nothing | nothing | calls `RebindUDPServer` | nothing |
 | `bok_status` | `stopped` | `starting` | `running` | `stopping` |
 
-`bok_version`, `bok_check`, `bok_generate_*`, `bok_enroll_*` and `bok_free` do not depend on the
-state.
+`bok_version`, `bok_check`, `bok_generate_*`, `bok_enroll_*`, `bok_invite_open` and `bok_free` do
+not depend on the state.
 `bok_check` can run beside a node, and does not affect it.
 
 - **Result of bok_wait.** A new start clears it. A node that ends by itself sets it to the
@@ -2060,8 +2064,9 @@ log.
    `config.C.LoadString` into a new `config.C`. Errors have the form
    of section 4.4 with `config` instead of the file: `config:7: bok.junk: must be a mapping`,
    `no bok section in config`, also for an empty text.
-3. The options from `pki` are set. Misplaced keys are hidden (section 4.4). Sections are removed and values checked as in section 12.7.
-   Then `CheckValues`, then the limits for values in section 12.7.
+3. The options from `pki` are set. Misplaced keys are hidden (section 4.4). Sections are removed
+   and values checked as in section 12.7. Then `CheckValues`, then the limits for values in
+   section 12.7.
 4. `ParseKeys`. Errors have the form `keys: line 2: not a bok1 key`, otherwise as for a key file.
 5. The certificates, in the order `ca`, `cert`, `key`. Each option must be a text that contains
    `-----BEGIN`, which is the condition by which Nebula distinguishes a PEM text from a file
@@ -2070,9 +2075,10 @@ log.
    Then they are read with Nebula's package `cert`, by the rules of `pki.go`: the CA pool, the
    certificate with `VerifyCertificate` against the pool and the block list, the private key
    with `VerifyPrivateKey`. If there are certificates of both versions, both are checked.
-6. `tun.unsafe_routes` and `tun.routes`: a device from `overlay.NewFdDeviceFromConfig` with
-   an eventfd, which needs no access to files, is created and closed. Nebula checks the routes there and nowhere else before the
-   start. The routes for the result are then read from the checked list.
+6. `tun.unsafe_routes` and `tun.routes`: a device from `overlay.NewFdDeviceFromConfig` with an
+   eventfd, which needs no access to files, is created and closed. Nebula checks the routes there
+   and nowhere else before the start. The routes for the result are then read from the checked
+   list.
 
 `Check` and `Reload` then call `nebula.Main` in test mode with a logger that discards
 everything, because Nebula logs the complete configuration there. For `Check`, this
@@ -2216,8 +2222,9 @@ the file.
 - Such a text has at most 4 KiB. A longer one is cut and ends with ` [...]`. A key at the cut is
   removed as a whole.
 - Only these functions return secrets: `bok_generate_network_key`, `bok_generate_node_keys`,
-  `bok_enroll_request` in `state`, and `bok_enroll_open` and `bok_invite_open` in `keys` and `pki.key`. These values
-  do not pass `Clean`, which would destroy them. The error texts of the functions do.
+  `bok_enroll_request` in `state`, and `bok_enroll_open` and `bok_invite_open` in `keys` and
+  `pki.key`. These values do not pass `Clean`, which would destroy them. The error texts of the
+  functions do.
 - Status, check and log contain fingerprints, names, addresses and counters, and no text from the
   arguments except names of options and the values that Nebula quotes in its errors.
 - Secrets in memory are not wiped. Go copies values, so wiping one copy would only appear to help.
@@ -2237,7 +2244,7 @@ the end of a node. Nothing in the library reads it.
 - keep one thread in `bok_wait`, and call `bok_rebind` when the network changes
 - limit the size of the log
 - pass complete texts to `bok_reload`, also if only the network keys change
-- for the enrolment, follow the list in section 13.9
+- for the enrolment, follow the list in section 13.9, and for invitations the one in section 14.5
 
 ## 13. Enrolment
 
@@ -2284,8 +2291,8 @@ type Reply struct {
 // encrypts it for the phone.
 func (r *Request) Seal(p *Reply, caKey ed25519.PrivateKey) (string, error)
 
-// Opened is a reply that has passed all checks. If Known is false, it proves nothing
-// before the user has compared CACheck(Signer).
+// Opened is a reply or an invitation that has passed all checks. If Known is false, a reply
+// proves nothing before the user has compared CACheck(Signer).
 type Opened struct {
 	Reply
 	Signer  cert.Certificate
@@ -2316,9 +2323,10 @@ for a value in an unexported field, so neither is ever printed. The library need
 own for its JSON result.
 
 The package uses `crypto/hpke`, `crypto/ed25519`, `crypto/ecdh`, `crypto/pbkdf2`,
-`crypto/sha256`, `encoding/base32`, `encoding/base64` and `encoding/pem` of the standard
-library, Nebula's package `cert`, and `golang.org/x/crypto/cryptobyte` for reading and writing
-the fields.
+`crypto/sha256`, `crypto/cipher`, `crypto/rand`, `encoding/base32`, `encoding/base64`,
+`encoding/hex` and `encoding/pem` of the standard library, Nebula's package `cert`,
+`golang.org/x/crypto/cryptobyte` for reading and writing the fields, and
+`golang.org/x/crypto/chacha20poly1305` for the file of an invitation.
 
 ### 13.2 Text form
 
@@ -3076,7 +3084,8 @@ service can read `/etc/bok`. The shell creates `phone.yml` for the user.
 5. Check the template as in section 13.7. Create the complete invitation once with a temporary
    CA and node key. This finds everything that the phone would refuse, and gives the size.
 6. For QR codes: the text must fit into 64 parts, and the window must have at least 45 columns
-   and 24 lines. For a file: it must not exist, and its directory must.
+   and 24 lines. For a file: it must not exist, and its directory must exist
+   and be writable.
 7. Show the summary.
 8. Ask `Type yes to sign: `. Every other answer, also an empty or pasted one, ends the program
    with `stopped, nothing was signed`.
@@ -3087,9 +3096,9 @@ service can read `/etc/bok`. The shell creates `phone.yml` for the user.
 12. Print the result. With `-file` this ends the program.
 13. Show the QR codes (section 14.4).
 
-An invitation always needs a terminal, otherwise the error is `invite needs a terminal`. No flag replaces
-the question. The private node key and the invitation are never written to a file, to stdout or
-to stderr, except encrypted by `-file`. The password only goes to the terminal.
+An invitation always needs a terminal, otherwise the error is `invite needs a terminal`. No flag
+replaces the question. The private node key and the invitation are never written to a file, to
+stdout or to stderr, except encrypted by `-file`. The password only goes to the terminal.
 
 Signals end the program as in section 13.7. They have no effect during steps 11 and 12. During
 step 13 they first erase the codes. The exit code is 0 if the certificate was written and the display
@@ -3160,7 +3169,7 @@ default from `/etc/bok/config.yml`, and prints YAML to stdout with these and onl
 | `static_host_map` | the entries for lighthouses and relays. If the node is a lighthouse or relay with `bok.public_addrs`, also one for each of its own VPN addresses with these, and with `listen.port` for those without a port |
 | `static_map.network` | if set, and one of these entries contains a host name |
 | `relay.relays` | that of the node. If it has `relay.am_relay`, also its own VPN addresses |
-| `listen.host` | `"::"` if one of these entries contains an IPv6 address, or a host name and `static_map.network` is not `ip4`. Otherwise the phone could not reach it |
+| `listen.host` | `"::"` if one of these entries contains an IPv6 address, or a host name and `static_map.network` is set to something other than `ip4`, which is Nebula's default. Otherwise the phone could not reach it |
 | `tun.mtu`, `cipher`, `pki.blocklist` | if set |
 | `punchy` | `punch: true`, `respond: true` |
 | `firewall` | everything outbound, only ICMP inbound |
@@ -3202,7 +3211,18 @@ directory: `phones: no such file or directory`.
 
 | Text | Case |
 |---|---|
+| `invite needs one name for the phone` | no `NAME`, or more than one. This, the next four rows and `name: not allowed` are followed by `Run "bok invite -h" for the usage.` |
+| `-settings accepts only -config` | |
+| `-list accepts nothing else` | |
+| `-config needs -settings` | |
+| `-file needs a name` | empty value |
 | `name: not allowed` | |
+| `FILE: too large` | a file with certificates above 1 MiB |
+| `settings: pki.cert is missing` | the node is a lighthouse or relay |
+| `terminal: the display ended, because the program is in the background` | |
+| `terminal: accepts no output, the codes could still be visible` | |
+| `terminal: closed` | during the display |
+| `the QR codes cannot be created` | |
 | `the window has 80 x 20 characters, the QR codes need 45 x 24` | also with `0 x 0` if the size is unknown |
 | `this terminal cannot show QR codes, use -file` | `TERM` is `dumb` or empty |
 | `the invitation is too large for QR codes, use -file` | more than 64 parts |
@@ -3287,10 +3307,10 @@ char *bok_invite_open(const char *invitation, int scanned, const char *password,
 ### 14.6 Secrets
 
 `HideKeys` (section 4.4) also replaces `bokinv1:` and what follows, by the rule for
-`bokstate1:`, and `bokpart1:` with everything up to the next white space, quotation mark or
-backslash, by `bokpart1:(hidden)`. The latter has no exception for a port, because the text
-behind the first colon is not the secret. The password has no form that could be recognised, so
-it is only ever written to the terminal.
+`bokstate1:`, and `bokpart1:` with everything up to the next white space, quotation mark,
+backtick or backslash, by `bokpart1:(hidden)`. The latter has no exception for a port, because
+the text behind the first colon is not the secret. The password has no form that could be
+recognised, so it is only ever written to the terminal.
 
 ### 14.7 Required tests
 

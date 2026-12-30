@@ -8,8 +8,9 @@ find nothing to recognise.
 The name comes from Bok globules, small and dense dark nebulae that block the light
 behind them.
 
-> **Status:** the program is complete and tested in lab networks. It has not been tested
-> in real networks or against real filters yet. No release has been published.
+> **Status:** the program is complete and tested in lab networks. It has passed a first short
+> test on the Internet, directly and through a relay. How it does over weeks and against real
+> filters is not known yet. No release has been published.
 
 ## Why
 
@@ -116,7 +117,8 @@ service does not start before you have configured it.
 
 In this example, 10.20.30.1 and 10.20.30.2 are the addresses inside the VPN, and
 203.0.113.10 is the lighthouse's address on the Internet. Choose a range for
-your VPN that none of your local networks uses.
+your VPN that none of your local networks uses, and a port of your own instead of 23817. If
+everybody took the one from this example, the port would give Bok away.
 
 Create the certificates and the network key once, on a computer you trust:
 
@@ -126,6 +128,9 @@ bok-cert sign -name "lighthouse" -networks "10.20.30.1/24"
 bok-cert sign -name "laptop" -networks "10.20.30.2/24"
 (umask 077; bok keygen > keys)
 ```
+
+The CA is valid for one year, and the certificates of the nodes end with it. A longer time can
+be set for the CA with `-duration`, for example `-duration 43800h` for five years.
 
 `bok-cert` is Nebula's certificate tool, and the certificates are normal Nebula
 certificates. Every node gets `ca.crt`, its own certificate and key, and the file
@@ -181,12 +186,11 @@ to offer. Everything outside the `bok` section is described in the
 [Nebula documentation](https://nebula.defined.net/docs/).
 
 `public_addrs` lists all addresses under which other nodes reach this one. It is
-recommended for lighthouses and relays. A peer that uses an address missing from the
-list cannot connect. Nodes use IPv4 only, unless `listen.host` is set to `"::"`. Avoid
-port 4242, which is known as Nebula's. Keep Nebula's private
-keys in files as shown and not in the configuration itself, because the configuration
-test prints it. If the path between nodes carries less than about 1400 bytes per packet,
-set a lower `tun.mtu`.
+recommended for lighthouses and relays. A peer that uses an address missing from the list cannot
+connect. Nodes use IPv4 only, unless `listen.host` is set to `"::"`. Avoid port 4242, which is
+known as Nebula's. Keep Nebula's private keys in files as shown and not in the configuration
+itself, which is often readable for more users. Bok hides keys in its output, other tools do not.
+If the path between nodes carries less than about 1400 bytes per packet, set a lower `tun.mtu`.
 
 Then set the permissions, check the configuration and start:
 
@@ -198,6 +202,14 @@ sudo systemctl enable --now bok
 
 Bok refuses to start if the `bok` section is missing or wrong. There is no mode without
 the disguise.
+
+Two settings are needed in special cases. Both are described in bok-config(5):
+
+- **Other VPNs on the same computer.** A node offers all its addresses to the others, also those
+  of other VPNs. Bok could then run inside one of them. `lighthouse.local_allow_list` prevents it.
+- **Lines that let packets pass in one direction only.** Two nodes with such a line between them do
+  not switch to the relay by themselves, as with plain Nebula. `lighthouse.remote_allow_list`
+  makes them use it.
 
 ### If you already have a CA
 
@@ -297,7 +309,8 @@ Request and reply can be recognised as messages of Bok. Where this is a risk, us
 in person.
 
 Keep the file `phone.reply.crt`. If the phone is lost, you need the fingerprint in it to
-block the phone. [Section 7.2](doc/ARCHITECTURE.md#72-enrolment-of-phones) of the
+block the phone. If you move it to the directory `phones`, `bok invite` knows this phone as well and
+can renew its certificate. [Section 7.2](doc/ARCHITECTURE.md#72-enrolment-of-phones) of the
 architecture document describes what to do then, and how to change the CA.
 
 ### Changing the network key
@@ -306,7 +319,7 @@ This works without an interruption, in three rounds. Run `sudo systemctl reload 
 node after every change, and finish each round on all nodes before starting the next one.
 `bok ctl bok-status` shows which keys a node has loaded. A node that is offline and misses
 the rounds is cut off until it gets the new key by another way. Phones get the new key
-with a reply, see the steps for a lost phone in the architecture document.
+with a new invitation or reply, see the steps for a lost phone in the architecture document.
 
 1. Add the new key to `keys` as the second line.
 2. Move the new key to the first line.

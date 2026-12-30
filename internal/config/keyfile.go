@@ -86,7 +86,8 @@ func ParseKeys(text []byte) ([]*codec.Key, error) {
 }
 
 // ParseSecrets reads the content of a key file like ParseKeys, but returns the keys
-// themselves. It is only for "bok enroll", which has to pass them on.
+// themselves. It is only for "bok enroll" and "bok invite", which have to
+// pass them on.
 func ParseSecrets(text []byte) ([][codec.KeyLen]byte, error) {
 	secrets, _, err := parseLines(text)
 	return secrets, err

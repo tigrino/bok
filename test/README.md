@@ -1,9 +1,9 @@
 # Network tests
 
 These tests run the real programs `bok` and `bok-cert` and the library `libbok.so` in isolated
-networks: a lighthouse, nodes, a relay and an attacker. They were written from the documents in `doc/` and share no
-code with the product. The wire formats, for example, are implemented a second time in
-`net/lib/wire.py`, with OpenSSL's libcrypto instead of Go's cryptography.
+networks: a lighthouse, nodes, a relay and an attacker. They were written from the documents in
+`doc/` and share no code with the product. The wire formats, for example, are implemented a
+second time in `net/lib/wire.py`, with OpenSSL's libcrypto instead of Go's cryptography.
 
 ## Running
 
@@ -23,9 +23,10 @@ the host, and all processes of a test end with it.
 The library is loaded by a process of its own (`net/lib/libhost.py`), as an app would do it,
 and gets a real tun device. The build tests work on copies of the source and need `vendor/`.
 
-Needed are Linux on amd64 or arm64, Python 3.12 or newer, Go (for plain Nebula, which is
-built from the module in `go.mod`), and the packages `iproute2`, `iputils-ping`, `libssl3`,
-`openssh-client` and `util-linux`, for the library also `gcc`, `g++` and `binutils`. `/dev/net/tun` must be usable by everyone, as usual.
+Needed are Linux on amd64 or arm64, Python 3.12 or newer, Go (for plain Nebula, which is built
+from the module in `go.mod`), and the packages `iproute2`, `iputils-ping`, `libssl3`,
+`openssh-client` and `util-linux`, for the library also `gcc`, `g++` and `binutils`.
+`/dev/net/tun` must be usable by everyone, as usual.
 
 The complete run takes about five minutes, because three tests must wait until nonces
 expire. `-j` sets how much runs at the same time.

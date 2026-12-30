@@ -1,4 +1,4 @@
-.Dd December 29, 2026
+.Dd December 30, 2026
 .Dt BOK-CONFIG 5
 .Os
 .Sh NAME
@@ -137,7 +137,8 @@ All other nodes list the VPN addresses of the lighthouses in
 .It Va listen
 .Va port
 is the UDP port.
-Lighthouses and relays need a fixed one, other nodes use 0.
+Lighthouses and relays need a fixed one, other nodes use 0 or a port of their own.
+The 23817 in the examples is only an example, take another one.
 Avoid 4242, which is known as the port of Nebula.
 .Va host
 is 0.0.0.0 by default, so that the node uses IPv4 only.
@@ -161,6 +162,27 @@ Path of the control socket.
 The default is
 .Pa /run/bok/ctl.sock ,
 not that of Nebula.
+.It Va lighthouse.local_allow_list
+A node offers all its addresses to the others, also those of other VPNs on the same computer.
+Bok could then run inside such a VPN and fail together with it.
+This keeps back the addresses of the network devices with these names, which are regular
+expressions:
+.Bd -literal -offset indent
+lighthouse:
+  local_allow_list:
+    interfaces:
+      'wg.*': false
+.Ed
+.It Va lighthouse.remote_allow_list
+If a line lets packets pass in one direction only, for example because of a filter, two nodes
+do not reach each other and do not use the relay either.
+Forbid the direct way on both nodes, each with the public address of the other one:
+.Bd -literal -offset indent
+lighthouse:
+  remote_allow_list:
+    "0.0.0.0/0": true
+    "198.51.100.77/32": false
+.Ed
 .It Va tun.mtu
 Size of the packets inside the VPN, 1300 by default.
 Packets become up to 64 bytes larger on their way through a relay, plus 48 bytes for the UDP

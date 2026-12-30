@@ -2,7 +2,7 @@
 
 Author: Albert 'Tigr' Zenkoff
 Status: Reviewed, the decisions in section 11 are settled
-Date: 2026-12-29
+Date: 2026-12-30
 
 This document defines what Bok must achieve, reports how Nebula behaves on the wire,
 and describes the design that follows. For a general introduction see the
@@ -35,8 +35,8 @@ certificates.
   file gives Bok access to the socket.
 - The same code is also available as a library with a small C interface, made for an
   Android app (section 7.1).
-- Phones join a network with a request and a signed, encrypted reply, without a server
-  (section 7.2).
+- Phones join a network with a request and a signed, encrypted reply (section 7.2), or more
+  quickly with an invitation that they scan (section 7.3). Neither needs a server.
 - All nodes need clocks that agree within two minutes.
 
 ## 2. Goals and threat model
@@ -63,12 +63,14 @@ easily. Section 3 has the details.
 6. Relays work.
 7. Throughput of direct tunnels drops by less than 5% on a current processor.
 8. The code is portable to all platforms Nebula supports, and small enough to audit.
-   Codec, wrapper, configuration and program have about 2050 lines without comments.
+   Codec, wrapper, configuration, the shared start and the program have about 2700 lines
+   without comments. The library adds 1600, and enrolment and invitations 3300.
 9. A mobile app can run a node inside its own process. Program and library share one
    implementation of start, reload and stop, so that both have the same disguise and the
    same checks.
 10. A phone can join a network and renew its certificate without its private key leaving it,
-    and without trust in the channel that carries the messages.
+    and without trust in the channel that carries the messages. Where this effort is not
+    necessary, one scan is enough.
 
 ### 2.3 Adversary
 
@@ -84,11 +86,11 @@ The adversary
   recognise the traffic but not decrypt it
 
 On a phone, a second adversary matters: another app, a shared log file or a backup. The app
-therefore stores all keys encrypted and passes them in memory. The library writes no files,
-opens no listener except the VPN socket, and gives out no secrets in results and logs. The
-only exceptions are the two functions that create keys and the two for the enrolment (section
-7.2). Whoever controls the process of the app or the system of the phone can read the keys from
-memory, and nothing here prevents it.
+therefore stores all keys encrypted and passes them in memory. The library writes no files, opens
+no listener except the VPN socket, and gives out no secrets in results and logs. The only
+exceptions are the two functions that create keys and the three for enrolment and invitations
+(sections 7.2 and 7.3). Whoever controls the process of the app or the system of the phone can
+read the keys from memory, and nothing here prevents it.
 
 During an enrolment, the adversary also controls the messenger or mail server. He can read,
 hold back, replace and repeat all messages there. He does not control the telephone call or
@@ -105,10 +107,11 @@ the meeting in which the codes are compared, the phone, and the computer with th
 - **Post-quantum protection** belongs in Nebula's handshake, not in the disguise.
 - **The app.** User interface, storage of secrets, the tun device and its routes belong to
   the app, which has its own repository. Bok provides the library and its C interface.
-- **Hiding the enrolment.** Request and reply can be recognised as messages of Bok.
+- **Hiding the enrolment.** Request, reply and the file of an invitation can be recognised as
+  messages of Bok.
 - **Identity of the user.** The administrator decides whom he believes on the telephone.
-- **Management of phones**: a list of devices and addresses, reminders before a certificate
-  expires, and automatic distribution of settings.
+- **Management of phones**: reminders before a certificate expires, and automatic distribution
+  of settings. The only list is that of the certificates given out (section 7.3).
 
 ### 2.5 Possible later work
 
@@ -481,9 +484,9 @@ The padding and junk defaults are starting points to be tuned from captures. The
 reads keys only from a file, so they cannot appear in printed configurations. The library
 gets them as a separate text and does not read `key_file` (section 7.1).
 
-**Secrets in output.** All output of program and library passes a filter that hides network
-keys, PEM blocks with a private key and the state of an enrolment. Nebula allows private keys
-inside the configuration and prints the complete configuration in test mode.
+**Secrets in output.** All output of program and library passes a filter that hides network keys,
+PEM blocks with a private key, the state of an enrolment and invitations. Nebula allows private
+keys inside the configuration and prints the complete configuration in test mode.
 
 **Values that end the node.** Nebula v1.12.0 accepts some values with which it panics or uses
 up the memory, partly minutes later or after a reload that was reported as successful. Bok
@@ -830,7 +833,8 @@ an attacker would want.
 addresses of the lighthouses. Two things have to happen. The first closes the network to the
 phone, the second restores the disguise.
 
-*Block the certificates.* `bok enroll` stores every certificate that it signs. For each one of
+*Block the certificates.* `bok enroll` and `bok invite` store every certificate that they sign.
+`bok invite -list` shows the fingerprints of those in the directory `phones`. For each one of
 the lost phone that has not expired, also earlier ones and those from corrected replies,
 `bok-cert print -path FILE` shows the fingerprint. Add all of them to `pki.blocklist` on every
 node, lighthouses and relays first, and reload. Nebula then closes existing tunnels, too. A
@@ -852,6 +856,8 @@ expired.
 *Effort.* This takes two replies for each phone, and each reply needs a new request from the
 phone and a comparison of its code. For ten phones these are twenty requests and twenty
 comparisons. Step 5 can wait for the next renewal, but the change is complete only then.
+Invitations are quicker here, one scan for each phone and step, but each of them contains a new
+certificate (section 7.3, Renewal).
 
 Until the old key has been removed from all nodes, including the phones, whoever has the lost
 phone can recognise the traffic of the network and get answers from nodes that still accept
@@ -940,7 +946,7 @@ internal/transport/   socket wrapper, replay cache, decoys, counters
 internal/config/      the bok section and the key file
 internal/node/        start, reload and stop of a node, for program and library
 internal/libbok/      the library without its C interface
-internal/enroll/      requests, replies and codes of the enrolment, for both ends
+internal/enroll/      requests, replies, invitations and codes, for both ends
 patches/              the Nebula patch
 test/                 network tests with real binaries
 debian/               Debian packaging
@@ -1052,8 +1058,8 @@ namespaces: a lighthouse, two nodes, a relay and an attacker. The table shows th
 The finished program is tested by an independent suite in `test/`, which was written from
 the documents alone and has its own implementation of the wire formats. It repeats all of
 these tests and adds others, for example IPv6, several routines, a full nonce cache, a flood,
-the strict configuration and the control socket. All its 121 tests pass. See
-`test/README.md`.
+the strict configuration, the control socket, the library, the enrolment and the invitations. All
+its 235 tests pass, three more measure the speed. See `test/README.md`.
 
 | Tested | Result |
 |---|---|
@@ -1086,12 +1092,31 @@ result.
 The Debian package was installed, upgraded, removed and purged under systemd in an isolated
 Debian 13 system.
 
-**Not tested:** real networks and real filters, NAT and NAT64 gateways, a suspended computer,
-operation on Windows, macOS, BSD and mobile systems, ARM hardware, more than five nodes, the
-package on a real host, and whether the padding and junk defaults are good choices, and the
-reading of the QR codes with a real phone. The library is tested on Linux only. Its build with
-the NDK, its use from an app and its behaviour during the sleep of a phone are tested by the
-developers of the app.
+**First field test**, 2026-12-30, about half an hour, IPv4. Three nodes: a lighthouse and relay with a
+public address in a data centre, and two nodes behind different home routers with NAT, one of
+them with an ARM processor. The Debian package ran on two of them. The third ran in an isolated
+network, with a helper program that passed its packets to the real one.
+
+| Tested | Result |
+|---|---|
+| Direct tunnel to the lighthouse | 250 pings, none lost, the same latency as without a VPN |
+| 30 MB by TCP over this tunnel | 6.3 to 7.5 s, without a VPN 6.0 s |
+| Restart of the lighthouse | 1 of 150 pings lost |
+| Tunnel between the two routers through the relay | 1 of 1500 pings lost |
+| The same directly, through both routers | 1500 pings, none lost |
+| 7 packets without the key from outside: random data, imitations of Nebula and WireGuard | No answer |
+
+In two shorter runs of 20 and 40 pings, one was lost each time. The reason is not known.
+
+The test confirmed that nodes offer the addresses of other VPNs on the same computer to each other, as
+in plain Nebula. bok-config(5) describes the setting against it.
+
+**Not tested:** operation over days, filters whose behaviour is known, NAT64 gateways, IPv6 on
+the Internet, a suspended computer, operation on Windows, macOS, BSD and mobile systems, the
+speed on ARM hardware, more than five nodes, and whether the padding and junk defaults are good
+choices. The library is tested on Linux only. Its build with the NDK, its use from an app, its
+behaviour during the sleep of a phone and the scan of the QR codes are tested by the developers
+of the app.
 
 ### Required tests
 
@@ -1124,6 +1149,9 @@ The permanent test suite must contain at least:
   renewal
 - a change of the CA and the loss of a phone by the steps of section 7.2. A block list entry
   closes the tunnel
+- invitations: the attacks of section 7.3, the codes read back from the terminal, nothing secret
+  left on the screen or in a file, and a phone that connects with one ([DESIGN.md](DESIGN.md)
+  section 14.7)
 
 ### Phases
 
@@ -1132,18 +1160,18 @@ The permanent test suite must contain at least:
 3. **Integration**, done. Replay checks, decoys, `recv_error` rule, reload, counters.
 4. **Verification**, done. The permanent test suite and reviews for correctness,
    completeness and security.
-5. **Field test** in real networks that filter VPN traffic, next. The results decide when a
-   TCP/TLS carrier is needed.
-6. **Library** for the Android app: shared code, interface, build, tests on Linux. The app
+5. **Field test**. A first short one is done, see above. Longer operation in networks that filter VPN
+   traffic is next. The results decide when a TCP/TLS carrier is needed.
+6. **Library** for the Android app, done: shared code, interface, build, tests on Linux. The app
    itself is developed elsewhere.
-7. **Enrolment**, after the library.
+7. **Enrolment** and **invitations**, done. The test with the real app is next.
 
 Nebula's in-memory test network parses packet headers in transit, so it can only run
 with a hook that returns the sockets unchanged.
 
 ## 11. Decisions
 
-Taken on 2026-12-29:
+Taken on 2026-12-29, unless another date is given:
 
 1. **Carrier.** UDP only for now. TCP/TLS comes later, so networks that drop
    unknown UDP are not supported for now.
@@ -1178,12 +1206,12 @@ Taken on 2026-12-29:
 19. **Enrolment of phones in this repository**, both ends with one implementation. Confirmed
     by the owner on 2026-12-29.
 20. **Replies are signed with the CA key.** Confirmed by the owner on 2026-12-29. The key is
-    needed for every reply, also for one without a new certificate.
+    needed for every reply, also for one without a new certificate. The same applies to
+    invitations.
 21. **No enrolment server.** Confirmed by the owner on 2026-12-29.
 22. **Certificates of phones are valid for one year** by default, because a lost phone has to
     stay on the block list until its certificates expire. This is a proposal that the owner
     has not confirmed yet. The value is a single constant and easy to change.
-
 23. **Invitations contain the private key of the phone**, which the computer creates. Confirmed by
     the owner on 2026-12-30, because joining with request and reply is too laborious in most
     cases. The request stays available.
@@ -1226,9 +1254,9 @@ Accepted for now:
 - names in certificates that look like a secret are hidden in status and log, so that two such
   nodes can look the same there. In the output of `bok ctl`, such a name can also hide what
   follows it. The VPN addresses still differ, a CA must have signed the name, and `bok enroll`
-  refuses to sign one. `bok-cert` does not
-- request and reply of an enrolment are recognisable, and show the name and the public node
-  key of the phone to whoever carries them
+  and `bok invite` refuse to sign one. `bok-cert` does not
+- request and reply of an enrolment are recognisable, and the request shows the name and the
+  public node key of the phone to whoever carries it. The file of an invitation is recognisable too
 - codes that are compared over a channel of the attacker, or not at all
 - a reply that is held back, and an old reply that the user accepts in spite of the question
   of the app
@@ -1236,16 +1264,22 @@ Accepted for now:
   key have reached all nodes
 - the CA key is used more often than without the enrolment
 - an invitation that was photographed, recorded or shown to the wrong phone (section 7.3)
-- `bok enroll` can send DNS queries for names in the `static_host_map` of the template
+- on a line that lets packets pass in one direction only, two nodes do not reach each other and
+  do not use the relay either. Plain Nebula 1.12.0 behaves the same.
+  `lighthouse.remote_allow_list` helps, see bok-config(5)
+- a node offers all its addresses to the others, also those of other VPNs, unless
+  `lighthouse.local_allow_list` forbids it
 
 Avoid port 4242 in Bok deployments.
 
 ## 13. Sources
 
 1. GFW Report, USENIX Security 2023: <https://gfw.report/publications/usenixsecurity23/en/>
-2. GFW Report, USENIX Security 2025: <https://gfw.report/publications/usenixsecurity25/data/paper/quic-sni.pdf>
+2. GFW Report, USENIX Security 2025:
+   <https://gfw.report/publications/usenixsecurity25/data/paper/quic-sni.pdf>
 3. FOCI 2026, QUIC filtering in Russia: <https://www.petsymposium.org/foci/2026/foci-2026-0010.pdf>
-4. Meduza interview, August 2026 (reported claim): <https://meduza.io/feature/2026/08/03/teoreticheski-oni-mogut-zablokirovat-lyuboy-servis-tselikom>
+4. Meduza interview, August 2026 (reported claim):
+   <https://meduza.io/feature/2026/08/03/teoreticheski-oni-mogut-zablokirovat-lyuboy-servis-tselikom>
 5. OSTP field report, October 2026 (reported claim): <https://github.com/net4people/bbs/issues/673>
 6. Iran shutdown analysis, 2025: <https://arxiv.org/html/2507.14183v1>
 7. Nebula discussion 1746: <https://github.com/slackhq/nebula/discussions/1746>
