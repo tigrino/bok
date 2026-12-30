@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -29,6 +30,7 @@ type phoneFixture struct {
 	pool    *cert.CAPool
 	hosts   []netip.Addr
 	answers map[netip.Addr]func(message []byte) []byte
+	tunnels atomic.Pointer[netip.Addr] // the only lighthouse with a tunnel
 	start   time.Time
 	stop    context.CancelFunc
 
@@ -51,6 +53,7 @@ func newPhoneFixture(t *testing.T, a *authority, stored names.Lists, hosts ...ne
 	p.nameFetcher = f
 	f.uptime = func() time.Duration { return time.Since(p.start) + 1000*time.Hour } // the computer runs for a while
 	f.random = rand.Reader
+	f.hasTunnel = func(addr netip.Addr) bool { a := p.tunnels.Load(); return a != nil && *a == addr }
 	f.settings = func() *names.Settings { return p.set }
 	f.requestLen = func() int { return names.RequestLen }
 	f.onLists = func() {
@@ -243,6 +246,52 @@ func TestFetchLateTunnel(t *testing.T) {
 		p.sleep(time.Minute)
 		p.wantAsked("one request is enough", "10.20.30.1 0s")
 	})
+}
+
+// TestFetchPause: without a network, the next round may follow after 8 seconds. A lighthouse of
+// version 1.0.0 has a tunnel and does not answer, so it is asked only every 30 seconds.
+func TestFetchPause(t *testing.T) {
+	for name, c := range map[string]struct {
+		tunnel, answers bool
+		want            time.Duration
+	}{"no network": {false, false, 8 * time.Second}, "1.0.0": {true, false, 30 * time.Second}, "answered": {false, true, 30 * time.Second}} {
+		for _, missing := range []bool{true, false} {
+			synctest.Test(t, func(t *testing.T) {
+				a := newAuthority(t)
+				p := newPhoneFixture(t, a, nil, one, two)
+				if c.answers {
+					p.answers[one] = serve(listOf(t))
+				}
+				if c.tunnel {
+					p.tunnels.Store(&two)
+				}
+				p.run()
+				defer p.stop()
+				p.sleep(c.want - time.Second)
+				p.takeSent()
+				p.refresh(missing)
+				p.wantAsked(name + ", too early")
+				p.sleep(time.Second)
+				p.refresh(missing)
+				want := 2
+				if c.answers && !missing {
+					want = 0 // the list is not old
+				}
+				if sent := p.takeSent(); len(sent) != want {
+					t.Errorf("%s, missing %v: %q", name, missing, sent)
+				}
+				if c.tunnel {
+					// Only the last round counts.
+					p.tunnels.Store(nil)
+					p.sleep(10 * time.Second)
+					p.takeSent()
+					if p.refresh(missing); len(p.takeSent()) != 2 {
+						t.Errorf("%s, missing %v: the tunnel has ended", name, missing)
+					}
+				}
+			})
+		}
+	}
 }
 
 func TestFetchLongList(t *testing.T) {

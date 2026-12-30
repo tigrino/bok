@@ -4127,7 +4127,10 @@ attempt ends as `silent`. An accepted reply starts these times again for the nex
 seconds in total it ends as `failed`.
 
 **A round begins** at the start of the node, and on `Refresh` if the last one began at least 30
-seconds ago and
+seconds ago and the condition in the table is met. **8 seconds are enough** as long as no reply was
+accepted since the start and no asked lighthouse had a tunnel when the last attempt of the round
+ended. This is a phone without a network. A lighthouse that has a tunnel and is silent has version
+1.0.0. The tunnels are looked at once, by the goroutine of the fetching and without its lock.
 
 | Call | Condition |
 |---|---|
@@ -4634,9 +4637,9 @@ port 853, all modes of Private DNS, change of the network below, Android 8 and 9
 | UDP answer of 8192 bytes, one packet, tun device with MTU 1300 | Arrives on Linux 7.3, IPv4 and IPv6, and with 8094 bytes in the resolver of Android 15 |
 | Resolver of Android (source, branch main) | Buffer of 8192 bytes, OPT record only with encrypted DNS. A name with a dot is asked as it is first, then with each search domain, also after an error of the server. SERVFAIL is asked again |
 | Rules of section 15.5 | A model of steps 1 to 4 gives the results in the table of cases. In 100000 random sets the order of the certificates had no effect, and no certificate got a name with a dot outside of the zone |
-
 | Time until the first list, 100 starts of the library with a real lighthouse | The tunnel is up after 0.3 to 1.2 s, median 0.7 to 1.0 s, because replies of the first second after the start are refused (section 3.6). The list follows at most 10 ms later, since Nebula has kept the request |
 | Cost of the wrapped device for ordinary packets | 3 ns for each packet from the phone and 2.5 ns for each one to it, without an allocation. At the 2.4 Gbit/s that the library reaches, one packet takes about 4300 ns |
+| Lighthouse that starts 3 to 20 s after the phone, with a lookup every 0.3 s, 18 starts | The list is there as soon as the tunnel is, 4.0 to 21.0 s after the start of the phone. With 30 s between all rounds and a lighthouse after 10 s it took 30.8 s |
 
 Not tested: storage under systemd.
 

@@ -1117,7 +1117,8 @@ library takes the packets to its port 53 out of the stream, so they never reach 
   function for this respects encrypted DNS, which a query of the library would not.
 - **Every answer fits into one UDP packet**, up to 8192 bytes, also above the MTU. This is the size
   of the buffer in Android's resolver. TCP to port 53 and everything to port 853 is refused at once.
-- **An unknown name in the zone** makes the library renew the list, at most every 30 seconds. The
+- **An unknown name in the zone** makes the library renew the list, at most every 30 seconds, or every
+  8 seconds as long as the phone reaches no lighthouse. The
   query waits for it at most 2 seconds, and after the first round not for lighthouses that have
   never answered. A host that is new in the network can therefore be unknown for up to 40 seconds
   after it has contacted a lighthouse.
