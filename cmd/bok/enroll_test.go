@@ -1170,7 +1170,9 @@ func TestEnrollEndlessInput(t *testing.T) {
 	o := newOffice(t, nil)
 	s := o.onTerminal("", with("-name", "phone", "-check", "wrong", "request.txt")...)
 	s.await("CA: ")
-	for begin := time.Now(); time.Since(begin) < 7*time.Second; time.Sleep(50 * time.Millisecond) {
+	const message = "Input is still arriving on the terminal and is thrown away."
+	// Not for a fixed time, because the program can start late on a busy computer.
+	for begin := time.Now(); time.Since(begin) < 40*time.Second && !strings.Contains(s.text.String(), message); time.Sleep(50 * time.Millisecond) {
 		s.write("touch marker\n")
 	}
 	select {
@@ -1178,7 +1180,7 @@ func TestEnrollEndlessInput(t *testing.T) {
 		t.Error("the program has ended during the input")
 	default:
 	}
-	s.await("Input is still arriving on the terminal and is thrown away.")
+	s.await(message)
 	silent := time.Now()
 	if code := s.wait(); code != 1 {
 		t.Errorf("exit code %d", code)
