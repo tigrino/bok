@@ -1214,6 +1214,11 @@ def one_line(text):
     return " ".join(text.split())
 
 
+def unwrapped(text):
+    """Without any space, because a terminal also breaks lines inside of words."""
+    return "".join(text.split())
+
+
 def warning(name, full, c, address):
     return f'Warning: "{name}" would be reached as {full}, like "{c.name}" at {address}, fingerprint {c.fingerprint.hex()}. Neither is answered until one of them is blocked.'
 
@@ -1281,14 +1286,14 @@ def equal_names(t):
     for w, (name, number, _, c, full) in zip(windows, rows):
         t.check(w.asked, f"bok invite {w.what}: the question appears: {w.err!r}")
         want = [warning(name, full, c, c.networks[0].split("/")[0])] if c else []
-        t.equal(re.findall(r"Warning: \S+ would be reached.*?is blocked\.", one_line(w.plain.split("Type yes")[0])), want, f"bok invite {w.what}")
+        t.equal(re.findall(r'Warning:"[^"]*"wouldbereached.*?isblocked\.', unwrapped(w.plain.split("Type yes")[0])), [unwrapped(x) for x in want], f"bok invite {w.what}")
     # A renewal of a phone, with the same address, is no collision, a new address is one.
     phone = known("phone.bok", 40)
     os.makedirs(f"{office.dir}/phones", mode=0o700)
     office.write(f"phones/{phone.fingerprint.hex()}.crt", phone.pem, 0o600)
     same, moved = table(t, office.copy("renewals"), [("renewal", None, ["phone.bok"], {}), ("renewal with another address", None, ["phone.bok", "-networks", "10.20.30.41/24"], {})])
     t.check(same.asked and "would be reached" not in same.plain, "a renewal")
-    t.check(moved.asked and warning("phone.bok", "phone.bok", phone, "10.20.30.40") in one_line(moved.plain), "a renewal with another address")
+    t.check(moved.asked and unwrapped(warning("phone.bok", "phone.bok", phone, "10.20.30.40")) in unwrapped(moved.plain), "a renewal with another address")
     # A file of names that cannot be read is ignored without a message.
     for what, content in (("damaged", b"hello"), ("cut off", names.FILE_HEAD + pack_list(stored)[:-5]), ("missing", None)):
         os.unlink("/var/lib/bok/names")
