@@ -1037,10 +1037,11 @@ version from it. In addition, a Debian package is published. Nothing is built on
   access for the first download of the Go modules. The package also needs the Debian
   build tools listed in `debian/control`. This is tested for the program with an empty
   module cache.
-- *Published package:* built by the maintainer with `make deb`, signed, and published
-  with a checksum. It declares everything it needs, so that `apt` installs it. That is
-  little: the program is static and calls no other programs, so the only dependencies
-  are the systemd tools that create the user and the directory.
+- *Published package:* built by the maintainer with `make deb` from the tag, and published with
+  a checksum on the page of the releases on GitHub. It is not signed yet. It declares
+  everything it needs, so that `apt` installs it. That is little: the program is static and
+  calls no other programs, so the only dependencies are the systemd tools that create the user
+  and the directory.
 
 Before publishing, the maintainer runs `make test` and the network tests, since no
 automatic build does it.

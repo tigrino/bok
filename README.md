@@ -10,9 +10,9 @@ find nothing to recognise.
 The name comes from Bok globules, small and dense dark nebulae that block the light
 behind them.
 
-> **Status:** the program is complete and tested in lab networks. It has passed a first short
-> test on the Internet, directly and through a relay. How it does over weeks and against real
-> filters is not known yet. No release has been published.
+> **Status:** version 1.0.0 is the first release. It is tested thoroughly in lab networks and has
+> passed a first short test on the Internet, directly and through a relay. How it does over
+> weeks and against real filters is not known yet, so keep another way to your computers at first.
 
 ## Why
 
@@ -106,7 +106,9 @@ this reason `go install` does not work.
 
 ## Installing
 
-A Debian package will be published for those who do not want to build their own:
+For those who do not want to build their own, there are Debian packages for amd64 and arm64 on
+the [page of the releases](https://github.com/tigrino/bok/releases). They are built for Debian
+13. Compare the file with `SHA256SUMS` there before you install it:
 
 ```
 sudo apt install ./bok_VERSION_amd64.deb

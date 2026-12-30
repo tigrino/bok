@@ -1,5 +1,13 @@
+bok (1.0.0) unstable; urgency=medium
+
+  * First release.
+  * Phones: requests with "bok enroll", invitations with "bok invite".
+  * Library for apps, not part of this package.
+
+ -- Albert 'Tigr' Zenkoff <albert@tigr.net>  Wed, 30 Dec 2026 19:10:00 +0100
+
 bok (0.1.0) unstable; urgency=medium
 
-  * First version.
+  * Version for the first tests, not published.
 
  -- Albert 'Tigr' Zenkoff <albert@tigr.net>  Tue, 29 Dec 2026 18:00:00 +0100
