@@ -196,6 +196,11 @@ func (i *invitation) run() error {
 	if err != nil {
 		return err
 	}
+	known := make([]cert.Certificate, len(i.known))
+	for n, c := range i.known {
+		known[n] = c.crt
+	}
+	warnings = append(warnings, i.collisions(known)...)
 	if err := i.rehearse(); err != nil {
 		return err
 	}

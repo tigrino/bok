@@ -194,6 +194,7 @@ func (e *enrolment) run() error {
 	if err != nil {
 		return err
 	}
+	warnings = append(warnings, e.collisions(readableCertificates())...)
 	if err := e.showSummary(warnings); err != nil {
 		return err
 	}

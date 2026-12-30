@@ -533,6 +533,12 @@ func TestInviteSettings(t *testing.T) {
 			"lighthouse:\n  hosts: [10.20.30.2]\nstatic_host_map:\n  10.20.30.2: [\"192.0.2.1:9\", \"[2001:db8::1]:5\"]\nrelay:\n  relays: [\"10.20.30.2\"]\nlisten:\n  host: '::'\n" + end + junk, ""},
 		"names, IPv6": {node + "static_map: {network: ip6}\nstatic_host_map: {'10.20.30.1': ['a.example.com:7']}\nlighthouse: {hosts: [10.20.30.1]}\n",
 			"lighthouse:\n  hosts: [10.20.30.1]\nstatic_host_map:\n  10.20.30.1: [\"a.example.com:7\"]\nstatic_map:\n  network: ip6\nlisten:\n  host: '::'\n" + end + junk, ""},
+		"zone and hosts": {node + hosts + "lighthouse: {hosts: [10.20.30.1]}\nbok_names: {enabled: false, zone: lab, hosts: {printer: 192.0.2.10, cam: [10.20.30.91, '2001:db8::10']}}\n",
+			"lighthouse:\n  hosts: [10.20.30.1]\nstatic_host_map:\n  10.20.30.1: [\"198.51.100.1:7\"]\n" + end +
+				"bok_names:\n  hosts:\n    cam:\n      - 10.20.30.91\n      - 2001:db8::10\n    printer: 192.0.2.10\n  zone: lab\n" + junk, ""},
+		"names are off": {node + hosts + "lighthouse: {hosts: [10.20.30.1]}\nbok_names: {enabled: true}\n",
+			"lighthouse:\n  hosts: [10.20.30.1]\nstatic_host_map:\n  10.20.30.1: [\"198.51.100.1:7\"]\n" + end + junk, ""},
+		"wrong names":    {node + hosts + "lighthouse: {hosts: [10.20.30.1]}\nbok_names: {zone: local}\n", "", "bok: DIR/config.yml:5: bok_names.zone: reserved\n"},
 		"only a relay":   {node + hosts + "relay: {relays: [10.20.30.1]}\n", "", "bok: settings: no lighthouse with an address in config.yml\n"},
 		"no address":     {node + "lighthouse: {hosts: [10.20.30.1]}\n", "", "bok: settings: no lighthouse with an address in config.yml\n"},
 		"hidden":         {"bok: {}\nlighthouse: {am_lighthouse: true}\npki: {cert: laptop.crt}\n", "", "bok: settings: the node is a lighthouse without bok.public_addrs\n"},

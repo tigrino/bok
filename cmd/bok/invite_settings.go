@@ -36,7 +36,8 @@ type phoneSettings struct {
 		Outbound []map[string]string `yaml:"outbound,flow"`
 		Inbound  []map[string]string `yaml:"inbound,flow"`
 	} `yaml:"firewall"`
-	Bok map[string]any `yaml:"bok"`
+	BokNames map[string]any `yaml:"bok_names,omitempty"`
+	Bok      map[string]any `yaml:"bok"`
 }
 
 // flowList is written in one line.
@@ -69,6 +70,9 @@ func printSettings(path string) error {
 	if err != nil {
 		return err
 	}
+	if _, err := bokconfig.LoadNames(path); err != nil {
+		return err
+	}
 	c.Settings = bokconfig.HideSecrets(c.Settings)
 	s, err := settingsFrom(c, path, own.PublicAddrs)
 	if err != nil {
@@ -92,6 +96,10 @@ func settingsFrom(c *config.C, path string, public []netip.AddrPort) (*phoneSett
 			s.Bok[name] = value
 		}
 	}
+
+	section, _ = c.Settings["bok_names"].(map[string]any) // LoadNames has checked it
+	s.BokNames = maps.Clone(section)
+	delete(s.BokNames, "enabled") // on a phone it would switch off the lookups
 
 	known := staticHosts(c)
 	lighthouses, relays := c.GetStringSlice("lighthouse.hosts", nil), c.GetStringSlice("relay.relays", nil)
