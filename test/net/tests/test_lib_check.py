@@ -30,7 +30,9 @@ def fields(t, value, expected, what):
 def version(t):
     """bok_version: exact fields, the versions of the program, one line"""
     v = Host(t).json("bok_version")
-    fields(t, v, {"bok": str, "nebula": str, "interface": int, "enroll": int, "invite": int}, "bok_version")
+    # The field names is missing until the library has all functions of section 15.11.
+    fields(t, v, {"bok": str, "nebula": str, "interface": int, "enroll": int, "invite": int, **({"names": int} if "names" in v else {})}, "bok_version")
+    t.equal(v.get("names", 1), 1, "version of the names")
     t.equal((v["enroll"], v["invite"]), (1, 1), "versions of the formats of enrolment and invitations")
     t.equal(v["interface"], 1, "version of the interface")
     t.check(re.fullmatch(r"1\.\d+\.\d+\S*", v["nebula"]), f"version of Nebula: {v['nebula']}")
@@ -47,7 +49,9 @@ def check_valid(t):
         t.need("error" not in r, f"{what} is valid: {r}")
         return r
     r = ok("the base", c)
-    fields(t, r, {"certificate": dict, "networks": list, "unsafe_routes": list, "mtu": int, "dns": NULL, "warnings": list}, "bok_check")
+    # names and fingerprint belong to the names of hosts, see names.check.
+    more = "names" in r
+    fields(t, r, {"certificate": dict, "networks": list, "unsafe_routes": list, "mtu": int, "dns": NULL, "warnings": list, **({"names": dict} if more else {})}, "bok_check")
     p = json.loads(t.run(t.bok_cert, "print", "-json", "-path", t.path("phone.crt")).out)
     details = (p[0] if isinstance(p, list) else p)["details"]
     t.equal(r["certificate"]["name"], "phone", "name")
@@ -55,7 +59,7 @@ def check_valid(t):
     for field, key in (("not_before", "notBefore"), ("not_after", "notAfter")):
         t.check(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", r["certificate"][field]), f"{field} in UTC: {r['certificate'][field]}")
         t.equal(datetime.datetime.fromisoformat(r["certificate"][field]), datetime.datetime.fromisoformat(details[key]), field)
-    t.equal(sorted(r["certificate"]), ["name", "not_after", "not_before"], "fields of the certificate")
+    t.equal(sorted(r["certificate"]), [*(["fingerprint"] if more else []), "name", "not_after", "not_before"], "fields of the certificate")
     t.equal((r["networks"], r["unsafe_routes"], r["mtu"], r["warnings"]), (["10.20.30.7/24"], [], 1300, []), "values without options")
     routes = [{"route": "192.0.2.0/24", "via": "10.20.30.1"}, {"route": "198.51.100.0/24", "via": "10.20.30.1", "install": False},
               {"route": "2001:db8::/32", "via": "10.20.30.1", "install": True}, {"route": "0.0.0.0/0", "via": "10.20.30.1", "mtu": 1000}]
@@ -72,6 +76,7 @@ def check_valid(t):
             ("empty match_domains", {"match_domains": []}, (["10.20.30.1", "2001:db8::53"], ["example.com"], [])),
             ("own match_domains", {"match_domains": ["example.net", "com"]}, (["10.20.30.1", "2001:db8::53"], ["example.com"], ["example.net", "com"])),
             ("not enabled", {"enabled": False}, None), ("enabled missing", {"enabled": None}, None)):
+        # 2001:db8::53 cannot be reached, but 10.20.30.1 can, so the names cause no warning.
         r = ok(what, put(c, "dns", {**dns, **change}))
         t.equal(r["dns"], want and dict(zip(("servers", "search_domains", "match_domains"), want)), f"dns, {what}")
         t.equal(r["warnings"], [], f"no warning about dns, {what}")
@@ -196,7 +201,8 @@ def check_sections(t):
     def warnings(what, config, *expected):
         r = host.check(json.dumps(config), keys, pki)
         t.check("error" not in r, f"{what} is valid: {r}")
-        t.equal(sorted(r.get("warnings", [])), sorted(expected), f"{what}: warnings")
+        # Those about lookups are in names.check.
+        t.equal(sorted(w for w in r.get("warnings", []) if not w.startswith("bok_names: ")), sorted(expected), f"{what}: warnings")
     for name in ("sshd", "stats", "local_api"):
         text = f"{name} is ignored in the library"
         for content in ({"enabled": True}, "nonsense", 5, [1], {"type": "prometheus", "path": "bad{", "listen": 7, "interval": "x"}, {}):
@@ -593,7 +599,7 @@ def c_program(t):
     t.check(text == documented, "bok.h is the text in section 12.1")
     source = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../lib/use_all.c")
     folder = os.path.dirname(t.libbok)
-    flags = ["-Wall", "-Wextra", "-Werror", "-pedantic", "-I", folder]
+    flags = [*[f"-D{name.upper()}" for name in ("bok_names", "bok_start_names") if name + "(" in text], "-Wall", "-Wextra", "-Werror", "-pedantic", "-I", folder]
     link = ["-L", folder, "-lbok", f"-Wl,-rpath,{folder}"]
     for name, command in (("C99", ["cc", "-std=c99", *flags, source]), ("C17", ["cc", "-std=c17", *flags, source]),
                           ("C++", ["c++", "-std=c++17", *flags, "-x", "c++", source, "-x", "none"])):

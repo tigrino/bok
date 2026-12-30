@@ -19,16 +19,17 @@ class Test:
     doc: str
     default: bool
     library: bool   # needs libbok.so
+    previous: bool  # needs Bok 1.0.0
 
 
-def test(secs=10, timeout=None, cost=1, namespace=True, default=True, library=False):
+def test(secs=10, timeout=None, cost=1, namespace=True, default=True, library=False, previous=False):
     """Registers a function. test_attack.replay_same becomes the test attack.replay_same."""
     def register(func):
         # test_lib_check.py and test_lib_node.py both belong to the group lib.
         name = func.__module__.split("_")[1] + "." + func.__name__
         TESTS[name] = Test(name, func, timeout or secs * 4 + 60, secs, cost, namespace,
                            (func.__doc__ or "").strip(), default,
-                           library or name.startswith("lib."))
+                           library or name.startswith("lib."), previous)
         return func
     return register
 
@@ -52,6 +53,7 @@ class T:
         self.nebula = env["nebula"]
         self.libbok = env["libbok"]
         self.root = env["root"]
+        self.previous = env["previous"]  # directory with bin/bok and libbok/libbok.so of 1.0.0, or None
         self.race = env["race"]     # the program was built with the race detector, which needs far more memory
         self.pki = env["pki"]
         self.failures = []

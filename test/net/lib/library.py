@@ -39,10 +39,13 @@ class Host:
     prefix  a command in front, for example to enter a network namespace
     """
 
-    def __init__(self, t, name="host", prefix=(), trace=False, load=True, env=None):
+    def __init__(self, t, name="host", prefix=(), trace=False, load=True, env=None, libbok=None):
         self.t, self.name = t, name
         ours, theirs = socket.socketpair()
-        command = [sys.executable, "-B", f"{HERE}/libhost.py", t.libbok, str(theirs.fileno())]
+        # A library in Python is the suite's own model of a phone, which takes the place of libhost.py.
+        libbok = libbok or t.libbok
+        script = [libbok, f"{t.root}/build/libbok/libbok.so"] if libbok.endswith(".py") else [f"{HERE}/libhost.py", libbok]
+        command = [sys.executable, "-B", *script, str(theirs.fileno())]
         self.trace_path, self.control_path = t.path(f"{name}.trace"), t.path(f"{name}.control")
         if trace:
             self.delay({})

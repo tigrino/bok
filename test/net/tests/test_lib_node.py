@@ -89,6 +89,8 @@ def status(t):
     n.launch()
     kinds = {"state": str, "reason": NULL, "restart_required": bool, "log_dropped": int, "bok": NULL, "peers": list}
     s = n.host.status()
+    if "names" in s:  # null, because bok_start fetches nothing (15.11)
+        kinds["names"] = NULL
     t.equal({k: type(v) for k, v in s.items()}, kinds, "fields and types without a node")
     t.equal((s["state"], s["peers"], s["restart_required"], s["log_dropped"]), ("stopped", [], False, 0), "values without a node")
     n.config["bok"]["public_addrs"] = [n.addr]

@@ -45,6 +45,12 @@ int main(void)
 	expect("bok_enroll_request with a wrong name", bok_enroll_request("", NULL), "\"code\":\"name\"");
 	expect("bok_enroll_open", bok_enroll_open("", "", NULL), "\"code\":\"internal\"");
 	expect("bok_invite_open", bok_invite_open("", 1, NULL, NULL), "\"code\":\"format\"");
+#ifdef BOK_NAMES
+	expect("bok_names", bok_names(NULL, NULL, NULL), "\"code\":\"no_names\"");
+#ifdef BOK_START_NAMES
+	expect("bok_start_names", bok_start_names("bok: {}", "", NULL, NULL, -1, -1, -1), "tun descriptor: bad file descriptor");
+#endif
+#endif
 	bok_rebind();
 	bok_stop();
 	bok_stop();

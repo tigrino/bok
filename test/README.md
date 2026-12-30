@@ -3,7 +3,9 @@
 These tests run the real programs `bok` and `bok-cert` and the library `libbok.so` in isolated
 networks: a lighthouse, nodes, a relay and an attacker. They were written from the documents in
 `doc/` and share no code with the product. The wire formats, for example, are implemented a
-second time in `net/lib/wire.py`, with OpenSSL's libcrypto instead of Go's cryptography.
+second time in `net/lib/wire.py`, with OpenSSL's libcrypto instead of Go's cryptography. For the
+names of hosts, `net/lib/peer.py` is a node of its own with Nebula's handshake, which sends through a
+real tunnel what no real node would send.
 
 ## Running
 
@@ -31,8 +33,12 @@ from the module in `go.mod`), and the packages `iproute2`, `iputils-ping`, `libs
 The complete run takes about five minutes, because three tests must wait until nonces
 expire. `-j` sets how much runs at the same time.
 
-The tests of the groups `enroll` and `invite` are skipped as long as program or library have no
-enrolment or no invitations.
+The tests of the groups `enroll`, `invite` and `names` are skipped as long as program or library have
+no enrolment, no invitations or no names of hosts. Those in `test_names.py` (step 1 of D 15.16) look
+for the section `bok_names` in the program and for the field `names` of `bok_check` in the library.
+
+Some tests need Bok 1.0.0. It is built once from the tag `v1.0.0` into `build/test-net/previous`. Without
+the tag these tests are skipped.
 
 The exit code is 0 only if every test passed. A skipped test counts as a failure unless
 `--allow-skip` is given. The files of failed tests stay in `build/test-net/work/TEST/`:
@@ -60,6 +66,7 @@ for data races. A race in which only Nebula's code takes part is shown, but is n
 | `build` | `make libbok` and `make android` with an imitated NDK, builds without a C compiler |
 | `enroll` | enrolment of phones: `bok enroll`, `bok_enroll_request` and `bok_enroll_open`, each against the suite's own implementation in `net/lib/enroll.py`, and both together with real nodes |
 | `invite` | invitations of phones: `bok invite` and `bok_invite_open`, each against the suite's own implementation in `net/lib/enroll.py`. The QR codes are read back from a pseudo terminal (`net/lib/screen.py`) |
+| `names` | names of hosts: the section `bok_names`, the list of a lighthouse, `bok ctl bok-names`, the warnings of `bok invite` and `bok enroll`, `bok_check` and `bok_names`, each against the suite's own implementation in `net/lib/names.py` |
 | `docs` | the instructions in the main README and `doc/examples`, read from there and followed |
 | `perf` | speed, only with `--perf` |
 | `self` | shows that the checks can fail |
@@ -187,6 +194,16 @@ A is `doc/ARCHITECTURE.md`, D is `doc/DESIGN.md`.
 | Invitation up to a working tunnel, renewal, as documented (A 7.3) | `invite.complete`, `invite.readme` |
 | Change of the CA, lost phone (A 7.2) | `enroll.change_ca`, `enroll.change_ca_nodes`, `enroll.lost_phone` |
 | No secret in the output of the enrolment (D 13.7, 13.9) | `enroll.secrets` |
+| Names: own rules against the table of cases, own formats, own node (D 15.3 to 15.7) | `names.own_checks`, `names.own_rules`, `names.own_peer`. Control: `names.own_faults` |
+| Names: settings, errors with their lines, warnings of the zone, reload (D 15.2) | `names.settings_program`, `names.settings_files`, `names.settings_library`, `names.settings_reload` |
+| Names: requests and replies of a lighthouse, no amplification, nonsense (A 7.5, D 15.7) | `names.exchange`, `names.change_during_transfer`, `names.through_a_relay`, `names.largest_list` |
+| Names: what is collected and handed out (D 15.3, 15.8) | `names.list_content`, `names.collecting`, `names.clock_and_ca`, `names.largest_list` |
+| Names: file in the state directory (D 15.8) | `names.storage`, `names.storage_errors`, `names.collecting`, `names.package` |
+| Names: who answers, `enabled`, firewall, no tun device (D 15.8) | `names.who_answers`, `names.switched_off` |
+| Names: together with 1.0.0 and with plain Nebula (A 7.5) | `names.previous_version`, `names.old_lighthouse` |
+| `bok ctl bok-names` (D 15.8) | `names.command`, `names.who_answers` |
+| Names in `bok invite -settings`, warning about equal names (D 15.13) | `names.invite_settings`, `names.equal_names` |
+| Names in `bok_check`, `bok_names` with arguments (D 15.4, 15.5, 15.11) | `names.check`, `names.hosts_rules`, `names.hosts_calls` |
 | No C compiler for program and package (D 6.2) | `build.no_compiler` |
 | Throughput and latency (A 2.2) | `perf.direct`, `perf.offloads`, `perf.relayed` |
 
