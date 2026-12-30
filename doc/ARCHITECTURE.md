@@ -110,8 +110,9 @@ the meeting in which the codes are compared, the phone, and the computer with th
 - **Hiding the enrolment.** Request, reply and the file of an invitation can be recognised as
   messages of Bok.
 - **Identity of the user.** The administrator decides whom he believes on the telephone.
-- **Management of phones**: reminders before a certificate expires, and automatic distribution
-  of settings. The only list is that of the certificates given out (section 7.3).
+- **Management of phones**: automatic distribution of settings. The only list is that of the
+  certificates given out (section 7.3). Automatic renewal of certificates is not outside the
+  scope, but an open problem (section 7.4).
 
 ### 2.5 Possible later work
 
@@ -935,6 +936,45 @@ until it expires or is blocked. This also applies if only the network key or the
 to be changed, so a lost phone can have several valid certificates. `bok invite -list` shows
 all of them.
 
+### 7.4 Open problem: automatic renewal
+
+**Problem.** Every certificate has to be renewed by hand before it expires. A phone needs a new
+invitation or reply, a computer a new certificate file and a reload. The app shows a hint 14 days
+before. On computers nothing warns. A certificate that is forgotten cuts its node off, and with
+it perhaps the only way to repair it. This does not scale with the number of nodes, so automatic
+renewal is a requirement (decision 24). There is no design yet.
+
+**What a solution must do**
+
+- renew phones and computers without an action on the device, long enough before the end
+- not renew a certificate that is blocked, or whose device was removed
+- keep name, addresses and groups. A device must not be able to change them
+- open no port on the Internet. A service may only answer inside the VPN
+- also deal with a device that was switched off until after the end of its certificate, and with
+  the end of the CA itself
+- tell the administrator when a renewal fails
+
+**What limits the solution**
+
+- Nebula 1.12.0 knows no intermediate CAs. The CA that signs a certificate must be in `pki.ca` of
+  every node. Several CAs side by side are possible.
+- A CA can be limited to networks and groups, and all nodes check this. It cannot be limited to
+  names, but firewall rules can use names.
+- A running node takes over a new certificate with a reload if its networks stay the same.
+- A certificate contains no secret. If the node key stays the same, a new certificate can be sent over
+  any channel, and only its device can use it.
+- The Debian service cannot write to `/etc/bok`.
+
+**Directions to examine**
+
+| Direction | For | Against |
+|---|---|---|
+| Sign all certificates in advance with one command, and let the nodes fetch them from a node inside the VPN | The CA key stays offline. The node that hands them out needs no secret | One action of the administrator in each period remains. The node keys stay the same for longer |
+| A service inside the VPN that signs on request, with a second CA of its own, limited to the networks and groups that it may renew | Nothing to do by hand, short validity possible, so that block lists stay short | A CA key that is always online. Whoever takes over the service can issue certificates within these limits, with any name |
+
+Both can be combined, for example the first for computers and the second for phones. The second one
+needs a new look at decision 21, no enrolment server.
+
 ## 8. Repository, build and packages
 
 ```
@@ -1165,6 +1205,7 @@ The permanent test suite must contain at least:
 6. **Library** for the Android app, done: shared code, interface, build, tests on Linux. The app
    itself is developed elsewhere.
 7. **Enrolment** and **invitations**, done. The test with the real app is next.
+8. **Automatic renewal** of certificates, required, not designed yet (section 7.4).
 
 Nebula's in-memory test network parses packet headers in transit, so it can only run
 with a hook that returns the sockets unchanged.
@@ -1210,11 +1251,13 @@ Taken on 2026-12-29, unless another date is given:
     invitations.
 21. **No enrolment server.** Confirmed by the owner on 2026-12-29.
 22. **Certificates of phones are valid for one year** by default, because a lost phone has to
-    stay on the block list until its certificates expire. This is a proposal that the owner
-    has not confirmed yet. The value is a single constant and easy to change.
+    stay on the block list until its certificates expire. Confirmed by the owner on 2026-12-30
+    for now, until certificates are renewed automatically (decision 24).
 23. **Invitations contain the private key of the phone**, which the computer creates. Confirmed by
     the owner on 2026-12-30, because joining with request and reply is too laborious in most
     cases. The request stays available.
+24. **Certificates must be renewed automatically**, on phones and computers. Required by the
+    owner on 2026-12-30. The solution is open, see section 7.4.
 
 ## 12. Remaining exposure
 
@@ -1263,6 +1306,8 @@ Accepted for now:
 - after the loss of a phone, everything it could do until the block list and the new network
   key have reached all nodes
 - the CA key is used more often than without the enrolment
+- certificates are renewed by hand. If this is forgotten, the node drops out of the network when
+  its certificate expires, and Bok gives no warning before (section 7.4)
 - an invitation that was photographed, recorded or shown to the wrong phone (section 7.3)
 - on a line that lets packets pass in one direction only, two nodes do not reach each other and
   do not use the relay either. Plain Nebula 1.12.0 behaves the same.

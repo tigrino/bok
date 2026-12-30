@@ -130,7 +130,9 @@ bok-cert sign -name "laptop" -networks "10.20.30.2/24"
 ```
 
 The CA is valid for one year, and the certificates of the nodes end with it. A longer time can
-be set for the CA with `-duration`, for example `-duration 43800h` for five years.
+be set for the CA with `-duration`, for example `-duration 43800h` for five years. Certificates
+are not renewed automatically yet, and a node whose certificate has expired drops out of the
+network. Note when they end, `bok-cert print -path FILE` shows it.
 
 `bok-cert` is Nebula's certificate tool, and the certificates are normal Nebula
 certificates. Every node gets `ca.crt`, its own certificate and key, and the file
