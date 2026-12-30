@@ -4,8 +4,8 @@
  * returned text belongs to the caller, who releases it with bok_free.
  *
  * All functions may be called from any thread. bok_start, bok_stop, bok_check, bok_reload,
- * bok_enroll_request, bok_enroll_open and bok_invite_open take noticeable time, and bok_wait
- * blocks until the node ends, so none of them belongs on a user interface thread. */
+ * bok_names, bok_enroll_request, bok_enroll_open and bok_invite_open take noticeable time, and
+ * bok_wait blocks until the node ends, so none of them belongs on a user interface thread. */
 #ifndef BOK_H
 #define BOK_H
 
@@ -45,6 +45,12 @@ char *bok_reload(const char *config, const char *keys, const char *pki);
 
 /* State of the node as JSON. */
 char *bok_status(void);
+
+/* The known hosts as JSON. With config, pki and names it does not depend on a node: config and pki
+ * are as for bok_check, but pki may leave out the key, and names is the text that bok_names
+ * returned in "stored" for this network, or NULL. If all three are NULL or empty, the result is
+ * the code "no_names", because no node fetches names yet. */
+char *bok_names(const char *config, const char *pki, const char *names);
 
 /* A new network key, one line. */
 char *bok_generate_network_key(void);

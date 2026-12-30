@@ -10,7 +10,7 @@ import (
 	"github.com/slackhq/nebula/util"
 )
 
-// The codes of Check. Their meaning is part of the interface.
+// The codes of Check, also of Names. Their meaning is part of the interface.
 const (
 	codeConfig      = "config"
 	codeKeys        = "keys"
@@ -20,6 +20,8 @@ const (
 	codeExpired     = "cert_expired"
 	codeNotYetValid = "cert_not_yet_valid"
 	codeInternal    = "internal"
+
+	codeNoNames = "no_names" // only of Names
 )
 
 // codedError tells which part of the arguments an error is about.

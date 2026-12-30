@@ -16,9 +16,10 @@ import (
 
 type checkResult struct {
 	Certificate struct {
-		Name      string
-		NotBefore time.Time `json:"not_before"`
-		NotAfter  time.Time `json:"not_after"`
+		Name        string
+		NotBefore   time.Time `json:"not_before"`
+		NotAfter    time.Time `json:"not_after"`
+		Fingerprint string
 	}
 	Networks     []string
 	UnsafeRoutes []struct{ Route string } `json:"unsafe_routes"`
@@ -28,10 +29,18 @@ type checkResult struct {
 		SearchDomains []string `json:"search_domains"`
 		MatchDomains  []string `json:"match_domains"`
 	}
+	Names *struct {
+		Zones, Servers []string
+		SearchDomains  []string `json:"search_domains"`
+		Hosts          []struct{ Names, Addrs []string }
+	}
 	Warnings []string
 
 	Code, Error string
 }
+
+// noLighthouse is the warning for a configuration such as base.
+const noLighthouse = "bok_names: no lighthouse has an address in the VPN, lookups are off"
 
 func checkOK(t *testing.T, id identity, config string) checkResult {
 	t.Helper()
@@ -52,7 +61,10 @@ func TestCheckResult(t *testing.T) {
 		t.Errorf("%+v", got)
 	}
 	// Lists are never null.
-	if got.UnsafeRoutes == nil || got.Warnings == nil || len(got.UnsafeRoutes)+len(got.Warnings) != 0 {
+	if got.UnsafeRoutes == nil || len(got.UnsafeRoutes) != 0 || !slices.Equal(got.Warnings, []string{noLighthouse}) {
+		t.Errorf("%+v", got)
+	}
+	if got := checkOK(t, id, with("bok_names", "{enabled: false}")); got.Warnings == nil || len(got.Warnings) != 0 || got.Names != nil {
 		t.Errorf("%+v", got)
 	}
 
@@ -115,11 +127,17 @@ func TestConfigErrors(t *testing.T) {
 		"bok: {public_addrs: [203.0.113.10]}\na: {b: 1, b: 2}": "config:2: b: repeats the name in line 2",
 		with("bok", "{public_addrs: [203.0.113.10]}"):          "config:1: bok.public_addrs: entry 1 has no port and listen.port is 0",
 
-		with("listen", "{host: vpn.example.com}"):                                 "listen.host: must be an address, not a name",
-		with("listen", `{host: ""}`):                                              "listen.host: must be an address, not a name",
-		with("lighthouse", `{advertise_addrs: ["192.0.2.1:1", "a:1"]}`):           "lighthouse.advertise_addrs: entry 2 is not address:port",
-		with("lighthouse", `{advertise_addrs: ["192.0.2.1"]}`):                    "lighthouse.advertise_addrs: entry 1 is not address:port",
-		with("lighthouse", `{advertise_addrs: ["192.0.2.1:70000"]}`):              "lighthouse.advertise_addrs: entry 1 is not address:port",
+		with("listen", "{host: vpn.example.com}"):                       "listen.host: must be an address, not a name",
+		with("listen", `{host: ""}`):                                    "listen.host: must be an address, not a name",
+		with("lighthouse", `{advertise_addrs: ["192.0.2.1:1", "a:1"]}`): "lighthouse.advertise_addrs: entry 2 is not address:port",
+		with("lighthouse", `{advertise_addrs: ["192.0.2.1"]}`):          "lighthouse.advertise_addrs: entry 1 is not address:port",
+		with("lighthouse", `{advertise_addrs: ["192.0.2.1:70000"]}`):    "lighthouse.advertise_addrs: entry 1 is not address:port",
+		// The section bok comes first.
+		"bok: 1\nbok_names: 1\n":                             "config:1: bok: must be a mapping",
+		"bok: {}\nbok_names: 1\n":                            "config:2: bok_names: must be a mapping",
+		"bok: {}\nbok_names: {zones: 1}":                     "config:2: bok_names.zones: unknown option",
+		"bok: {}\ntun: {mtu: 1}\nbok_names: {hosts: {a: x}}": "config:3: bok_names.hosts: not a usable address",
+
 		with("tun", "{mtu: 575}"):                                                 "tun.mtu: must be at least 576",
 		with("tun", "{mtu: -1}"):                                                  "tun.mtu: must be at least 576",
 		with("counters", "{try_promote: 0}"):                                      "counters.try_promote: must not be 0",
@@ -206,6 +224,7 @@ func TestIgnoredSections(t *testing.T) {
 	want := []string{
 		"bok.key_file is ignored, the keys are passed separately",
 		"bok.public_addrs is not set on a lighthouse or relay, handshakes copied from other nodes will be answered",
+		noLighthouse,
 		"lighthouse.serve_dns is ignored in the library",
 		"listen.port 4242 is known as the port of Nebula, use another one",
 		"listen.routines is ignored, the library uses one routine",
@@ -226,7 +245,7 @@ func TestIgnoredSections(t *testing.T) {
 		"sshd": "null", "stats": "null", "local_api": "null", "routines": "1",
 		"lighthouse": "{serve_dns: false, dns: {host: x}}", "tun": "{disabled: false, routines: 0}",
 	})).Warnings
-	if len(got) != 0 {
+	if !slices.Equal(got, []string{noLighthouse}) {
 		t.Errorf("warnings: %s", got)
 	}
 }

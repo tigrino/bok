@@ -82,6 +82,11 @@ func bok_status() *C.char {
 	return result(library.Status())
 }
 
+//export bok_names
+func bok_names(config, pki, names *C.bok_text) *C.char {
+	return result(library.Names(text(config), text(pki), text(names)))
+}
+
 //export bok_generate_network_key
 func bok_generate_network_key() *C.char {
 	return result(library.GenerateNetworkKey())

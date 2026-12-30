@@ -17,6 +17,7 @@ import (
 	"github.com/slackhq/nebula/logging"
 
 	bokconfig "github.com/tigrino/bok/internal/config"
+	"github.com/tigrino/bok/internal/names"
 	"github.com/tigrino/bok/internal/node"
 	"github.com/tigrino/bok/internal/transport"
 )
@@ -35,8 +36,10 @@ type checked struct {
 	certificate cert.Certificate
 	device      deviceSettings
 	lighthouses map[netip.Addr]bool
+	names       *nameSettings
 
 	dnsSection any // removed from settings, only Check lets Nebula read it
+	dns        *dns
 }
 
 // check runs the checks that Check, Start and Reload have in common. It opens nothing that
@@ -46,50 +49,59 @@ func check(a arguments) (*checked, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := checkText(a.config); err != nil {
-		return nil, coded(codeConfig, err)
-	}
-	c := config.NewC(slog.New(slog.DiscardHandler))
-	bok, err := load(c, a.config)
+	n, c, err := checkSettings(a.config, pki)
 	if err != nil {
 		return nil, coded(codeConfig, err)
 	}
-	for name, text := range pki {
-		node.SetOption(c, "pki."+name, text)
-	}
-	c.Settings = bokconfig.HideSecrets(c.Settings)
-	n := &checked{bok: bok, dnsSection: c.Get("dns")}
-	dns := readDNS(c)
-	n.warnings = removeSections(c)
-	if err := checkValues(c); err != nil {
-		return nil, coded(codeConfig, err)
-	}
-	if err := logging.ApplyConfig(logging.NewLogger(io.Discard), c); err != nil {
-		return nil, coded(codeConfig, err)
-	}
-	if err := node.CheckValues(c); err != nil {
-		return nil, coded(codeConfig, err)
-	}
-	if err := checkCost(c); err != nil {
-		return nil, coded(codeConfig, err)
-	}
-	if bok.Keys, err = bokconfig.ParseKeys([]byte(a.keys)); err != nil {
+	if n.bok.Keys, err = bokconfig.ParseKeys([]byte(a.keys)); err != nil {
 		return nil, coded(codeKeys, fmt.Errorf("keys: %w", err))
 	}
-	if n.certificate, err = checkCertificates(c, time.Now()); err != nil {
+	trusted, err := checkCertificates(c, time.Now())
+	if err != nil {
 		return nil, err
 	}
+	n.certificate = trusted.certificates[0]
 	if err := checkRoutes(c, n.certificate.Networks()); err != nil {
 		return nil, err
 	}
-	n.device = deviceSettings{Routes: installedRoutes(c), MTU: mtu(c), DNS: dns}
+	n.device = deviceSettings{Routes: installedRoutes(c), MTU: mtu(c), DNS: n.dns}
+	n.names.choose(c, trusted, n.device)
 	n.lighthouses = lighthouses(c)
 	n.settings = c.Settings
 	return n, nil
 }
 
-// load reads the text into c and returns the settings of its bok section.
-func load(c *config.C, text string) (*transport.Settings, error) {
+// checkSettings checks everything in the text except the certificates and the routes. The result
+// contains what does not depend on these.
+func checkSettings(text string, pki map[string]string) (*checked, *config.C, error) {
+	if err := checkText(text); err != nil {
+		return nil, nil, err
+	}
+	c := config.NewC(slog.New(slog.DiscardHandler))
+	bok, hosts, err := load(c, text)
+	if err != nil {
+		return nil, nil, err
+	}
+	for name, text := range pki {
+		node.SetOption(c, "pki."+name, text)
+	}
+	c.Settings = bokconfig.HideSecrets(c.Settings)
+	n := &checked{bok: bok, dnsSection: c.Get("dns"), dns: readDNS(c), names: &nameSettings{Settings: hosts}}
+	n.warnings = removeSections(c)
+	if err := checkValues(c); err != nil {
+		return nil, nil, err
+	}
+	if err := logging.ApplyConfig(logging.NewLogger(io.Discard), c); err != nil {
+		return nil, nil, err
+	}
+	if err := node.CheckValues(c); err != nil {
+		return nil, nil, err
+	}
+	return n, c, checkCost(c)
+}
+
+// load reads the text into c and returns the settings of its sections bok and bok_names.
+func load(c *config.C, text string) (*transport.Settings, *names.Settings, error) {
 	loadErr := c.LoadString(text)
 	port := node.ListenPort(c)
 	if loadErr != nil {
@@ -98,12 +110,16 @@ func load(c *config.C, text string) (*transport.Settings, error) {
 	}
 	bok, err := bokconfig.ParseSection([]byte(text), port)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	hosts, err := bokconfig.ParseNames([]byte(text))
+	if err != nil {
+		return nil, nil, err
 	}
 	if loadErr != nil {
-		return nil, fmt.Errorf("config: %w", loadErr)
+		return nil, nil, fmt.Errorf("config: %w", loadErr)
 	}
-	return bok, nil
+	return bok, hosts, nil
 }
 
 // test lets Nebula check the configuration. Its log is discarded, because it contains the
@@ -145,9 +161,14 @@ func (l *Library) Check(config, keys, pki string) (result string) {
 	}
 
 	type certificate struct {
-		Name      string `json:"name"`
-		NotBefore string `json:"not_before"`
-		NotAfter  string `json:"not_after"`
+		Name        string `json:"name"`
+		NotBefore   string `json:"not_before"`
+		NotAfter    string `json:"not_after"`
+		Fingerprint string `json:"fingerprint"`
+	}
+	fingerprint, err := n.certificate.Fingerprint()
+	if err != nil {
+		return failure(codeCert, "pki.cert: "+err.Error())
 	}
 	networks := []string{}
 	for _, network := range n.certificate.Networks() {
@@ -157,12 +178,14 @@ func (l *Library) Check(config, keys, pki string) (result string) {
 		Certificate certificate `json:"certificate"`
 		Networks    []string    `json:"networks"`
 		deviceSettings
-		Warnings []string `json:"warnings"`
+		Names    *namesResult `json:"names"`
+		Warnings []string     `json:"warnings"`
 	}{
-		certificate{clean(n.certificate.Name()), utc(n.certificate.NotBefore()), utc(n.certificate.NotAfter())},
+		certificate{clean(n.certificate.Name()), utc(n.certificate.NotBefore()), utc(n.certificate.NotAfter()), fingerprint},
 		networks,
 		n.device,
-		cleanAll(slices.Concat(n.warnings, n.nodeWarnings())),
+		n.names.result(),
+		cleanAll(slices.Concat(n.warnings, n.nodeWarnings(), n.names.warnings(n.device))),
 	})
 }
 

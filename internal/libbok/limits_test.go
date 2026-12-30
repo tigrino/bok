@@ -254,7 +254,7 @@ func TestCheckAsksNobody(t *testing.T) {
 	id := newIdentity(t)
 	config := with("static_host_map", `{10.20.30.1: ["one.example.com:1", "192.0.2.7:1"], 10.20.30.2: "two.example.com:1"}`)
 	got := checkOK(t, id, config)
-	if len(got.Warnings) != 1 {
+	if len(got.Warnings) != 2 {
 		t.Errorf("warnings: %q", got.Warnings)
 	}
 	// The same test as before a reload.

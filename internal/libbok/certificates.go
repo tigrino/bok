@@ -46,10 +46,45 @@ func parsePKI(text string) (map[string]string, error) {
 	return options, nil
 }
 
+// trusted are the certificates of the node, the one from which Nebula takes the networks first,
+// and the CAs with the block list.
+type trusted struct {
+	pool         *cert.CAPool
+	certificates []cert.Certificate
+}
+
 // checkCertificates reads the certificates and the private key by the rules of Nebula's
 // pki.go. It also checks that a CA has signed the certificate, which Nebula leaves to the
-// other nodes. The result is the certificate from which Nebula takes the networks.
-func checkCertificates(c *config.C, now time.Time) (cert.Certificate, error) {
+// other nodes.
+func checkCertificates(c *config.C, now time.Time) (*trusted, error) {
+	t, err := readTrusted(c)
+	if err != nil {
+		return nil, err
+	}
+	for _, crt := range t.certificates {
+		if err := verify(t.pool, crt, now); err != nil {
+			return nil, err
+		}
+	}
+
+	text, err := pemOption(c, "pki.key")
+	if err != nil {
+		return nil, coded(codeKey, err)
+	}
+	key, _, curve, err := cert.UnmarshalPrivateKeyFromPEM(text)
+	if err != nil {
+		return nil, coded(codeKey, fmt.Errorf("pki.key: %w", err))
+	}
+	for _, crt := range t.certificates {
+		if err := crt.VerifyPrivateKey(curve, key); err != nil {
+			return nil, coded(codeKey, fmt.Errorf("pki.key: %w", err))
+		}
+	}
+	return t, nil
+}
+
+// readTrusted does not verify the certificates yet.
+func readTrusted(c *config.C) (*trusted, error) {
 	text, err := pemOption(c, "pki.ca")
 	if err != nil {
 		return nil, coded(codeCA, err)
@@ -76,25 +111,7 @@ func checkCertificates(c *config.C, now time.Time) (cert.Certificate, error) {
 	if err != nil {
 		return nil, coded(codeCert, fmt.Errorf("pki.cert: %w", err))
 	}
-	for _, crt := range certificates {
-		if err := verify(pool, crt, now); err != nil {
-			return nil, err
-		}
-	}
-
-	if text, err = pemOption(c, "pki.key"); err != nil {
-		return nil, coded(codeKey, err)
-	}
-	key, _, curve, err := cert.UnmarshalPrivateKeyFromPEM(text)
-	if err != nil {
-		return nil, coded(codeKey, fmt.Errorf("pki.key: %w", err))
-	}
-	for _, crt := range certificates {
-		if err := crt.VerifyPrivateKey(curve, key); err != nil {
-			return nil, coded(codeKey, fmt.Errorf("pki.key: %w", err))
-		}
-	}
-	return certificates[0], nil
+	return &trusted{pool, certificates}, nil
 }
 
 // pemOption refuses everything that Nebula would take for the name of a file or of a key
@@ -170,6 +187,18 @@ func verify(pool *cert.CAPool, crt cert.Certificate, now time.Time) error {
 		}
 	}
 	return coded(codeCert, fmt.Errorf("pki.cert: %w", err))
+}
+
+// verifyOnce is like verify, but accepts a certificate that has expired, for which the names of
+// hosts can still be shown.
+func verifyOnce(pool *cert.CAPool, crt cert.Certificate, now time.Time) error {
+	if now.Before(crt.NotBefore()) {
+		return verify(pool, crt, now)
+	}
+	if _, err := pool.VerifyCertificate(crt.NotBefore(), crt); err != nil {
+		return coded(codeCert, fmt.Errorf("pki.cert: %w", err))
+	}
+	return nil
 }
 
 // outsideValidity separates the two cases for which Nebula has one error. A certificate
