@@ -3686,8 +3686,8 @@ alphabetical order, `enabled`, `zone`, `hosts` sorted by name as written.
 | `bok_names.hosts: not a DNS name` | also a complete name that is too long. The line leads to the entry, here and below |
 | `bok_names.hosts: the name is not in the zone` | |
 | `bok_names.hosts: the name appears twice` | line of the second one in the order above |
-| `bok_names.hosts: must have 1 to 8 addresses` | also a wrong type |
-| `bok_names.hosts: not a usable address` | also an address that appears twice |
+| `bok_names.hosts: must have 1 to 8 addresses` | also a value that is neither a text nor a list |
+| `bok_names.hosts: not a usable address` | also an entry of a list with a wrong type, and an address that appears twice |
 
 `bok_names section in more than one file: FILE, FILE` has no line. Values are not quoted (section
 4.4). In the library, `config` takes the place of `FILE`, the code is `config`, and the section is
@@ -3861,9 +3861,11 @@ owns it by step 2. The result is the first name of this entry.
 without a name last by the name in the certificate and the fingerprint. `Names` contains only names
 that lead to this entry by step 4, so it has at most one element. `Addrs` are those of step 1. Left
 out are certificates that are neither valid nor past, and those with an address that belongs by step
-2 to another certificate with the same name in the certificate (case ignored). `Problem` is the
-first that applies: `expired` for a past one, `address`, `replaced`, that of step 3, `ambiguous`,
-`replaced` once more if its names lead to another entry, for example a fixed name, or "".
+2 to another certificate with the same name in the certificate (case ignored) or with the same
+answered name. So `nas` disappears once the node was renewed as `nas.bok` with the same address.
+`Problem` is the first that applies: `expired` for a past one, `address`, `replaced`, that of step
+3, `ambiguous`, `replaced` once more if its names lead to another entry, for example a fixed name, or
+"".
 
 **Collisions** returns the certificates in `known` that are not expired longer than `Grace`, share
 an answered name with the new one, and have no address in common with it.
@@ -4027,8 +4029,9 @@ order:
 list: 14 certificates, 2604 bytes, stored in /var/lib/bok/names
 printer.bok  192.0.2.10  fixed
 nas.bok  10.20.30.5  until 2027-12-01T00:00:00Z
+-  10.20.30.7  until 2027-12-01T00:00:00Z  problem: ambiguous  "cam"  FINGERPRINT
+-  10.20.30.9  until 2027-12-01T00:00:00Z  problem: ambiguous  "cam.bok"  FINGERPRINT
 -  10.20.30.8  until 2027-12-01T00:00:00Z  problem: dots  "desk.lab"  FINGERPRINT
--  10.20.30.7  until 2027-12-01T00:00:00Z  problem: ambiguous  "nas"  FINGERPRINT
 To solve "ambiguous", put the fingerprint of the old certificate into pki.blocklist on every lighthouse.
 ```
 
@@ -4159,8 +4162,8 @@ answer section.
 - **Result of Unknown:** SERVFAIL if `Empty` is true, otherwise NXDOMAIN.
 - **Own answers.** Same number, question and RD, with QR and RA 1, AA 0, TTL 60 for all records. If
   the query has an OPT record, the answer has one with the size 8192. Empty answers and NXDOMAIN
-  have one SOA record in the authority section: owner is `Zone` of the result, or the root, both
-  names in it are the same, serial 1, refresh, retry and expire 3600, minimum and TTL 10. Names are
+  have one SOA record in the authority section: its owner and both names in it are the zone itself,
+  or the root if `Zone` is "", serial 1, refresh, retry and expire 3600, minimum and TTL 10. Names are
   compressed. No own answer has more than 512 bytes. FORMERR and NOTIMP consist of the header only,
   REFUSED and SERVFAIL also have the question, and an OPT record under the same condition.
 - **IP packet.** From the server to the sender, ports exchanged, TTL 64, one packet without
@@ -4279,7 +4282,7 @@ The field `certificate` of `bok_check` also gets `fingerprint`, in the form of `
 
 | Call | Result |
 |---|---|
-| with arguments | The checks of section 12.6 without the network keys, the private key and the routes, with the codes of `bok_check`. `pki` may leave out `key`. An expired certificate of the phone is no error. All states are `none`. `stored` is made from the lists that could be read, null if the text could not be used |
+| with arguments | The checks of section 12.6 without the network keys, the private key and the routes, with the codes of `bok_check`. `pki` may leave out `key`. An expired certificate of the phone is no error. All states are `none`. `stored` is made from the lists that could be read, `boknames1:AA` without any. It is null only if a text was given and could not be used |
 | NULL, node started with `bok_start_names`, state `running` or `stopping` | its present state |
 | NULL, after the end of such a node, until the next start | its last state, `connected` null |
 | NULL in every other case: no node yet, `starting`, failed start, node started with `bok_start` | `{"code": "no_names", "error": "no node with names"}` |
@@ -4405,7 +4408,7 @@ bok_names:
 | Text | Where | Case |
 |---|---|---|
 | `bok_names.zone: names in ZONE are never looked up on the Internet` | both | `CheckZone` returns `warn` |
-| `bok_names.hosts: NAME has an address outside of the VPN and its routes` | library | an address lies neither in a network of the certificate nor in a route to install |
+| `bok_names.hosts: NAME has an address outside of the VPN and its routes` | library | an address lies neither in a network of the certificate nor in a route to install. NAME is the complete name, `printer.bok` |
 | `bok_names: no lighthouse has an address in the VPN, lookups are off` | library | no servers, no section `dns` |
 | `bok_names: dns.nameservers cannot be reached through the VPN, lookups are off` | library | no servers, section `dns` |
 | `bok_names: all traffic goes through the VPN, but lookups of other names do not` | library | route `0.0.0.0/0` or `::/0` to install, no section `dns` |

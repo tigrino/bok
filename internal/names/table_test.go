@@ -109,6 +109,12 @@ func TestTableCases(t *testing.T) {
 				map[string]string{"nas.Z": "unknown retry"},
 				[]string{"-/nas/ambiguous 10.20.30.7", "-/nas.Z/ambiguous 10.20.30.5"},
 			},
+			"renewed with the complete name": {
+				nil,
+				[]cert.Certificate{ca.sign("nas", "10.20.30.5/24", -10, 10), ca.sign("Nas."+zone, "10.20.30.5/24", -1, 10), ca.sign("nas.lab", "10.20.30.5/24", -20, 10)},
+				map[string]string{"nas.Z": "known 10.20.30.5", "5.30.20.10.in-addr.arpa": "known nas.Z"},
+				[]string{"nas.Z/Nas.Z/ 10.20.30.5", "-/nas.lab/replaced 10.20.30.5"},
+			},
 			"expired 29 days ago": {
 				nil,
 				[]cert.Certificate{ca.sign("nas", "10.20.30.5/24", -100, -29), ca.sign("nas", "10.20.30.7/24", -1, 10)},

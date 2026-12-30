@@ -344,7 +344,7 @@ architecture document describes what to do then, and how to change the CA.
 
 Phones are going to reach a computer by its name, for example `nas.bok`. **This is not finished:
 phones still need the VPN addresses.** The list of names on the lighthouses and the settings for it
-exist already.
+exist already. Computers do not use the list. Enter the names in `/etc/hosts` there.
 
 **Give every node its complete name,** `nas.bok`, when you create its certificate. `.bok` is the
 zone of the network. A network can use another one, for example a domain of your own such as

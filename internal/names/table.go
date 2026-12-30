@@ -365,11 +365,16 @@ func (t *Table) Hosts(now time.Time) []Entry {
 	return append(fixed, hosts...)
 }
 
+// isSameHost also recognises a renewal in which "nas" got its complete name "nas.bok".
+func (m *member) isSameHost(other *member) bool {
+	return lower(m.crt.Name()) == lower(other.crt.Name()) || m.problem == "" && other.problem == "" && m.name == other.name
+}
+
 // describe returns ok false for a certificate that was renewed.
 func (t *Table) describe(m *member, now time.Time) (e Entry, ok bool) {
 	for _, addr := range m.addrs {
 		owner := t.owner(addr, now)
-		if owner != nil && owner != m && lower(owner.crt.Name()) == lower(m.crt.Name()) {
+		if owner != nil && owner != m && owner.isSameHost(m) {
 			return e, false
 		}
 	}

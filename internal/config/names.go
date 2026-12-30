@@ -111,17 +111,19 @@ func fixedName(written string, value yaml.Node, n *names.Settings) (host names.H
 		return host, "the name appears twice"
 	}
 
-	entries := []*yaml.Node{&value}
-	if v := target(value); v.Kind == yaml.SequenceNode && v.ShortTag() == "!!seq" {
+	var entries []*yaml.Node
+	if v := target(value); isText(v) {
+		entries = []*yaml.Node{&v}
+	} else if v.Kind == yaml.SequenceNode && v.ShortTag() == "!!seq" {
 		entries = v.Content
 	}
-	if len(entries) < 1 || len(entries) > names.MaxAddrs ||
-		slices.ContainsFunc(entries, func(e *yaml.Node) bool { return !isText(target(*e)) }) {
+	if len(entries) < 1 || len(entries) > names.MaxAddrs {
 		return host, "must have 1 to 8 addresses"
 	}
 	for _, e := range entries {
-		addr, ok := hostAddr(target(*e).Value)
-		if !ok || slices.Contains(host.Addrs, addr) {
+		e := target(*e)
+		addr, ok := hostAddr(e.Value)
+		if !ok || !isText(e) || slices.Contains(host.Addrs, addr) {
 			return host, "not a usable address"
 		}
 		host.Addrs = append(host.Addrs, addr)
