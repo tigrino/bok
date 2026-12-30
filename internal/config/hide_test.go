@@ -256,6 +256,28 @@ func TestHideStates(t *testing.T) {
 	}
 }
 
+func TestHideInvitations(t *testing.T) {
+	secret := make([]byte, 200)
+	rand.Read(secret)
+	data := base64.RawURLEncoding.EncodeToString(secret)
+	for text, want := range map[string]string{
+		"bokinv1:" + data:                                       "bokinv1:(hidden)",
+		"x bokinv1:" + data + "\nbok: {}":                       "x bokinv1:(hidden)\nbok: {}",
+		"bokpart1:7W2T:2/9:" + data[:84]:                        "bokpart1:(hidden)",
+		"bokpart1:7234:12/64:" + data[:84] + " x":               "bokpart1:(hidden) x",
+		"bokpart1:7234":                                         "bokpart1:(hidden)",
+		`a="bokpart1:7234:1/2:` + data[:84] + `" b=1`:           `a="bokpart1:(hidden)" b=1`,
+		`\"bokpart1:7W2T:1/2:` + data[:84] + `\"`:               `\"bokpart1:(hidden)\"`,
+		"bokpart1:7W2T:1/2:bokinv1:" + data[:76]:                "bokpart1:(hidden)",
+		"bokpart1:(hidden) bokinv1:(hidden)":                    "bokpart1:(hidden) bokinv1:(hidden)",
+		"bokpart1:7W2T:1/2:" + data[:9] + "\nbokpart1:7W2T:2/2": "bokpart1:(hidden)\nbokpart1:(hidden)",
+	} {
+		if got := string(HideKeys([]byte(text))); got != want {
+			t.Errorf("%q becomes %q, want %q", text, got, want)
+		}
+	}
+}
+
 func TestClean(t *testing.T) {
 	key, _ := newKey(t)
 	private, _ := newPrivateKey("NEBULA X25519 PRIVATE KEY", 32)

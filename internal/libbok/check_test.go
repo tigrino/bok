@@ -303,7 +303,7 @@ func TestHeader(t *testing.T) {
 	number := regexp.MustCompile(`(?m)^#define BOK_INTERFACE (\d+)$`).FindSubmatch(header)
 	want := `{"bok":"0.0.1","nebula":"`
 	got := newLibrary(hooks{}).Version()
-	if number == nil || !strings.HasPrefix(got, want) || !strings.HasSuffix(got, `,"interface":`+string(number[1])+`,"enroll":1}`) {
+	if number == nil || !strings.HasPrefix(got, want) || !strings.HasSuffix(got, `,"interface":`+string(number[1])+`,"enroll":1,"invite":1}`) {
 		t.Errorf("version %s, header %q", got, number)
 	}
 }

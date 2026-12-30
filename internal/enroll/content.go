@@ -18,11 +18,12 @@ const (
 	maxNetworkKeys = 4
 )
 
-// The content is the part of the plaintext in front of the signature.
+// The content is the part of the plaintext in front of the signature. It begins with the hash
+// of the request in a reply, and with the private node key in an invitation.
 
 // writeContent checks only what would otherwise be written in a wrong form. Seal reads the
 // result again, and that finds everything else.
-func writeContent(hash [sha256.Size]byte, p *Reply) ([]byte, error) {
+func writeContent(first [sha256.Size]byte, p *Reply) ([]byte, error) {
 	created := p.Created.Unix()
 	if created < 0 || created > math.MaxUint32 {
 		return nil, fail(codeFormat, "content: time of creation out of range")
@@ -35,7 +36,7 @@ func writeContent(hash [sha256.Size]byte, p *Reply) ([]byte, error) {
 	}
 
 	var b cryptobyte.Builder
-	b.AddBytes(hash[:])
+	b.AddBytes(first[:])
 	b.AddUint32(uint32(created))
 	b.AddUint8(uint8(len(p.CAs)))
 	for _, c := range append(slices.Clone(p.CAs), p.Cert) {

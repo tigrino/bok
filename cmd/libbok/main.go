@@ -102,6 +102,11 @@ func bok_enroll_open(state, reply, known_ca *C.bok_text) *C.char {
 	return result(library.EnrollOpen(text(state), text(reply), text(known_ca)))
 }
 
+//export bok_invite_open
+func bok_invite_open(invitation *C.bok_text, scanned C.int, password, known_ca *C.bok_text) *C.char {
+	return result(library.InviteOpen(text(invitation), scanned != 0, text(password), text(known_ca)))
+}
+
 //export bok_free
 func bok_free(s *C.char) {
 	C.free(unsafe.Pointer(s))

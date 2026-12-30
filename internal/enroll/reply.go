@@ -67,19 +67,11 @@ func (r *Request) Seal(p *Reply, caKey ed25519.PrivateKey) (string, error) {
 		return "", err
 	}
 
-	otherKey := fail(codeKey, "CA key: does not belong to the CA of the certificate")
-	// Sign panics for a key of another length.
-	if len(caKey) != ed25519.PrivateKeySize {
-		return "", otherKey
-	}
-	signature, err := caKey.Sign(nil, content, signOptions)
+	plaintext, err := sign(content, signer, caKey, replyLabel)
 	if err != nil {
-		return "", fail(codeInternal, "internal error: signature")
+		return "", err
 	}
-	if !verifySignature(signer, content, signature) {
-		return "", otherKey
-	}
-	return r.encrypt(append(content, signature...))
+	return r.encrypt(plaintext)
 }
 
 // checkContent reads the content and checks everything that does not depend on the

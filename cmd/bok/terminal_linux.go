@@ -30,6 +30,9 @@ type terminal struct {
 	ending bool // the goroutine for signals has taken over
 	closed bool // the settings are restored for good
 
+	erasing bool // signals no longer interrupt the output
+	stalled bool // the terminal accepts no output, so nothing may wait for it
+
 	state *unix.Termios // the settings to restore, nil as long as they are unchanged
 
 	// Pasted text is between two marks, if the terminal supports it.
@@ -150,6 +153,12 @@ func (t *terminal) interrupt() {
 func (t *terminal) release() error {
 	if _, err := t.discard(silence); err == errSignal {
 		return err
+	}
+	if t.stalled {
+		if t.state != nil && t.inForeground() {
+			unix.IoctlSetTermios(t.fd, unix.TCSETS, t.state)
+		}
+		return nil
 	}
 	t.markPasted(pasteOff)
 	if t.state != nil && t.inForeground() {
@@ -345,7 +354,7 @@ func (t *terminal) discard(pause time.Duration) (found bool, err error) {
 			break
 		}
 		found = true
-		if !told && time.Since(begin) > maxDiscard {
+		if !told && !t.stalled && time.Since(begin) > maxDiscard {
 			told = true
 			t.print("\nInput is still arriving on the terminal and is thrown away. The program continues when it stops.\n")
 		}

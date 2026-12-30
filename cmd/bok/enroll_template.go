@@ -39,12 +39,16 @@ func (e *enrolment) checkTemplate() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	pkiText, err := identity.pki()
+	if err != nil {
+		return nil, err
+	}
 	library := libbok.Library{BokVersion: version}
 	var result struct {
 		Error    string
 		Warnings []string
 	}
-	if err := json.Unmarshal([]byte(library.Check(e.template, e.keysText, identity)), &result); err != nil {
+	if err := json.Unmarshal([]byte(library.Check(e.template, e.keysText, pkiText)), &result); err != nil {
 		return nil, fmt.Errorf("template: %w", err)
 	}
 	if result.Error != "" {
@@ -79,15 +83,22 @@ func (e *enrolment) checkTemplate() ([]string, error) {
 	return result.Warnings, nil
 }
 
+// identity is a CA, and a node with a certificate from it.
+type identity struct {
+	ca, crt cert.Certificate
+	caKey   ed25519.PrivateKey
+	nodeKey *ecdh.PrivateKey
+}
+
 // temporaryIdentity returns certificates and a private key for the check of the template.
 // The real private key is on the phone, and the key of the CA is not used before the code
 // was compared. Everything except the keys is as in the real certificates, so a
 // certificate that the CA may not issue is found here, too.
-func (e *enrolment) temporaryIdentity() (string, error) {
+func (e *enrolment) temporaryIdentity() (*identity, error) {
 	real := e.cas[0]
 	public, caKey, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
-		return "", fmt.Errorf("certificate: %w", err)
+		return nil, fmt.Errorf("certificate: %w", err)
 	}
 	ca, err := (&cert.TBSCertificate{
 		Version:        real.Version(),
@@ -102,12 +113,12 @@ func (e *enrolment) temporaryIdentity() (string, error) {
 		Curve:          cert.Curve_CURVE25519,
 	}).Sign(nil, cert.Curve_CURVE25519, caKey)
 	if err != nil {
-		return "", fmt.Errorf("CA certificate: %w", err)
+		return nil, fmt.Errorf("CA certificate: %w", err)
 	}
 
 	nodeKey, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
-		return "", fmt.Errorf("certificate: %w", err)
+		return nil, fmt.Errorf("certificate: %w", err)
 	}
 	content := e.content
 	content.PublicKey = nodeKey.PublicKey().Bytes()
@@ -115,11 +126,16 @@ func (e *enrolment) temporaryIdentity() (string, error) {
 	content.Networks, content.UnsafeNetworks = slices.Clone(content.Networks), slices.Clone(content.UnsafeNetworks)
 	crt, err := content.Sign(ca, cert.Curve_CURVE25519, caKey)
 	if err != nil {
-		return "", fmt.Errorf("certificate: %w", err)
+		return nil, fmt.Errorf("certificate: %w", err)
 	}
 
-	pki := map[string]string{"key": string(cert.MarshalPrivateKeyToPEM(cert.Curve_CURVE25519, nodeKey.Bytes()))}
-	for name, c := range map[string]cert.Certificate{"ca": ca, "cert": crt} {
+	return &identity{ca, crt, caKey, nodeKey}, nil
+}
+
+// pki returns the texts for the check of the library.
+func (i *identity) pki() (string, error) {
+	pki := map[string]string{"key": string(cert.MarshalPrivateKeyToPEM(cert.Curve_CURVE25519, i.nodeKey.Bytes()))}
+	for name, c := range map[string]cert.Certificate{"ca": i.ca, "cert": i.crt} {
 		text, err := c.MarshalPEM()
 		if err != nil {
 			return "", fmt.Errorf("certificate: %w", err)
@@ -127,6 +143,6 @@ func (e *enrolment) temporaryIdentity() (string, error) {
 		pki[name] = string(text)
 	}
 	var b strings.Builder
-	err = json.NewEncoder(&b).Encode(pki)
+	err := json.NewEncoder(&b).Encode(pki)
 	return b.String(), err
 }

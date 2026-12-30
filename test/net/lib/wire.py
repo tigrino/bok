@@ -58,7 +58,7 @@ _CHACHA, _AEAD = _C.EVP_chacha20(), _C.EVP_chacha20_poly1305()
 _GET_TAG, _SET_TAG = 0x10, 0x11
 
 
-def _cipher(kind, key, iv, data, encrypt=True, tag=None):
+def _cipher(kind, key, iv, data, encrypt=True, tag=None, additional=b""):
     """Returns the output, or (output, tag) when sealing, or None if a tag is wrong."""
     ctx = _C.EVP_CIPHER_CTX_new()
     try:
@@ -67,6 +67,8 @@ def _cipher(kind, key, iv, data, encrypt=True, tag=None):
         _C.EVP_CIPHER_CTX_set_padding(ctx, 0)
         if tag is not None:
             ok &= _C.EVP_CIPHER_CTX_ctrl(ctx, _SET_TAG, 16, ctypes.c_char_p(tag))
+        if additional:
+            ok &= _C.EVP_CipherUpdate(ctx, None, ctypes.byref(n), additional, len(additional))
         ok &= _C.EVP_CipherUpdate(ctx, out, ctypes.byref(n), data, len(data))
         if ok != 1:
             raise RuntimeError("libcrypto refused an operation")

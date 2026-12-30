@@ -42,7 +42,18 @@ func (l *Library) EnrollRequest(name, nodeKey string) (result string) {
 // the CA certificates of the network, or is empty if the phone does not know it yet.
 func (l *Library) EnrollOpen(state, reply, knownCA string) (result string) {
 	defer catch(func(text string) { result = failure(codeInternal, text) })
-	o, err := enroll.Open(state, reply, knownCA)
+	return opened(enroll.Open(state, reply, knownCA))
+}
+
+// InviteOpen opens an invitation and returns its content as JSON. scanned is true if the text
+// comes directly from the camera. knownCA is as for EnrollOpen.
+func (l *Library) InviteOpen(invitation string, scanned bool, password, knownCA string) (result string) {
+	defer catch(func(text string) { result = failure(codeInternal, text) })
+	return opened(enroll.OpenInvitation(invitation, scanned, password, knownCA))
+}
+
+// opened returns the content of a reply or an invitation.
+func opened(o *enroll.Opened, err error) string {
 	if err != nil {
 		return enrollFailure(err)
 	}

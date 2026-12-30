@@ -33,31 +33,9 @@ func (e *enrolment) readFiles() error {
 		return fmt.Errorf("request: %w", err)
 	}
 
-	if e.cas, err = readCAs(e.caCert); err != nil {
+	if err := e.readCommonFiles(); err != nil {
 		return err
 	}
-
-	if e.caKeyText, err = bokconfig.ReadSecretFile(e.caKey); err != nil {
-		return fmt.Errorf("%s: %w", e.caKey, err)
-	}
-	// Opening an encrypted key is left for later, because it needs the passphrase.
-	_, _, _, err = cert.UnmarshalSigningPrivateKeyFromPEM(e.caKeyText)
-	if err != nil && !errors.Is(err, cert.ErrPrivateKeyEncrypted) {
-		return fmt.Errorf("%s: not the private key of a CA", e.caKey)
-	}
-
-	if text, err = bokconfig.ReadSecretFile(e.keys); err != nil {
-		return fmt.Errorf("%s: %w", e.keys, err)
-	}
-	e.keysText = string(text)
-	if e.networkKeys, err = bokconfig.ParseSecrets(text); err != nil {
-		return fmt.Errorf("%s: %w", e.keys, err)
-	}
-
-	if text, err = readPublicFile(e.enrollOptions.template, maxTemplate); err != nil {
-		return err
-	}
-	e.template = string(text)
 
 	if e.given["cert"] {
 		if text, err = readPublicFile(e.cert, maxEnrollFile); err != nil {
@@ -72,6 +50,38 @@ func (e *enrolment) readFiles() error {
 		}
 		e.existing = certificates[0]
 	}
+	return nil
+}
+
+// readCommonFiles reads what an invitation needs as well.
+func (e *enrolment) readCommonFiles() error {
+	var err error
+	if e.cas, err = readCAs(e.caCert); err != nil {
+		return err
+	}
+
+	if e.caKeyText, err = bokconfig.ReadSecretFile(e.caKey); err != nil {
+		return fmt.Errorf("%s: %w", e.caKey, err)
+	}
+	// Opening an encrypted key is left for later, because it needs the passphrase.
+	_, _, _, err = cert.UnmarshalSigningPrivateKeyFromPEM(e.caKeyText)
+	if err != nil && !errors.Is(err, cert.ErrPrivateKeyEncrypted) {
+		return fmt.Errorf("%s: not the private key of a CA", e.caKey)
+	}
+
+	text, err := bokconfig.ReadSecretFile(e.keys)
+	if err != nil {
+		return fmt.Errorf("%s: %w", e.keys, err)
+	}
+	e.keysText = string(text)
+	if e.networkKeys, err = bokconfig.ParseSecrets(text); err != nil {
+		return fmt.Errorf("%s: %w", e.keys, err)
+	}
+
+	if text, err = readPublicFile(e.enrollOptions.template, maxTemplate); err != nil {
+		return err
+	}
+	e.template = string(text)
 	return nil
 }
 
@@ -173,6 +183,11 @@ func (e *enrolment) checkOutput() error {
 	if e.existing == nil {
 		files = append(files, e.certificateFile())
 	}
+	return checkNewFiles(files...)
+}
+
+// checkNewFiles needs names in the same directory.
+func checkNewFiles(files ...string) error {
 	for _, name := range files {
 		// Lstat, because a symbolic link must not lead to another file.
 		if _, err := os.Lstat(name); err == nil {
@@ -181,8 +196,8 @@ func (e *enrolment) checkOutput() error {
 			return fmt.Errorf("%s: %w", name, reason(err))
 		}
 	}
-	if _, err := os.Stat(filepath.Dir(e.out)); err != nil {
-		return fmt.Errorf("%s: %w", e.out, reason(err))
+	if _, err := os.Stat(filepath.Dir(files[0])); err != nil {
+		return fmt.Errorf("%s: %w", files[0], reason(err))
 	}
 	return nil
 }

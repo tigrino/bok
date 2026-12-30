@@ -63,6 +63,11 @@ char *bok_enroll_request(const char *name, const char *node_key);
  * JSON with private keys. */
 char *bok_enroll_open(const char *state, const char *reply, const char *known_ca);
 
+/* Opens an invitation to join a network. scanned is 1 if the text comes directly from the
+ * camera, otherwise 0, and it must be encrypted then. password is NULL if there is none.
+ * known_ca as for bok_enroll_open. Returns JSON with private keys. */
+char *bok_invite_open(const char *invitation, int scanned, const char *password, const char *known_ca);
+
 /* Releases a returned text. NULL is allowed. */
 void bok_free(char *s);
 

@@ -10,6 +10,10 @@ const (
 	codeOtherCA     = "other_ca"
 	codeCA          = "ca"
 	codeInternal    = "internal"
+
+	codeNotEncrypted   = "not_encrypted"
+	codePasswordNeeded = "password_needed"
+	codePasswordWrong  = "password_wrong"
 )
 
 // Error is the only type of error of this package. Text never contains input: a request, a

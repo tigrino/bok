@@ -22,6 +22,8 @@ type rule struct {
 var rules = []rule{
 	{privateKey, "PRIVATE KEY", always("(private key hidden)")},
 	{stateText, "bokstate1", exceptPort("bokstate1:(hidden)")},
+	{inviteText, "bokinv1", exceptPort("bokinv1:(hidden)")},
+	{partText, "bokpart1", always("bokpart1:(hidden)")},
 	{keyText, "bok1", exceptPort("bok1:(hidden)")},
 	{bareKey, "=", func(match []byte) []byte {
 		if len(match) != 44 {
@@ -68,6 +70,12 @@ var keyText = regexp.MustCompile(`bok1` + behindPrefix)
 
 // stateText matches the state of an enrolment, which contains two private keys.
 var stateText = regexp.MustCompile(`bokstate1` + behindPrefix)
+
+// inviteText matches an invitation, which contains a private key and the network keys.
+var inviteText = regexp.MustCompile(`bokinv1` + behindPrefix)
+
+// partText matches one part of an invitation. The secret stands only behind the third colon.
+var partText = regexp.MustCompile("bokpart1:[^\\s\"'`\\\\]*")
 
 const behindPrefix = `[\\"' ]*:[\\"' ]*(\(hidden\)|[A-Za-z0-9+/=_-]*(` + shortenedText + `)?)`
 

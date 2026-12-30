@@ -27,6 +27,7 @@ const (
 	wordRequest = "bokreq"
 	wordReply   = "bokrep"
 	wordState   = "bokstate"
+	wordInvite  = "bokinv"
 )
 
 // Strict refuses non-zero unused bits, so that every binary form has exactly one text.

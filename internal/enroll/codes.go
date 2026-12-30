@@ -60,8 +60,7 @@ func checkCode(value []byte, salt string) string {
 		// mode. SameCheck does not accept the empty code.
 		return ""
 	}
-	text := checkEncoding.EncodeToString(sum)
-	return text[:4] + "-" + text[4:8] + "-" + text[8:12] + "-" + text[12:]
+	return groups(sum)
 }
 
 func normalCheck(code string) string {
@@ -77,4 +76,10 @@ func normalCheck(code string) string {
 		}
 		return r
 	}, code)
+}
+
+// groups writes 10 bytes like a code.
+func groups(b []byte) string {
+	text := checkEncoding.EncodeToString(b)
+	return strings.Join([]string{text[:4], text[4:8], text[8:12], text[12:]}, "-")
 }

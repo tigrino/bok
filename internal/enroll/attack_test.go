@@ -202,7 +202,7 @@ func TestSignaturesAreSeparate(t *testing.T) {
 			NotBefore: ca.NotBefore(), NotAfter: ca.NotAfter(),
 		}
 		forged, err := tbs.SignWith(ca.Certificate, cert.Curve_CURVE25519, func(b []byte) ([]byte, error) {
-			return ca.key.Sign(nil, b, signOptions)
+			return ca.key.Sign(nil, b, &ed25519.Options{Context: replyLabel})
 		})
 		if err != nil {
 			t.Fatal(err)

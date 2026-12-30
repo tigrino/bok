@@ -54,5 +54,6 @@ func (l *Library) Version() (result string) {
 		Nebula    string `json:"nebula"`
 		Interface int    `json:"interface"`
 		Enroll    int    `json:"enroll"`
-	}{l.BokVersion, node.NebulaVersion(), interfaceVersion, enroll.FormatVersion})
+		Invite    int    `json:"invite"`
+	}{l.BokVersion, node.NebulaVersion(), interfaceVersion, enroll.FormatVersion, enroll.FormatVersion})
 }

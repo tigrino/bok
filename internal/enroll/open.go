@@ -2,13 +2,12 @@ package enroll
 
 import (
 	"bytes"
-	"crypto/ed25519"
 
 	"github.com/slackhq/nebula/cert"
 )
 
-// Opened is a reply that has passed all checks. If Known is false, it proves nothing
-// before the user has compared CACheck(Signer).
+// Opened is a reply or an invitation that has passed all checks. If Known is false, a reply
+// proves nothing before the user has compared CACheck(Signer).
 type Opened struct {
 	Reply
 	Signer  cert.Certificate
@@ -59,11 +58,10 @@ func (s *state) open(reply, knownCA string) (*Opened, error) {
 // openPlaintext does everything behind the decryption. Its input may still be hostile:
 // everybody who has the request can encrypt for the phone.
 func (s *state) openPlaintext(plaintext []byte, knownCA string) (*Opened, error) {
-	if len(plaintext) < ed25519.SignatureSize {
+	content, signature, ok := splitSignature(plaintext)
+	if !ok {
 		return nil, fail(codeFormat, "content: damaged")
 	}
-	end := len(plaintext) - ed25519.SignatureSize
-	content, signature := plaintext[:end], plaintext[end:]
 	p, pool, signer, err := s.request.checkContent(content)
 	if err != nil {
 		return nil, err
@@ -74,7 +72,7 @@ func (s *state) openPlaintext(plaintext []byte, knownCA string) (*Opened, error)
 			return nil, err
 		}
 	}
-	if !verifySignature(signer, content, signature) {
+	if !verifySignature(signer, content, signature, replyLabel) {
 		return nil, errOtherCA()
 	}
 	// The node key in the request was calculated from the private one in the state, so

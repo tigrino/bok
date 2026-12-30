@@ -80,6 +80,15 @@ func (e *enrolment) summary(warnings []string) ([]string, error) {
 	if e.existing != nil {
 		s.lines = append(s.lines, "Existing certificate, no new one is signed")
 	}
+	if err := e.describe(s); err != nil {
+		return nil, err
+	}
+	s.addNetworkCode(e.cas)
+	return s.finish(warnings)
+}
+
+// describe adds the content of the certificate, the network keys and the CAs.
+func (e *enrolment) describe(s *summary) error {
 	s.addNames("Name:", []string{e.content.Name})
 	s.add("Networks:", joined(e.content.Networks))
 	if len(e.content.UnsafeNetworks) > 0 {
@@ -95,14 +104,16 @@ func (e *enrolment) summary(warnings []string) ([]string, error) {
 	for i, secret := range e.networkKeys {
 		key, err := codec.Derive(secret)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", e.keys, err)
+			return fmt.Errorf("%s: %w", e.keys, err)
 		}
 		fingerprints[i] = key.Fingerprint()
 	}
 	s.add("Keys:", strings.Join(fingerprints, ", "))
-	if err := s.addCAs(e.cas); err != nil {
-		return nil, err
-	}
+	return s.addTrusted(e.cas)
+}
+
+// finish adds the warnings.
+func (s *summary) finish(warnings []string) ([]string, error) {
 	if !s.complete {
 		return nil, errNotShown
 	}
@@ -112,10 +123,24 @@ func (e *enrolment) summary(warnings []string) ([]string, error) {
 	return s.lines, nil
 }
 
-// addCAs shows all CAs, because the phone will trust all of them. The user of a new phone
-// types the code of the first one, which the app calls the code of the network.
+// addCAs shows all CAs and the code of the first one, which the app calls the code of the
+// network. The user of a new phone types it.
 func (s *summary) addCAs(cas []cert.Certificate) error {
-	var first string
+	if err := s.addTrusted(cas); err != nil {
+		return err
+	}
+	s.addNetworkCode(cas)
+	return nil
+}
+
+func (s *summary) addNetworkCode(cas []cert.Certificate) {
+	if len(cas) > 0 {
+		s.lines = append(s.lines, networkCodeLabel+enroll.CACheck(cas[0]))
+	}
+}
+
+// addTrusted shows all CAs, because the phone will trust all of them.
+func (s *summary) addTrusted(cas []cert.Certificate) error {
 	role := "signs"
 	for i, ca := range cas {
 		code := enroll.CACheck(ca)
@@ -128,9 +153,7 @@ func (s *summary) addCAs(cas []cert.Certificate) error {
 			// Without quotes, so that no name can look like this.
 			name, shown = "", "name cannot be shown"
 		}
-		if i == 0 {
-			first = networkCodeLabel + code
-		} else {
+		if i > 0 {
 			role = "code " + code + ", also trusted"
 		}
 		s.add("CA:", shown+", "+role)
@@ -138,7 +161,6 @@ func (s *summary) addCAs(cas []cert.Certificate) error {
 			s.add("", numbers)
 		}
 	}
-	s.lines = append(s.lines, first)
 	return nil
 }
 
@@ -165,6 +187,11 @@ func (e *enrolment) showSummary(warnings []string) error {
 	if err != nil {
 		return err
 	}
+	return e.showLines(lines, instructions)
+}
+
+// showLines shows the lines in front of a question. between is the text that follows them.
+func (e *enrolment) showLines(lines []string, between string) error {
 	if e.terminal == nil {
 		for _, line := range lines {
 			if _, err := fmt.Fprintln(stderr, line); err != nil {
@@ -185,7 +212,7 @@ func (e *enrolment) showSummary(warnings []string) error {
 	}
 	// The text in front of the question follows, and the question itself.
 	needed := len(rows) + 1
-	for line := range strings.Lines(instructions) {
+	for line := range strings.Lines(between) {
 		// The terminal breaks these lines.
 		needed += 1 + max(0, len(line)-2)/max(1, width)
 	}

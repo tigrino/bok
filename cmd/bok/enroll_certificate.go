@@ -51,13 +51,12 @@ func (e *enrolment) determineContent() error {
 	if e.existing != nil {
 		return e.useExisting()
 	}
-	ca := e.cas[0]
 	networks, err := parseNetworks(e.networks)
 	if err != nil {
 		return err
 	}
-	if ca.Version() == cert.Version1 && (len(networks) != 1 || !networks[0].Addr().Is4()) {
-		return errors.New("networks: a CA of version 1 allows exactly one IPv4 address")
+	if err := checkVersion(e.cas[0], networks); err != nil {
+		return err
 	}
 	groups, err := parseGroups(e.groups)
 	if err != nil {
@@ -70,7 +69,19 @@ func (e *enrolment) determineContent() error {
 	if !enroll.ValidName(name) || !displayable(name) {
 		return errors.New("name: not allowed, use -name")
 	}
+	return e.setContent(name, networks, groups, e.request.NodeKey[:])
+}
 
+func checkVersion(ca cert.Certificate, networks []netip.Prefix) error {
+	if ca.Version() == cert.Version1 && (len(networks) != 1 || !networks[0].Addr().Is4()) {
+		return errors.New("networks: a CA of version 1 allows exactly one IPv4 address")
+	}
+	return nil
+}
+
+// setContent adds the validity.
+func (e *enrolment) setContent(name string, networks []netip.Prefix, groups []string, publicKey []byte) error {
+	ca := e.cas[0]
 	from := e.now.Add(-clockTolerance)
 	if from.Before(ca.NotBefore()) {
 		from = ca.NotBefore()
@@ -92,7 +103,7 @@ func (e *enrolment) determineContent() error {
 		Groups:    groups,
 		NotBefore: from,
 		NotAfter:  to,
-		PublicKey: e.request.NodeKey[:],
+		PublicKey: publicKey,
 		Curve:     cert.Curve_CURVE25519,
 	}
 	return nil

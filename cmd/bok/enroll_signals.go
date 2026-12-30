@@ -69,3 +69,10 @@ func (s *signals) beginWriting() {
 	s.mu.Unlock()
 	s.check()
 }
+
+// endWriting is for a program that waits for somebody afterwards.
+func (s *signals) endWriting() {
+	s.mu.Lock()
+	s.writing = false
+	s.mu.Unlock()
+}

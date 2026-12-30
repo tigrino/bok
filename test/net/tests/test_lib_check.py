@@ -30,8 +30,8 @@ def fields(t, value, expected, what):
 def version(t):
     """bok_version: exact fields, the versions of the program, one line"""
     v = Host(t).json("bok_version")
-    fields(t, v, {"bok": str, "nebula": str, "interface": int, "enroll": int}, "bok_version")
-    t.equal(v["enroll"], 1, "version of the enrolment formats")
+    fields(t, v, {"bok": str, "nebula": str, "interface": int, "enroll": int, "invite": int}, "bok_version")
+    t.equal((v["enroll"], v["invite"]), (1, 1), "versions of the formats of enrolment and invitations")
     t.equal(v["interface"], 1, "version of the interface")
     t.check(re.fullmatch(r"1\.\d+\.\d+\S*", v["nebula"]), f"version of Nebula: {v['nebula']}")
     t.check(v["bok"] and not v["bok"].startswith("v") and "nebula" not in v["bok"], f"version of Bok: {v['bok']}")

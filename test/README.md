@@ -30,7 +30,8 @@ built from the module in `go.mod`), and the packages `iproute2`, `iputils-ping`,
 The complete run takes about five minutes, because three tests must wait until nonces
 expire. `-j` sets how much runs at the same time.
 
-The tests of the group `enroll` are skipped as long as program or library have no enrolment.
+The tests of the groups `enroll` and `invite` are skipped as long as program or library have no
+enrolment or no invitations.
 
 The exit code is 0 only if every test passed. A skipped test counts as a failure unless
 `--allow-skip` is given. The files of failed tests stay in `build/test-net/work/TEST/`:
@@ -57,6 +58,7 @@ for data races. A race in which only Nebula's code takes part is shown, but is n
 | `lib` | the library: every function, `bok_check`, states, descriptors, reloads, log, secrets, and the wire checks for its traffic |
 | `build` | `make libbok` and `make android` with an imitated NDK, builds without a C compiler |
 | `enroll` | enrolment of phones: `bok enroll`, `bok_enroll_request` and `bok_enroll_open`, each against the suite's own implementation in `net/lib/enroll.py`, and both together with real nodes |
+| `invite` | invitations of phones: `bok invite` and `bok_invite_open`, each against the suite's own implementation in `net/lib/enroll.py`. The QR codes are read back from a pseudo terminal (`net/lib/screen.py`) |
 | `docs` | the instructions in the main README and `doc/examples`, read from there and followed |
 | `perf` | speed, only with `--perf` |
 | `self` | shows that the checks can fail |
@@ -175,7 +177,13 @@ A is `doc/ARCHITECTURE.md`, D is `doc/DESIGN.md`.
 | Code of the network (D 13.7) | `enroll.network_code` |
 | `bok enroll`: code, passphrase, request only from a file or pipe, pasted messages (D 13.7) | `enroll.dialogue`, `enroll.pasted_attack` |
 | Enrolment up to a working tunnel, renewal (A 7.2) | `enroll.complete`, `enroll.readme_command` |
-| Invitations (A 7.3, D 14) | group `invite` |
+| Invitations: format in both directions, checks and their order (D 14.2) | `invite.open_content`, `invite.open_codes`, `invite.open_hostile`, `invite.open_damaged`, `invite.file`, `invite.display`. Control: `invite.own_checks` |
+| Invitations: exchanged files, foreign networks, replies as invitations (A 7.3) | `invite.trust` |
+| `bok invite`: summary, errors, question, passphrase, `-file` (D 14.3) | `invite.summary`, `invite.errors`, `invite.dialogue`, `invite.file` |
+| `bok invite`: addresses, renewal, `-list`, `-settings` (D 14.3) | `invite.addresses`, `invite.renewal`, `invite.certificate_list`, `invite.settings` |
+| `bok invite`: QR codes, end of the display, size of the window (D 14.4) | `invite.display`, `invite.display_ends`, `invite.window_size`, `invite.parts_limit`. Control: `invite.own_checks` |
+| Invitations: no secret in outputs and files (D 14.6) | `invite.secrets`, `invite.written_files`, `invite.file`, `invite.display`, `invite.display_ends` |
+| Invitation up to a working tunnel, renewal, as documented (A 7.3) | `invite.complete`, `invite.readme` |
 | Change of the CA, lost phone (A 7.2) | `enroll.change_ca`, `enroll.change_ca_nodes`, `enroll.lost_phone` |
 | No secret in the output of the enrolment (D 13.7, 13.9) | `enroll.secrets` |
 | No C compiler for program and package (D 6.2) | `build.no_compiler` |
@@ -187,8 +195,10 @@ A is `doc/ARCHITECTURE.md`, D is `doc/DESIGN.md`.
 
 - Pastes with a pause of more than a tenth of a second. If the first part ends `bok enroll`, for
   example with Ctrl-C, the shell gets the next one.
-- A camera that reads the QR code of `bok enroll -qr` from a screen. The tests read its content
-  from the printed characters.
+- A camera that reads the QR codes of `bok enroll -qr` and `bok invite` from a screen. The tests
+  read their content from the printed characters.
+- The end of the display of `bok invite` after 5 minutes. A unit test covers it.
+- The receiver of the parts of an invitation, which belongs to the app.
 - Real networks and real filters. An even distribution of bits and sizes does not prove that
   no filter recognises the traffic.
 - Timing. Nebula's fixed timers remain visible, as section 12 of the architecture says.

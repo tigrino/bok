@@ -1,4 +1,5 @@
-"""Second implementation of the enrolment formats, written from section 13 of doc/DESIGN.md.
+"""Second implementation of the enrolment formats and of the invitations, written from the
+sections 13 and 14 of doc/DESIGN.md.
 
 Both ends are here: the phone, and the computer with the CA key. All functions that create
 something can also create it wrongly, for tests of the other side. Curve arithmetic is plain
@@ -9,6 +10,7 @@ import hashlib
 import hmac
 import ipaddress
 import os
+import re
 import struct
 import time
 from dataclasses import dataclass, field
@@ -192,7 +194,12 @@ ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 
 def code(value, salt):
-    n = int.from_bytes(hashlib.pbkdf2_hmac("sha256", value, salt, 65536)[:10], "big")
+    return in_groups(hashlib.pbkdf2_hmac("sha256", value, salt, 65536)[:10])
+
+
+def in_groups(raw):
+    """80 bits as 16 characters in four groups."""
+    n = int.from_bytes(raw, "big")
     s = "".join(ALPHABET[n >> i & 31] for i in range(75, -1, -5))
     return "-".join(s[i:i + 4] for i in range(0, 16, 4))
 
@@ -455,21 +462,17 @@ class Phone:
         o = Opened(plain)
         if o.hash != self.request.hash:
             raise EnrollError("other_device")
-        if not ed25519_verify(o.signer.public, plain[:-64], plain[-64:], b"bok enroll reply 1"):
-            raise EnrollError("other_ca", "signature")
-        if o.cert.public != self.request.node or o.cert.is_ca:
-            raise EnrollError("format", "certificate")
-        if o.cert.version == 2 and not ed25519_verify(o.signer.public, o.cert.signed, o.cert.signature):
-            raise EnrollError("format", "signature of the certificate")
+        o.verify(b"bok enroll reply 1", self.request.node)
         return o
 
 
 # --- reply, section 13.5 ---
 
 class Opened:
-    """The parsed content of a reply."""
+    """The parsed content of a reply, or of an invitation. There, hash is the private node key."""
 
     def __init__(self, plain):
+        self.plain = plain
         try:
             self.hash, self.created, count = struct.unpack_from("!32sIB", plain)
             at, certs = 37, []
@@ -483,6 +486,15 @@ class Opened:
             self.signer = next(c for c in self.cas if c.fingerprint.hex() == self.cert.issuer)
         except (struct.error, LookupError, StopIteration, UnicodeDecodeError) as e:
             raise EnrollError("format", repr(e)) from None
+
+    def verify(self, context, node):
+        """The signature, and that the certificate belongs to the public node key."""
+        if not ed25519_verify(self.signer.public, self.plain[:-64], self.plain[-64:], context):
+            raise EnrollError("other_ca", "signature")
+        if self.cert.public != node or self.cert.is_ca:
+            raise EnrollError("format", "certificate")
+        if self.cert.version == 2 and not ed25519_verify(self.signer.public, self.cert.signed, self.cert.signature):
+            raise EnrollError("format", "signature of the certificate")
 
 
 def content(request_hash, cas, cert, keys, config, created=None, *, ca_count=None, key_count=None):
@@ -509,3 +521,82 @@ def reply(request, authority, keys, config, *, cas=None, cert=None, networks=("1
     """A correct reply."""
     cert = cert or authority.issue(name or request.name, request.node, networks=networks, groups=groups)
     return seal(request, sign_content(authority, content(request.hash, cas or [authority.cert], cert, keys, config, created)))
+
+
+# --- invitation, section 14.2 ---
+
+INVITE = b"bok invite 1"
+
+
+def new_password():
+    return in_groups(os.urandom(10))
+
+
+def _file_key(password, salt):
+    typed = "".join(password.split()).replace("-", "").upper().translate(str.maketrans("OIL", "011"))
+    if len(typed) != 16 or set(typed) - set(ALPHABET):
+        raise EnrollError("password_wrong", "form")
+    return hashlib.pbkdf2_hmac("sha256", typed.encode(), b"bok invite file 1" + salt, 65536)
+
+
+def pack_invitation(plaintext, password=None, *, salt=None, form=None, additional=None):
+    """The text of signed content, encrypted if there is a password."""
+    if password is None:
+        return to_text("bokinv", bytes([form or 0]) + plaintext)
+    salt, form = salt or os.urandom(16), bytes([1 if form is None else form])
+    out, tag = wire._cipher(wire._AEAD, _file_key(password, salt), bytes(12), plaintext, additional=form if additional is None else additional)
+    return to_text("bokinv", form + salt + out + tag)
+
+
+def invitation(node, authority, keys, config, password=None, *, cas=None, cert=None, networks=("10.20.30.7/24",), groups=(), name="phone", created=None):
+    """A correct invitation for the private key node."""
+    cert = cert or authority.issue(name, x25519(node), networks=networks, groups=groups)
+    return pack_invitation(sign_content(authority, content(node, cas or [authority.cert], cert, keys, config, created), INVITE), password)
+
+
+def open_invitation(text, scanned, password=None, known=None):
+    """known contains fingerprints of CAs. The order is that of the table in section 14.2."""
+    raw = from_text("bokinv", text)
+    if not raw or raw[0] > 1 or raw[0] == 1 and len(raw) < 33:
+        raise EnrollError("format", "form")
+    plain = raw[1:]
+    if raw[0] == 0 and not scanned:
+        raise EnrollError("not_encrypted")
+    if raw[0] == 1:
+        if not password:
+            raise EnrollError("password_needed")
+        plain = wire._cipher(wire._AEAD, _file_key(password, raw[1:17]), bytes(12), raw[17:-16], False, raw[-16:], raw[:1])
+        if plain is None:
+            raise EnrollError("password_wrong")
+    o = Opened(plain)
+    if known is not None and o.signer.fingerprint not in known:
+        raise EnrollError("other_ca")
+    o.verify(INVITE, x25519(o.hash))
+    return o
+
+
+# --- parts for the QR codes, section 14.4 ---
+
+PART = re.compile(f"bokpart1:([{ALPHABET}]{{4}}):([1-9][0-9]?)/([1-9][0-9]?):([!-~]{{1,84}})")
+
+
+def split_parts(text, ident="7K3M"):
+    pieces = [text[i:i + 84] for i in range(0, len(text), 84)]
+    return [f"bokpart1:{ident}:{i}/{len(pieces)}:{p}" for i, p in enumerate(pieces, 1)]
+
+
+class Collector:
+    """The receiver. add returns the text as soon as all parts are there."""
+
+    def __init__(self):
+        self.of, self.parts = None, {}
+
+    def add(self, part):
+        m = PART.fullmatch(part)
+        if not m or not int(m[2]) <= int(m[3]) <= 64:
+            raise EnrollError("format", f"part {part[:30]!r}")
+        if self.of != (m[1], int(m[3])):
+            self.of, self.parts = (m[1], int(m[3])), {}
+        self.parts[int(m[2])] = m[4]
+        if len(self.parts) == self.of[1]:
+            return "".join(self.parts[i] for i in sorted(self.parts))

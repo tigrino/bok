@@ -221,6 +221,10 @@ func Load(path string, listenPort int) (*transport.Settings, error)
 ```
 
 ```go
+// LoadSection reads the bok section like Load, but without its keys, and does not check
+// key_file. For "bok invite -settings".
+func LoadSection(path string, listenPort int) (*transport.Settings, error)
+
 // ParseSection reads the bok section from the text of one YAML file. The settings have
 // no keys. key_file is neither required nor checked.
 func ParseSection(text []byte, listenPort int) (*transport.Settings, error)
@@ -3080,15 +3084,15 @@ service can read `/etc/bok`. The shell creates `phone.yml` for the user.
 10. Create the node key, sign the certificate and create the invitation.
 11. Write the certificate to `phones/FINGERPRINT.crt`, mode 0600, `O_EXCL`, flushed to the
     disk. With `-file`, then the file in the same way. Release the lock.
-12. Show the QR codes (section 14.4).
-13. Print the result.
+12. Print the result. With `-file` this ends the program.
+13. Show the QR codes (section 14.4).
 
-A terminal is always needed, otherwise the error is `invite needs a terminal`. No flag replaces
+An invitation always needs a terminal, otherwise the error is `invite needs a terminal`. No flag replaces
 the question. The private node key and the invitation are never written to a file, to stdout or
 to stderr, except encrypted by `-file`. The password only goes to the terminal.
 
-Signals end the program as in section 13.7. They have no effect during step 11. During step 12
-they first erase the codes. The exit code is 0 if the certificate was written and the display
+Signals end the program as in section 13.7. They have no effect during steps 11 and 12. During
+step 13 they first erase the codes. The exit code is 0 if the certificate was written and the display
 ended by a key or by time or the file was written, otherwise 1.
 
 **Summary.** That of section 13.7 without the line `Code of the network`, with these changes:
@@ -3107,18 +3111,26 @@ Reached:   10.20.30.1 at 203.0.113.10:23817
 - For a renewal the first line is `Invitation for a phone that already has a certificate`. For each
   certificate of this name in `phones` that has not expired there is a line `Earlier:` with its
   fingerprint and the end of its validity.
+- If a renewed certificate has unsafe networks, there is a warning: `the earlier certificate has
+  unsafe networks, the new one has none`.
 - `Reached:` has one line for each lighthouse with its addresses in `static_host_map`.
 - If all of these are private, link-local or loopback addresses, there is a warning: `the
   lighthouses only have private addresses, the phone cannot connect from the Internet`.
 
 **Addresses.** Certificates are read from `phones` and from the files `*.crt` in the current
-directory. Certificates of CAs do not count. A file in the current directory that is not a
-Nebula certificate is ignored. In `phones` it is an error.
+directory. Certificates of CAs do not count. In the current directory, a file without a PEM block
+of a Nebula certificate is ignored. In `phones` it is an error. Everything else that could hide an
+address in use is an error in both places: a file that must not be read, one of more than 1 MiB,
+and one with a certificate that is not usable.
 
 - *Renewal:* there are certificates of this name in `phones` that a CA of `-ca-crt` has issued.
   Networks and groups are those of the one with the latest `NotBefore`. If several have the
   same and differ in networks or groups: `name: "tablet" has several certificates, use
-  -networks and -groups`.
+  -networks and -groups`. One of the two flags is not enough then. Otherwise a flag replaces only
+  its own part.
+- *All certificates of this name in `phones` are from other CAs:* `name: "tablet" has a
+  certificate of another CA, use -networks and -groups`. The phone would otherwise lose its
+  address and groups without a word.
 - *A certificate of this name exists only in the current directory:* `name: "tablet" already
   has a certificate in FILE, move it to phones to renew it`. The phone would otherwise get the
   rights of a node of this name, or lose its address and groups.
@@ -3134,8 +3146,8 @@ Nebula certificate is ignored. In `phones` it is an error.
   they have expired, and the VPN addresses in `static_host_map`, `lighthouse.hosts` and
   `relay.relays` of the template. An address is never given out again by itself, except when the
   end of the network was reached.
-- With `-networks`, an address in use is an error, unless it belongs to a certificate of the
-  same name: `networks: 10.20.30.1 is already in use`.
+- An address in use, also one from `-networks` or an earlier certificate, is an error, unless it
+  belongs only to certificates of the same name: `networks: 10.20.30.1 is already in use`.
 - "Issued by a CA" means that `VerifyCertificate` accepts the certificate at its own `NotBefore`.
 
 **Settings.** `bok invite -settings` reads the configuration of a node as `bok` itself does, by
@@ -3148,7 +3160,7 @@ default from `/etc/bok/config.yml`, and prints YAML to stdout with these and onl
 | `static_host_map` | the entries for lighthouses and relays. If the node is a lighthouse or relay with `bok.public_addrs`, also one for each of its own VPN addresses with these, and with `listen.port` for those without a port |
 | `static_map.network` | if set, and one of these entries contains a host name |
 | `relay.relays` | that of the node. If it has `relay.am_relay`, also its own VPN addresses |
-| `listen.host` | `"::"` if one of these entries contains an IPv6 address. Otherwise the phone could not reach it |
+| `listen.host` | `"::"` if one of these entries contains an IPv6 address, or a host name and `static_map.network` is not `ip4`. Otherwise the phone could not reach it |
 | `tun.mtu`, `cipher`, `pki.blocklist` | if set |
 | `punchy` | `punch: true`, `respond: true` |
 | `firewall` | everything outbound, only ICMP inbound |
@@ -3156,6 +3168,7 @@ default from `/etc/bok/config.yml`, and prints YAML to stdout with these and onl
 - The own VPN addresses come from the certificate in `pki.cert`, a file or a PEM text. It is
   read only if the node is a lighthouse or relay. So a copy of the configuration of another
   node also works on a computer that is not a node.
+- The `bok` section must be valid, with the errors of section 4.4. `key_file` is not checked.
 - Empty lists and mappings are left out, except `bok`.
 - Without a lighthouse that has an address: `settings: no lighthouse with an address in PATH`.
   For a lighthouse without `bok.public_addrs`: `settings: the node is a lighthouse without
@@ -3225,8 +3238,11 @@ has 104 characters, 106 fit.
    Some terminals keep what they clear, and this way they keep only spaces.
 
 If the window becomes too small meanwhile, the codes are erased, and `The window is too small.`
-stands there until it is large enough again. If the program is no longer in the foreground, the
-display ends.
+stands there until it is large enough again. The display ends with an error and exit code 1 if
+the program is no longer in the foreground, if the terminal is closed, or if it accepts no output
+until the time is over. The 5 minutes also count while the computer sleeps. A terminal that accepts
+no output does not delay the end by a signal by more than a few seconds. Output that it has not
+accepted by then is thrown away, so that the codes do not appear later.
 
 **A receiver** collects parts with the same `ID` and `N` in any order and ignores repeated
 ones. A part with another `ID` or `N` begins a new collection. If the joined text is refused
@@ -3254,12 +3270,11 @@ char *bok_invite_open(const char *invitation, int scanned, const char *password,
 
 - Pass `scanned` 1 only for a text from its own camera view. Everything else is 0: files,
   pasted and shared texts, and pictures from a gallery.
-- **Find the network.** Open the invitation with the stored `ca` of each network as `known_ca`,
-  one after the other. `other_ca` means: not this one. If it opens, `known` is true and the
-  settings of this network can be replaced. If several networks fit, let the user choose.
-  Expired networks are found as well.
-- If none fits, open it without `known_ca`. It is a new network then. If one with the same name
-  exists, say that it is a different one.
+- **Find the network.** Open the invitation without `known_ca` first, which also shows errors
+  of the text and the password. Then open it with the stored `ca` of each network, one after the
+  other. `other_ca` means: not this one. If `known` is true, the settings of this network can be
+  replaced. If several networks fit, let the user choose. A stored CA that has expired is accepted.
+- If none fits, it is a new network. If one with the same name exists, say that it is a different one.
 - Before joining, show the name of the network, the routes and the warnings, and ask. Say
   that an invitation must come directly from the administrator.
 - For a known network, compare `created` with the stored time as in section 13.9, and the name

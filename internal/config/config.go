@@ -37,6 +37,19 @@ func Load(path string, listenPort int) (*transport.Settings, error) {
 	return s, nil
 }
 
+// LoadSection reads the bok section like Load, but without its keys. The option key_file is
+// neither required nor checked, because the configuration can be that of another computer.
+func LoadSection(path string, listenPort int) (*transport.Settings, error) {
+	bok, err := findSection(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := bok.checkNames(); err != nil {
+		return nil, err
+	}
+	return bok.settings(listenPort)
+}
+
 // ParseSection reads the bok section from the text of one YAML file. The settings have no
 // keys. The option key_file is neither required nor checked. Errors are those of Load,
 // with "config" in place of the file.

@@ -28,6 +28,7 @@ const actAsBok = "BOK_TEST_ACT_AS_BOK"
 
 func TestMain(m *testing.M) {
 	if os.Getenv(actAsBok) != "" {
+		showTestParts()
 		main()
 	}
 	os.Exit(m.Run())

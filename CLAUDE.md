@@ -14,7 +14,7 @@ removes a file or section.
 | `cmd/libbok/` | The library for apps: C interface and header |
 | `internal/node/` | Start, reload, stop, shared by program and library |
 | `internal/libbok/` | The library without its C interface |
-| `internal/enroll/` | Enrolment of phones: formats, codes, checks for both ends |
+| `internal/enroll/` | Enrolment and invitation of phones: formats, codes, checks for both ends |
 | `internal/codec/` | Wire formats and keys |
 | `internal/transport/` | Socket wrapper, replay cache, decoys, counters |
 | `internal/config/` | The `bok` section and the key file |

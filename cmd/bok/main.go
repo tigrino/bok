@@ -37,6 +37,7 @@ const usage = `Usage:
   bok enroll [FLAGS] REQUEST     answer the request of a phone, "bok enroll -h" lists the flags
   bok network-code FILE          print the code that a phone asks for when it joins the
                                  network, FILE contains the CA certificate
+  bok invite [FLAGS] NAME        invite a phone with QR codes, "bok invite -h" lists the flags
   bok -version                   print the versions of Bok and Nebula
   bok -help                      print this text
 
@@ -100,6 +101,11 @@ func run(args []string) int {
 			return usageError("the flags of enroll must stand behind it")
 		}
 		return enrollPhone(fs.Args()[1:])
+	case "invite":
+		if args[0] != "invite" {
+			return usageError("the flags of invite must stand behind it")
+		}
+		return invitePhone(fs.Args()[1:])
 	case "network-code":
 		if len(args) != 2 || args[0] != "network-code" || strings.HasPrefix(args[1], "-") {
 			return usageError("network-code needs the file with the CA certificate as its only argument")

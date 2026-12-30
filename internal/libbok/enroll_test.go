@@ -232,3 +232,51 @@ func TestEnrolSecrets(t *testing.T) {
 	search("a success", strings.NewReplacer(key, "", node, "").Replace(result))
 	search("a new request", strings.Replace(toJSON(r), r.State, "", 1))
 }
+
+// TestInviteOpen: the protection against a replaced file depends on scanned.
+func TestInviteOpen(t *testing.T) {
+	l := newLibrary(hooks{})
+	ca, foreign := newAuthority(t, -hour, year), newAuthority(t, -hour, year)
+	key := newNetworkKey()
+	secret, err := codec.DecodeKey(key)
+	must(t, err)
+	id := ca.sign(t, request{name: "phone"})
+	crt, _, err := cert.UnmarshalCertificateFromPEM([]byte(id.cert))
+	must(t, err)
+	private, _, _, err := cert.UnmarshalPrivateKeyFromPEM([]byte(id.key))
+	must(t, err)
+	i := &enroll.Invitation{Reply: enroll.Reply{
+		Created: time.Unix(1798588800, 0), CAs: []cert.Certificate{ca.crt}, Cert: crt,
+		NetworkKeys: [][codec.KeyLen]byte{secret}, Config: text(nil),
+	}, NodeKey: [32]byte(private)}
+	open, err := i.Text(ca.key)
+	must(t, err)
+	file, password, err := i.SealFile(ca.key)
+	must(t, err)
+
+	for name, c := range map[string]struct {
+		text            string
+		scanned         bool
+		password, known string
+		code            string
+	}{
+		"scanned":               {open, true, "", "", ""},
+		"scanned, known":        {open, true, "", ca.pem, ""},
+		"file":                  {file, false, password, "", ""},
+		"file, known":           {file, false, password, ca.pem, ""},
+		"open text from a file": {open, false, "", "", "not_encrypted"},
+		"file, foreign":         {file, false, password, foreign.pem, "other_ca"},
+		"no password":           {file, false, "", "", "password_needed"},
+		"wrong password":        {file, false, "0000-0000-0000-0000", "", "password_wrong"},
+		"not an invitation":     {"x", true, "", "", "format"},
+	} {
+		o := parse[openResult](t, l.InviteOpen(c.text, c.scanned, c.password, c.known))
+		if o.Code != c.code {
+			t.Errorf("%s: code %q, %s", name, o.Code, o.Error)
+		}
+		if c.code == "" && (o.Known != (c.known != "") || o.Keys != key+"\n" || o.PKI.CA != ca.pem || o.PKI.Cert != id.cert ||
+			o.PKI.Key != id.key || o.Config != i.Config || o.Network != "test-ca" || o.Created != i.Created.UTC()) {
+			t.Errorf("%s: another content", name)
+		}
+	}
+}

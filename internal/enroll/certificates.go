@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/pem"
 	"errors"
+	"slices"
 
 	"github.com/slackhq/nebula/cert"
 )
@@ -88,11 +89,35 @@ func checkCertificate(pool *cert.CAPool, c cert.Certificate, nodeKey [32]byte) e
 	return nil
 }
 
-// The context separates the signature of a reply from that of a certificate, which is a
-// plain Ed25519 signature with the same key. Neither can be valid as the other.
-var signOptions = &ed25519.Options{Context: replyLabel}
+// sign appends the signature to the content. The label is the context of the signature. It
+// separates replies, invitations and certificates, which have a plain Ed25519 signature
+// with the same key. None can be valid as another.
+func sign(content []byte, signer cert.Certificate, caKey ed25519.PrivateKey, label string) ([]byte, error) {
+	otherKey := fail(codeKey, "CA key: does not belong to the CA of the certificate")
+	// Sign panics for a key of another length.
+	if len(caKey) != ed25519.PrivateKeySize {
+		return nil, otherKey
+	}
+	signature, err := caKey.Sign(nil, content, &ed25519.Options{Context: label})
+	if err != nil {
+		return nil, fail(codeInternal, "internal error: signature")
+	}
+	if !verifySignature(signer, content, signature, label) {
+		return nil, otherKey
+	}
+	return slices.Concat(content, signature), nil
+}
 
 // verifySignature panics if the public key has a wrong length. poolOf has checked it.
-func verifySignature(signer cert.Certificate, content, signature []byte) bool {
-	return ed25519.VerifyWithOptions(signer.PublicKey(), content, signature, signOptions) == nil
+func verifySignature(signer cert.Certificate, content, signature []byte, label string) bool {
+	return ed25519.VerifyWithOptions(signer.PublicKey(), content, signature, &ed25519.Options{Context: label}) == nil
+}
+
+// splitSignature returns ok false if the plaintext is too short for a signature.
+func splitSignature(plaintext []byte) (content, signature []byte, ok bool) {
+	end := len(plaintext) - ed25519.SignatureSize
+	if end < 0 {
+		return nil, nil, false
+	}
+	return plaintext[:end], plaintext[end:], true
 }

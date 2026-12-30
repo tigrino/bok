@@ -9,6 +9,7 @@ import re
 import select
 import signal
 import stat
+import termios
 import time
 
 import enroll
@@ -274,6 +275,39 @@ def open_codes(t):
     bad("known_ca before the decryption", "other_ca", to_text("bokrep", bytes(broken)), None, ".+", renewing)
 
 
+def wrong_contents(ca, head, node, context):
+    """Contents with one fault each, for the refusal with the code format. head are the first 32
+    bytes, node is the public key that the certificate needs."""
+    net = ["10.20.30.7/24"]
+    cert = ca.issue("phone", node, networks=net)
+
+    def form(cas=(ca.cert,), crt=cert, keys=KEY[:1], config=CONFIG, **more):
+        return content(head, cas, crt, keys, config, **more)
+    five = [Authority(f"n{i}").cert for i in range(4)] + [ca.cert]
+    size = len(ca.cert.raw).to_bytes(2, "big")
+    yield from (("no CA", form(())), ("five CAs", form(five)), ("no key", form(keys=[])), ("five keys", form(keys=KEY)), ("one key twice", form(keys=[KEY[0]] * 2)),
+                ("one CA twice", form((ca.cert, ca.cert))), ("count of CAs too high", form(ca_count=2)), ("count of keys too high", form(keys=KEY[:1], config="", key_count=4)),
+                ("255 CAs", form(ca_count=255)), ("NUL in the configuration", form(config="a\0b")), ("no UTF-8", form(config=b"\xff\xfe")),
+                ("version 0", form().replace(b"\x02" + size, b"\x00" + size, 1)), ("version 3", form().replace(b"\x02" + size, b"\x03" + size, 1)),
+                ("issuer is missing", form((five[0],))), ("wrong order", form((cert,), ca.cert)))
+    signature = sign_content(ca, form(), context)[-64:]
+    unknown = ca.issue("phone", node, networks=net, details=enroll.der(0x89, b"x"))
+    for what, crt in (("key of another phone", ca.issue("phone", Phone().request.node, networks=net)), ("a CA", ca.issue("phone", node, networks=net, ca=True, issuer=ca.cert.fingerprint)),
+                      ("signature of the content", ca.issue("phone", node, networks=net, signature=signature)), ("changed signature", ca.issue("phone", node, networks=net, signature=bytes(64))),
+                      ("longer than the CA", ca.issue("phone", node, end=ca.cert.not_after + 5, networks=net)), ("before the CA", ca.issue("phone", node, ca.cert.not_before - 5, networks=net)),
+                      ("curve P256", ca.issue("phone", node, networks=net, curve=1)), ("no address", ca.issue("phone", node)),
+                      ("bytes behind the fields", ca.issue("phone", node, networks=net, extra=enroll.der(0x89, b"x"))),
+                      ("changed unknown field", enroll.parse_cert(2, unknown.raw.replace(enroll.der(0x89, b"x"), enroll.der(0x89, b"y"))))):
+        yield f"certificate, {what}", form(crt=crt)
+    padded = Authority(seed=ca.seed, cert=ca.issue(ca.cert.name, ca.public, ca.cert.not_before, ca.cert.not_after, ca=True, extra=enroll.der(0x89, b"x")))
+    if padded.cert.fingerprint != ca.cert.fingerprint:
+        raise Abort("precondition: additional bytes do not change the fingerprint")
+    yield "CA with bytes behind the fields", form((padded.cert,))
+    short = Authority()
+    short.cert = short.issue("x", bytes(31), ca=True)
+    yield "CA with a public key of 31 bytes", form((short.cert,), short.issue("phone", node, networks=net))
+
+
 @test(secs=8)
 def open_hostile(t):
     """An attacker knows the request and encrypts whatever he wants. Everything wrong is refused"""
@@ -299,37 +333,14 @@ def open_hostile(t):
         changed[at] ^= 1
         attempt(f"changed {what}", "other_ca", bytes(changed), False)
     attempt("signature of another CA", "other_ca", sign_content(Authority(), form()), False)
-    # Form.
-    five = [Authority(f"n{i}").cert for i in range(4)] + [ca.cert]
-    for what, plain in (("no CA", form(())), ("five CAs", form(five)), ("no key", form(keys=[])), ("five keys", form(keys=KEY)), ("one key twice", form(keys=[KEY[0]] * 2)),
-                        ("one CA twice", form((ca.cert, ca.cert))), ("count of CAs too high", form(ca_count=2)), ("count of keys too high", form(keys=KEY[:1], config="", key_count=4)),
-                        ("255 CAs", form(ca_count=255)), ("NUL in the configuration", form(config="a\0b")), ("no UTF-8", form(config=b"\xff\xfe")),
-                        ("version 0", form().replace(b"\x02" + len(ca.cert.raw).to_bytes(2, "big"), b"\x00" + len(ca.cert.raw).to_bytes(2, "big"), 1)),
-                        ("version 3", form().replace(b"\x02" + len(ca.cert.raw).to_bytes(2, "big"), b"\x03" + len(ca.cert.raw).to_bytes(2, "big"), 1)),
-                        ("issuer is missing", form((five[0],))), ("wrong order", form((cert,), ca.cert))):
+    for what, plain in wrong_contents(ca, q.hash, q.node, b"bok enroll reply 1"):
         attempt(what, "format", plain)
     for n in range(0, 420, 13):
         attempt(f"content of {n} bytes", "format", signed[:n], False)
-    # Certificates.
-    node, net = q.node, ["10.20.30.7/24"]
-    for what, crt in (("key of another phone", ca.issue("phone", Phone().request.node, networks=net)), ("a CA", ca.issue("phone", node, networks=net, ca=True, issuer=ca.cert.fingerprint)),
-                      ("signature of the reply", ca.issue("phone", node, networks=net, signature=signed[-64:])), ("changed signature", ca.issue("phone", node, networks=net, signature=bytes(64))),
-                      ("longer than the CA", ca.issue("phone", node, end=ca.cert.not_after + 5, networks=net)), ("before the CA", ca.issue("phone", node, ca.cert.not_before - 5, networks=net)),
-                      ("curve P256", ca.issue("phone", node, networks=net, curve=1)), ("no address", ca.issue("phone", node)),
-                      ("bytes behind the fields", ca.issue("phone", node, networks=net, extra=enroll.der(0x89, b"x")))):
-        attempt(f"certificate, {what}", "format", form(crt=crt))
     # Nebula accepts an unknown field inside the details, which signature and fingerprint cover.
-    unknown = ca.issue("phone", node, networks=net, details=enroll.der(0x89, b"x"))
+    unknown = ca.issue("phone", q.node, networks=["10.20.30.7/24"], details=enroll.der(0x89, b"x"))
     r = open_reply(host, phone, seal(q, sign_content(ca, form(crt=unknown))), ca.cert.pem)
     t.equal(r.get("pki", {}).get("cert"), unknown.pem, "a certificate with an unknown field in its details arrives unchanged")
-    changed = enroll.parse_cert(2, unknown.raw.replace(enroll.der(0x89, b"x"), enroll.der(0x89, b"y")))
-    attempt("certificate, changed unknown field", "format", form(crt=changed))
-    padded = Authority(seed=ca.seed, cert=ca.issue(ca.cert.name, ca.public, ca.cert.not_before, ca.cert.not_after, ca=True, extra=enroll.der(0x89, b"x")))
-    t.equal(padded.cert.fingerprint, ca.cert.fingerprint, "precondition: additional bytes do not change the fingerprint")
-    attempt("CA with bytes behind the fields", "format", form((padded.cert,)))
-    short = Authority()
-    short.cert = short.issue("x", bytes(31), ca=True)
-    attempt("CA with a public key of 31 bytes", "format", form((short.cert,), short.issue("phone", node, networks=net)))
     # HPKE.
     attempt("wrong info", "format", form(), info=b"bok enroll reply 1" + bytes(32))
     low = to_text("bokrep", q.hash[:8] + bytes(32) + os.urandom(80))
@@ -637,20 +648,25 @@ def program_template(t):
 
 class Terminal:
     """A program with a terminal of its own, for questions and answers. stdin and stdout can be
-    something else, as with a pipe in a shell."""
+    something else, as with a pipe in a shell. size contains columns and rows of the window."""
 
-    def __init__(self, t, command, cwd, stdin=None, env=None):
+    def __init__(self, t, command, cwd, stdin=None, env=None, size=None):
         self.t, self.text = t, ""
         self.decoder = codecs.getincrementaldecoder("utf-8")("replace")  # a read can end inside a character
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             os.chdir(cwd)
+            if size:
+                termios.tcsetwinsize(0, size[::-1])
             if stdin is not None:
                 r, w = os.pipe()
                 os.write(w, stdin)
                 os.close(w)
                 os.dup2(r, 0)
             os.execvpe(command[0], command, {**os.environ, "TERM": "xterm", **(env or {})})
+
+    def read(self):
+        return self.decoder.decode(os.read(self.fd, 65536))
 
     def until(self, pattern, seconds=20, needed=True):
         """Reads until the text since the last call contains a pattern. Returns that text, or None
@@ -664,7 +680,7 @@ class Terminal:
                 raise Abort(f"the terminal does not show {pattern!r}: {new[-500:]!r}")
             if select.select([self.fd], [], [], 0.2)[0]:
                 try:
-                    new += self.decoder.decode(os.read(self.fd, 65536))
+                    new += self.read()
                 except OSError:  # the program has ended
                     if re.search(pattern, new):
                         break
@@ -691,7 +707,7 @@ class Terminal:
         while time.monotonic() < limit:
             try:
                 if select.select([self.fd], [], [], 0.2)[0]:
-                    self.text += self.decoder.decode(os.read(self.fd, 65536))
+                    self.text += self.read()
             except OSError:
                 break
         try:
@@ -700,7 +716,7 @@ class Terminal:
             pass
         code = os.waitstatus_to_exitcode(os.waitpid(self.pid, 0)[1])
         os.close(self.fd)
-        self.t.outputs.append(("terminal of bok enroll", self.text.encode()))
+        self.t.outputs.append(("terminal", self.text.encode()))
         return code
 
 
@@ -897,15 +913,10 @@ def qr_code(t):
     q = phone.request
     desk.write("small.yml", "bok: {}\nstatic_host_map: {\"10.20.30.10\": [\"192.0.2.10:23817\"]}\nlighthouse: {hosts: [10.20.30.10]}\n")
     desk.write("big.yml", desk.template + "# " + "x" * 3000 + "\n")
-    import fcntl
-    import struct
-    import termios
 
     def draw(template, columns, rows, out):
-        term = Terminal(t, ["sh", "-c", "read x; exec \"$@\"", "sh", t.bok, *desk.arguments(q.text, "-qr", "-name", "phone", "-check", q.code,
-                        "-template", template, out=out)], desk.dir)
-        fcntl.ioctl(term.fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
-        term.type("\n")
+        term = Terminal(t, [t.bok, *desk.arguments(q.text, "-qr", "-name", "phone", "-check", q.code, "-template", template, out=out)], desk.dir,
+                        size=(columns, rows))
         t.equal(term.end(), 0, f"exit code, also if the code cannot be shown: {term.text[-200:]!r}")
         phone.open(desk.read(out))
         t.outputs.pop()  # the drawing is the reply itself

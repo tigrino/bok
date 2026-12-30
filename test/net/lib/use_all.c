@@ -44,6 +44,7 @@ int main(void)
 	expect("bok_enroll_request", bok_enroll_request("phone", NULL), "\"request\":\"bokreq1:");
 	expect("bok_enroll_request with a wrong name", bok_enroll_request("", NULL), "\"code\":\"name\"");
 	expect("bok_enroll_open", bok_enroll_open("", "", NULL), "\"code\":\"internal\"");
+	expect("bok_invite_open", bok_invite_open("", 1, NULL, NULL), "\"code\":\"format\"");
 	bok_rebind();
 	bok_stop();
 	bok_stop();

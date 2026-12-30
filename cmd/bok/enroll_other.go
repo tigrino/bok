@@ -10,6 +10,10 @@ func enrollPhone([]string) int {
 	return fail(errors.New("enroll works on Linux only"))
 }
 
+func invitePhone([]string) int {
+	return fail(errors.New("invite works on Linux only"))
+}
+
 func networkCode(string) int {
 	return fail(errors.New("network-code works on Linux only"))
 }

@@ -132,7 +132,7 @@ func TestVectorContent(t *testing.T) {
 	if err != nil || !bytes.Equal(content, want) {
 		t.Fatalf("%x, %v", content, err)
 	}
-	signature, err := vectorAuthority(t).key.Sign(nil, content, signOptions)
+	signature, err := vectorAuthority(t).key.Sign(nil, content, &ed25519.Options{Context: replyLabel})
 	if err != nil || !bytes.Equal(signature, fromHex(t, vectorSignature)) {
 		t.Fatalf("%x, %v", signature, err)
 	}
