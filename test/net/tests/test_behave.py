@@ -244,7 +244,7 @@ def names_like_keys(t):
     sh("mount -t tmpfs -o mode=755 tmpfs /etc && echo '192.0.2.10 bok1' >/etc/hosts")
     group = "aB3" + "x/Y+z" * 8
     r = t.run(t.bok_cert, "sign", "-ca-crt", f"{t.pki}/ca.crt", "-ca-key", f"{t.pki}/ca.key", "-name", "bok1:abc", "-networks",
-              "10.99.0.1/24", "-groups", f"{group},bok1:4x", "-out-crt", t.path("a.crt"), "-out-key", t.path("a.key"))
+              "10.20.30.1/24", "-groups", f"{group},bok1:4x", "-out-crt", t.path("a.crt"), "-out-key", t.path("a.key"))
     t.need(r.returncode == 0, f"a certificate with such names: {r.err}")
     lab.A.config["pki"].update(cert=t.path("a.crt"), key=t.path("a.key"))
     lab.L.config["listen"]["port"] = 4000
@@ -277,11 +277,11 @@ def many_dns_addresses(t):
     nodes = (lab.A, lab.C)
     for n in nodes:
         n.sh("sh -c 'ip route add 198.51.100.0/24 dev e0; ip route add 203.0.113.0/24 dev e0'")
-        n.config["static_host_map"].update({"10.99.0.77": [f"many.example.com:{PORT}"], "10.99.0.78": [f"few.example.com:{PORT}"]})
+        n.config["static_host_map"].update({"10.20.30.77": [f"many.example.com:{PORT}"], "10.20.30.78": [f"few.example.com:{PORT}"]})
     lab.A.config["static_map"] = {"cadence": "1s"}  # the library allows 10 s at least
     lab.start()
     time.sleep(1)
-    pings = [n.ping_background(x, 9, 0.5) for x in ("10.99.0.77", "10.99.0.78") for n in nodes]
+    pings = [n.ping_background(x, 9, 0.5) for x in ("10.20.30.77", "10.20.30.78") for n in nodes]
     [p.join() for p in pings]
     t.note(queries=asked.count("many.example.com"))
     t.check(asked.count("many.example.com") >= 6, f"precondition: the name was looked up often: {asked.count('many.example.com')}")
@@ -549,4 +549,4 @@ def long_run(t):
     t.check(longest < 1, f"pause of {longest:.1f} s")
     t.check(nonces[-1] < opened, f"nonces expire: {nonces[-1]} of {opened} are left")
     t.check(memory[-1] < memory[1] + 15, f"memory: {memory[1]:.0f} to {memory[-1]:.0f} MiB")
-    t.equal(lab.A.grep("Handshake message sent.*10.99.0.2")[1:], [], "repeated handshakes")
+    t.equal(lab.A.grep("Handshake message sent.*10.20.30.2")[1:], [], "repeated handshakes")

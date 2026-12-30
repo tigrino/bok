@@ -119,7 +119,7 @@ func newTestNode(t *testing.T) *testNode {
 	}
 	details.Name, details.IsCA = "node", false
 	details.PublicKey = private.PublicKey().Bytes()
-	details.Networks = []netip.Prefix{netip.MustParsePrefix("10.99.0.1/24")}
+	details.Networks = []netip.Prefix{netip.MustParsePrefix("10.20.30.1/24")}
 	own, err := details.Sign(ca, details.Curve, caPrivate)
 	if err != nil {
 		t.Fatal(err)
@@ -354,7 +354,7 @@ func TestNoKeyInOutput(t *testing.T) {
 
 	// Nebula splits addresses at the colon and quotes the rest.
 	for _, c := range []string{
-		"static_host_map: {10.99.0.2: ['KEY']}",
+		"static_host_map: {10.20.30.2: ['KEY']}",
 		"stats: {type: graphite, host: 'KEY', interval: 1s}",
 		"lighthouse: {hosts: ['KEY']}",
 	} {
@@ -449,8 +449,8 @@ func TestWarnings(t *testing.T) {
 		"never":                     {listen: "port: 1, send_recv_error: never, accept_recv_error: never", want: []string{send, accept}},
 		"private":                   {listen: "port: 1, send_recv_error: private, accept_recv_error: private", want: []string{send, accept}},
 		"false":                     {listen: "port: 1, send_recv_error: false, accept_recv_error: 'no'", want: []string{send, accept}},
-		"static addresses":          {listen: "port: 1", others: `static_host_map: {10.99.0.2: ["203.0.113.10:4000", "[2001:db8::10]:4000"], 10.99.0.3: "203.0.113.11:4000"}`},
-		"static name":               {listen: "port: 1", others: `static_host_map: {10.99.0.2: ["203.0.113.10:4000", "localhost:4000"]}`, want: []string{names}},
+		"static addresses":          {listen: "port: 1", others: `static_host_map: {10.20.30.2: ["203.0.113.10:4000", "[2001:db8::10]:4000"], 10.20.30.3: "203.0.113.11:4000"}`},
+		"static name":               {listen: "port: 1", others: `static_host_map: {10.20.30.2: ["203.0.113.10:4000", "localhost:4000"]}`, want: []string{names}},
 		"like always":               {listen: "port: 1, send_recv_error: true, accept_recv_error: other"},
 	} {
 		t.Run(name, func(t *testing.T) {

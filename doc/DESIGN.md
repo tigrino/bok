@@ -1879,10 +1879,10 @@ enrolment.
 ```json
 {
   "certificate": {"name": "phone", "not_before": "2026-12-01T00:00:00Z", "not_after": "2027-12-01T00:00:00Z"},
-  "networks": ["10.99.0.7/24"],
+  "networks": ["10.20.30.7/24"],
   "unsafe_routes": [{"route": "192.0.2.0/24"}],
   "mtu": 1300,
-  "dns": {"servers": ["10.99.0.1"], "search_domains": ["example.com"], "match_domains": ["example.com"]},
+  "dns": {"servers": ["10.20.30.1"], "search_domains": ["example.com"], "match_domains": ["example.com"]},
   "warnings": ["bok.key_file is ignored, the keys are passed separately"]
 }
 ```
@@ -1922,8 +1922,8 @@ otherwise:
   "log_dropped": 0,
   "bok": {"version": "0.2.0 (nebula 1.12.0)", "keys": [], "public_addrs": [], "counters": {}},
   "peers": [
-    {"name": "lighthouse", "vpn_addrs": ["10.99.0.1"], "remote": "203.0.113.10:23817", "relays": [], "pending": false, "lighthouse": true},
-    {"name": null, "vpn_addrs": ["10.99.0.2"], "remote": null, "relays": ["10.99.0.1"], "pending": true, "lighthouse": false}
+    {"name": "lighthouse", "vpn_addrs": ["10.20.30.1"], "remote": "203.0.113.10:23817", "relays": [], "pending": false, "lighthouse": true},
+    {"name": null, "vpn_addrs": ["10.20.30.2"], "remote": null, "relays": ["10.20.30.1"], "pending": true, "lighthouse": false}
   ]
 }
 ```
@@ -1940,7 +1940,7 @@ otherwise:
   not `running`.
 - `peers` is empty if `state` is not `running`. It contains the tunnels, then with `pending` true
   the handshakes in progress, each sorted by the first VPN address as a number, so that
-  10.99.0.2 comes before 10.99.0.10. The same peer can appear in
+  10.20.30.2 comes before 10.20.30.10. The same peer can appear in
   both groups. A tunnel under several addresses appears once.
 - `name` comes from the certificate and is null while the handshake is in progress. `remote` is
   null without a direct address. `relays` are the relays through which the peer is reached.
@@ -2579,9 +2579,9 @@ before step 9.
 **Dialogue**
 
 ```
-$ bok enroll -networks 10.99.0.7/24 -groups phones -template phone.yml -out phone.reply request.txt
+$ bok enroll -networks 10.20.30.7/24 -groups phones -template phone.yml -out phone.reply request.txt
 Name:      "phone"
-Networks:  10.99.0.7/24
+Networks:  10.20.30.7/24
 Groups:    "phones"
 Valid:     2026-12-29 20:55 UTC to 2027-12-29 21:00 UTC
 Keys:      5f0e6d7c8b9a
@@ -2866,34 +2866,34 @@ its fingerprint
   8d707494dcbe65c4b2534df3fbc4158c91d38611b58038021d1bd8a7c03a835d
 code of the CA
   7W2T-K3N7-R1QP-EB95
-certificate: version 2, phone, 10.99.0.7/24, group phones, 1767225600 to 2082758399
-  3081aea048800570686f6e65a10704050a63000718a3080c0670686f6e657385046955b90086047c245eff87
+certificate: version 2, phone, 10.20.30.7/24, group phones, 1767225600 to 2082758399
+  3081aea048800570686f6e65a10704050a141e0718a3080c0670686f6e657385046955b90086047c245eff87
   208d707494dcbe65c4b2534df3fbc4158c91d38611b58038021d1bd8a7c03a835d82208f40c5adb68f25624a
-  e5b214ea767a6ec94d829d3d7b5e1ad1ba6f3e2138285f8340a0dbf6ce40e7377956be8d61e50ccc54f25a2a
-  edc2bce0a40b507c6916ccdd4172ea5615f167de7d17f130641ffbf7026171cb8c38b0d77a678a09d110a021
-  03
+  e5b214ea767a6ec94d829d3d7b5e1ad1ba6f3e2138285f8340eab07a3c6d66d60dcbb9ffe97e2efd2d92f914
+  50cae0801864f652cf031dc30aa1b2eada44cd16d7f984dc15aa167bab688ee6014932d1a3a13ee61c671e05
+  01
 signed content
   3b0e567f6f29bedc806ccb6be9a26c96ee35ffa6822987baa42392d35f10106c6b34498001020085308182a0
   1c800b6578616d706c652d6e65748401ff85046955b90086047c245f0082202543b92ff1095511476adc8369
   db6ddc933665a11978dda1404ee1066ca9559d8340a62f60624c87ea5340a03a817ada5dc9b83dc41ac21cce
   9b182e1f49760eaa03205d7c323f489ab1322db063d06788c6277cd1c5397eb74ecbd4588e6adbe8040200b1
-  3081aea048800570686f6e65a10704050a63000718a3080c0670686f6e657385046955b90086047c245eff87
+  3081aea048800570686f6e65a10704050a141e0718a3080c0670686f6e657385046955b90086047c245eff87
   208d707494dcbe65c4b2534df3fbc4158c91d38611b58038021d1bd8a7c03a835d82208f40c5adb68f25624a
-  e5b214ea767a6ec94d829d3d7b5e1ad1ba6f3e2138285f8340a0dbf6ce40e7377956be8d61e50ccc54f25a2a
-  edc2bce0a40b507c6916ccdd4172ea5615f167de7d17f130641ffbf7026171cb8c38b0d77a678a09d110a021
-  0301808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f626f6b3a207b7d0a
+  e5b214ea767a6ec94d829d3d7b5e1ad1ba6f3e2138285f8340eab07a3c6d66d60dcbb9ffe97e2efd2d92f914
+  50cae0801864f652cf031dc30aa1b2eada44cd16d7f984dc15aa167bab688ee6014932d1a3a13ee61c671e05
+  0101808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f626f6b3a207b7d0a
 signature
-  c73205d97e247e6f6d17225bf5f19be3c204e0df97ed7268fc29856e487eaf0ed6824353340288a7f48624a4
-  bde202aa78936e3a1bd0c2b9f8c168f50af95309
+  1fa19091965f52eeefa8718b2723f1e6a9729fa71513070c5e35aa1b37c75ccac735a67d3559126ab95ac014
+  503edf0a84a4722e6835a0439aeded12dfe8b202
 reply
   bokrep1:Ow5Wf28pvtxnXdV07XeJMQs9LnaB83kLRmx3OxUh_s82V3lYNx6lLzWJkZPzh5TvBOuUk8BAUZTPeSUz
   dqVf7pjG9suVC-fwWCNx_r52S_unDtzbmbVoHfaTklXcnZW6IIjqQFtT4HOyuV-HkAXiwKQoSVfqp3JYpknv9H3N
   dvGVH8A0u2pIuGW6MC086oeh8wO635O32iQSUzfXz2Y44F7MCAuF7cg_O-rRdjIYpmclpCoP0dyqLMJ73H3UAgE1
-  C1JyOrINpccj_KZA6cbEkBhJVdw9hnx0CKd72iG3G9wpHAp4Jckw-ROpjl1PuUIepiB3ku5QzSrkVr9wNdqcp3Eo
+  C1JyOrINpccj_KZA6cbEkBhJVdw9hnx0CKd72iG3G9wpHAp4Jckw-RPekF1PuUIepiB3ku5QzSrkVr9wNdqcp3Eo
   rCtJCzM4cpFbnMXp6eK66T7hHFBpJ9P1Z-pCZ_7h9JXD7eHT09PAmIhP_a1DJ9vZ8dGazLkrc3gz78ArdxLE9HwG
-  _6YY81pqT3Jr4XpLXQZ0V9haKTtg3sm_Cl4vrPiflu6FHTNfSbN8XT3y2YS7XDeW_lgr4LbWJir76jQAErcsQFZ-
-  0apDGVy2fjvmZg7zFhuTFwTeT3MXl8-mgBdVv-9xE3bzu90ZCENSBf5uMFwDhz5x1ch1tHYriY-hX1wbaGr2jtl9
-  nGPJsbnQEhxhH97Ls9JKe6iywXBW-LlLjRW9o7gasQ_S_UcXQ3uZukQ6qxAMZj5LjdczHurLUvVVzQ
+  _6YY81ogJP6ZzPuqKZtzJVDBCwoZvmqBt1ZzzETwMMAjCOJBAmAk4fJHc0wRskJ6j-3GbB_f2Qd2m7YGy3GYr5sJ
+  b45BGVy2fjvmZg7zFhuTFwTeT3MXl8-mgBdVv-9xE3bzu90ZCENSBf5uMFzbFKs5PbNZNfSU2l9zjTYeAxyJ9luD
+  6QdrrZalbaWS2898VvxLIDJ_jKyySFSXULVBlKQOwuqwByU7xpxMq6UxPMPzaUTQt-5AOlmTS2eZoQ
 ```
 
 `Open` with this state, this reply and the CA must return these values. Go's `crypto/hpke`

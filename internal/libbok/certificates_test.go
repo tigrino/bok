@@ -150,5 +150,5 @@ func TestTwoVersions(t *testing.T) {
 	fails(sign(request{version: cert.Version1, keys: keys, to: -hour / 4})+v2, "cert_expired", "pki.cert: ")
 	const apart = "pki.cert: the certificates of the two versions do not belong together"
 	fails(sign(request{version: cert.Version1})+v2, "cert", apart)
-	fails(sign(request{version: cert.Version1, keys: keys, network: "10.99.0.8/24"})+v2, "cert", apart)
+	fails(sign(request{version: cert.Version1, keys: keys, network: "10.20.30.8/24"})+v2, "cert", apart)
 }

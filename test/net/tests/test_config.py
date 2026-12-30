@@ -13,8 +13,8 @@ from values import CADENCE, ROUTINES, ROWS, TX_QUEUE
 
 HEAD = """\
 pki: {{ca: {0}/ca.crt, cert: {0}/node-alpha.crt, key: {0}/node-alpha.key}}
-static_host_map: {{"10.99.0.10": ["192.0.2.10:23817"]}}
-lighthouse: {{am_lighthouse: false, hosts: ["10.99.0.10"]}}
+static_host_map: {{"10.20.30.10": ["192.0.2.10:23817"]}}
+lighthouse: {{am_lighthouse: false, hosts: ["10.20.30.10"]}}
 listen: {{host: 0.0.0.0, port: 23817}}
 tun: {{disabled: true}}
 firewall: {{outbound: [{{port: any, proto: any, host: any}}], inbound: [{{port: any, proto: any, host: any}}]}}
@@ -434,8 +434,8 @@ def in_every_option(base, secret):
     for option in SPLIT:
         for value in (secret, [secret], {secret: secret}, {secret: True}, [{"route": secret, "via": secret, "mtu": 1300}], [rule],
                       [{**rule, "port": "1", "proto": secret}], [{**rule, "port": "1", "host": "any", "cidr": secret}], {"interfaces": {secret: True}},
-                      f"{secret}:4242", [f"{secret}:4242", f"192.0.2.1/{secret}"], {"10.99.0.77": [secret]}, {"10.99.0.77": [f"{secret}:5"]},
-                      {"10.99.0.0/24": [{"mask": secret, "port": 5}]}):
+                      f"{secret}:4242", [f"{secret}:4242", f"192.0.2.1/{secret}"], {"10.20.30.77": [secret]}, {"10.20.30.77": [f"{secret}:5"]},
+                      {"10.20.30.0/24": [{"mask": secret, "port": 5}]}):
             if option == "local_api.control.group" and value != secret:
                 continue
             # Behind a slash, a key without = is not recognised as a word of 43 characters (section 4.4).
@@ -523,7 +523,7 @@ def nothing_else_hidden(t):
             if os.path.exists(t.path(f)):
                 os.unlink(t.path(f))
         r = t.run(t.bok_cert, "sign", "-ca-crt", f"{t.pki}/ca.crt", "-ca-key", f"{t.pki}/ca.key", "-name", "n" * (n + 1),
-                  "-networks", "10.99.0.1/24", "-out-crt", t.path("x.crt"), "-out-key", t.path("x.key"))
+                  "-networks", "10.20.30.1/24", "-out-crt", t.path("x.crt"), "-out-key", t.path("x.key"))
         t.need(r.returncode == 0, f"bok-cert sign: {r.err}")
         with open(t.path("x.crt")) as f:
             pem = f.read().strip()
@@ -554,7 +554,7 @@ def repr_yaml(text):
 def refused_values(t):
     """Values that would end the node are errors at the start, the nearest sensible ones are accepted"""
     c = Checker(t)
-    names = {"10.99.0.10": ["node.example.com:23817"]}
+    names = {"10.20.30.10": ["node.example.com:23817"]}
     base = base_config(pki={"ca": f"{t.pki}/ca.crt", "cert": f"{t.pki}/node-alpha.crt", "key": f"{t.pki}/node-alpha.key"},
                        tun={"disabled": True}, bok={"key_file": c.keys})
 
@@ -686,7 +686,7 @@ def warnings(t):
         t.equal(len(lines), len(expected), f"{what}, number of warnings: {lines}")
     h = c.head
     case("no reason", h)
-    lh = h.replace("am_lighthouse: false, hosts: [\"10.99.0.10\"]", "am_lighthouse: true")
+    lh = h.replace("am_lighthouse: false, hosts: [\"10.20.30.10\"]", "am_lighthouse: true")
     case("lighthouse", lh, "public")
     case("lighthouse with public_addrs", lh, bok=KEYED + "  public_addrs: [192.0.2.1]\n")
     case("relay", h + "relay: {am_relay: true}\n", "public")

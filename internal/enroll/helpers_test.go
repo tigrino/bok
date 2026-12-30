@@ -16,7 +16,7 @@ import (
 	"github.com/tigrino/bok/internal/codec"
 )
 
-const testConfig = "static_host_map:\n  \"10.99.0.1\": [\"203.0.113.10:23817\"]\nbok: {}\n"
+const testConfig = "static_host_map:\n  \"10.20.30.1\": [\"203.0.113.10:23817\"]\nbok: {}\n"
 
 var testVersions = map[string]cert.Version{"version 1": cert.Version1, "version 2": cert.Version2}
 
@@ -143,7 +143,7 @@ func (a authority) issue(tb testing.TB, nodeKey [32]byte, change func(*cert.TBSC
 	tbs := &cert.TBSCertificate{
 		Version:   a.Version(),
 		Name:      "phone",
-		Networks:  []netip.Prefix{netip.MustParsePrefix("10.99.0.7/24")},
+		Networks:  []netip.Prefix{netip.MustParsePrefix("10.20.30.7/24")},
 		Groups:    []string{"phones", "staff"},
 		NotBefore: a.NotBefore(),
 		NotAfter:  a.NotAfter().Add(-time.Second),

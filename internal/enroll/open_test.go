@@ -241,7 +241,7 @@ func p256Certificate(tb testing.TB, ca authority) cert.Certificate {
 	}
 	c, err := (&cert.TBSCertificate{
 		Version: ca.Version(), Name: "phone", Curve: cert.Curve_P256, PublicKey: public,
-		Networks:  []netip.Prefix{netip.MustParsePrefix("10.99.0.7/24")},
+		Networks:  []netip.Prefix{netip.MustParsePrefix("10.20.30.7/24")},
 		NotBefore: ca.NotBefore(), NotAfter: ca.NotAfter(),
 	}).SignWith(ca.Certificate, cert.Curve_P256, func(b []byte) ([]byte, error) {
 		sum := sha256.Sum256(b)
@@ -448,7 +448,7 @@ func TestRoundTrip(t *testing.T) {
 	for name, version := range testVersions {
 		t.Run(name, func(t *testing.T) {
 			ca := newAuthority(t, version, func(tbs *cert.TBSCertificate) {
-				tbs.Networks = []netip.Prefix{netip.MustParsePrefix("10.99.0.0/16")}
+				tbs.Networks = []netip.Prefix{netip.MustParsePrefix("10.20.0.0/16")}
 				tbs.Groups = []string{"phones", "staff", "servers"}
 			})
 			r, state, err := NewRequest("\u0422\u0435\u043b\u0435\u0444\u043e\u043d 1", "")

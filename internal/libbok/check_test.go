@@ -48,7 +48,7 @@ func TestCheckResult(t *testing.T) {
 	if got.Certificate.Name != "phone" || !got.Certificate.NotAfter.After(time.Now()) || !got.Certificate.NotBefore.Before(time.Now()) {
 		t.Errorf("certificate: %+v", got.Certificate)
 	}
-	if !slices.Equal(got.Networks, []string{"10.99.0.7/24"}) || got.MTU != 1300 || got.DNS != nil {
+	if !slices.Equal(got.Networks, []string{"10.20.30.7/24"}) || got.MTU != 1300 || got.DNS != nil {
 		t.Errorf("%+v", got)
 	}
 	// Lists are never null.
@@ -62,10 +62,10 @@ func TestCheckResult(t *testing.T) {
 		}
 	}
 	got = checkOK(t, id, with("tun", `{unsafe_routes: [
-		{route: 192.0.2.0/24, via: 10.99.0.1},
-		{route: 198.51.100.7/24, via: 10.99.0.1, install: true},
-		{route: 203.0.113.0/24, via: 10.99.0.1, install: false},
-		{route: "2001:db8::/32", via: [{gateway: 10.99.0.1}, {gateway: 10.99.0.2, weight: 3}], install: "1"}]}`))
+		{route: 192.0.2.0/24, via: 10.20.30.1},
+		{route: 198.51.100.7/24, via: 10.20.30.1, install: true},
+		{route: 203.0.113.0/24, via: 10.20.30.1, install: false},
+		{route: "2001:db8::/32", via: [{gateway: 10.20.30.1}, {gateway: 10.20.30.2, weight: 3}], install: "1"}]}`))
 	var routes []string
 	for _, r := range got.UnsafeRoutes {
 		routes = append(routes, r.Route)
@@ -78,9 +78,9 @@ func TestCheckResult(t *testing.T) {
 func TestCheckDNS(t *testing.T) {
 	id := newIdentity(t)
 	for config, want := range map[string][3][]string{
-		`{enabled: true, nameservers: [10.99.0.1], search_domains: [example.com]}`:                        {{"10.99.0.1"}, {"example.com"}, {"example.com"}},
-		`{enabled: yes, nameservers: [10.99.0.1], search_domains: [example.com], match_domains: []}`:      {{"10.99.0.1"}, {"example.com"}, {}},
-		`{enabled: true, nameservers: [10.99.0.1, "2001:db8::1"], match_domains: [a.example, b.example]}`: {{"10.99.0.1", "2001:db8::1"}, {}, {"a.example", "b.example"}},
+		`{enabled: true, nameservers: [10.20.30.1], search_domains: [example.com]}`:                        {{"10.20.30.1"}, {"example.com"}, {"example.com"}},
+		`{enabled: yes, nameservers: [10.20.30.1], search_domains: [example.com], match_domains: []}`:      {{"10.20.30.1"}, {"example.com"}, {}},
+		`{enabled: true, nameservers: [10.20.30.1, "2001:db8::1"], match_domains: [a.example, b.example]}`: {{"10.20.30.1", "2001:db8::1"}, {}, {"a.example", "b.example"}},
 	} {
 		got := checkOK(t, id, with("dns", config)).DNS
 		if got == nil || !reflect.DeepEqual([3][]string{got.Servers, got.SearchDomains, got.MatchDomains}, want) {
@@ -115,20 +115,20 @@ func TestConfigErrors(t *testing.T) {
 		"bok: {public_addrs: [203.0.113.10]}\na: {b: 1, b: 2}": "config:2: b: repeats the name in line 2",
 		with("bok", "{public_addrs: [203.0.113.10]}"):          "config:1: bok.public_addrs: entry 1 has no port and listen.port is 0",
 
-		with("listen", "{host: vpn.example.com}"):                               "listen.host: must be an address, not a name",
-		with("listen", `{host: ""}`):                                            "listen.host: must be an address, not a name",
-		with("lighthouse", `{advertise_addrs: ["192.0.2.1:1", "a:1"]}`):         "lighthouse.advertise_addrs: entry 2 is not address:port",
-		with("lighthouse", `{advertise_addrs: ["192.0.2.1"]}`):                  "lighthouse.advertise_addrs: entry 1 is not address:port",
-		with("lighthouse", `{advertise_addrs: ["192.0.2.1:70000"]}`):            "lighthouse.advertise_addrs: entry 1 is not address:port",
-		with("tun", "{mtu: 575}"):                                               "tun.mtu: must be at least 576",
-		with("tun", "{mtu: -1}"):                                                "tun.mtu: must be at least 576",
-		with("counters", "{try_promote: 0}"):                                    "counters.try_promote: must not be 0",
-		with("lighthouse", "{interval: -1}"):                                    "lighthouse.interval: must be between 0 and 9223372036",
-		with("logging", "{level: loud}"):                                        `not a valid logging level: "loud"`,
-		with("logging", "{format: xml}"):                                        "unknown log format `xml`",
-		with("tun", "{unsafe_routes: 1}"):                                       "Could not parse tun.unsafe_routes: tun.unsafe_routes is not an array",
-		with("tun", "{unsafe_routes: [{route: 10.99.0.0/25, via: 10.99.0.1}]}"): "Could not parse tun.unsafe_routes: entry 1.route",
-		with("tun", "{routes: [{mtu: 1300, route: 192.0.2.0/24}]}"):             "Could not parse tun.routes: entry 1.route",
+		with("listen", "{host: vpn.example.com}"):                                 "listen.host: must be an address, not a name",
+		with("listen", `{host: ""}`):                                              "listen.host: must be an address, not a name",
+		with("lighthouse", `{advertise_addrs: ["192.0.2.1:1", "a:1"]}`):           "lighthouse.advertise_addrs: entry 2 is not address:port",
+		with("lighthouse", `{advertise_addrs: ["192.0.2.1"]}`):                    "lighthouse.advertise_addrs: entry 1 is not address:port",
+		with("lighthouse", `{advertise_addrs: ["192.0.2.1:70000"]}`):              "lighthouse.advertise_addrs: entry 1 is not address:port",
+		with("tun", "{mtu: 575}"):                                                 "tun.mtu: must be at least 576",
+		with("tun", "{mtu: -1}"):                                                  "tun.mtu: must be at least 576",
+		with("counters", "{try_promote: 0}"):                                      "counters.try_promote: must not be 0",
+		with("lighthouse", "{interval: -1}"):                                      "lighthouse.interval: must be between 0 and 9223372036",
+		with("logging", "{level: loud}"):                                          `not a valid logging level: "loud"`,
+		with("logging", "{format: xml}"):                                          "unknown log format `xml`",
+		with("tun", "{unsafe_routes: 1}"):                                         "Could not parse tun.unsafe_routes: tun.unsafe_routes is not an array",
+		with("tun", "{unsafe_routes: [{route: 10.20.30.0/25, via: 10.20.30.1}]}"): "Could not parse tun.unsafe_routes: entry 1.route",
+		with("tun", "{routes: [{mtu: 1300, route: 192.0.2.0/24}]}"):               "Could not parse tun.routes: entry 1.route",
 	} {
 		checkFails(t, config, newNetworkKey(), id.pki(), "config", want)
 	}
@@ -174,7 +174,7 @@ func TestFirstError(t *testing.T) {
 func TestGatewayWeights(t *testing.T) {
 	n := newTestNode(t, hooks{})
 	n.config = with("tun", `{unsafe_routes: [{route: 192.0.2.0/24, via: [
-		{gateway: 10.99.0.1, weight: 2147483647}, {gateway: 10.99.0.2, weight: 2147483647}, {gateway: 10.99.0.3, weight: 2}]}]}`)
+		{gateway: 10.20.30.1, weight: 2147483647}, {gateway: 10.20.30.2, weight: 2147483647}, {gateway: 10.20.30.3, weight: 2}]}]}`)
 	if strconv.IntSize == 64 {
 		n.mustStart()
 		return
@@ -293,7 +293,7 @@ func TestIgnoredEverywhere(t *testing.T) {
 
 // TestCheckComputerCalledBok1: an address like bok1:4000 looks like the beginning of a key.
 func TestCheckComputerCalledBok1(t *testing.T) {
-	checkOK(t, newIdentity(t), with("static_host_map", `{10.99.0.1: ["bok1:4000", "vpn-bok1:4000"]}`))
+	checkOK(t, newIdentity(t), with("static_host_map", `{10.20.30.1: ["bok1:4000", "vpn-bok1:4000"]}`))
 }
 
 // TestHeader keeps the number of the interface in one step with the header.

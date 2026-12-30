@@ -318,7 +318,7 @@ def capabilities(t):
     for n, want in ((lab.L, 1 << 12), (lab.A, 0)):
         with open(f"/proc/{n.pid}/status") as f:
             t.equal(int(re.search(r"CapEff:\s+(\w+)", f.read())[1], 16), want, f"capabilities of {n.name}")
-    t.check(t.wait(lambda: "10.99.0.10" in lab.A.ctl("list-hostmap", "-json").out, 6, "tunnel to the lighthouse"), "connected")
+    t.check(t.wait(lambda: "10.20.30.10" in lab.A.ctl("list-hostmap", "-json").out, 6, "tunnel to the lighthouse"), "connected")
 
 
 @test(secs=6)
@@ -383,7 +383,7 @@ def certificates(t):
     lengths = set()
     for size in range(1, 49):
         r = t.run(t.bok_cert, "sign", "-ca-crt", f"{t.pki}/ca.crt", "-ca-key", f"{t.pki}/ca.key", "-name", "n" * size,
-                  "-networks", "10.99.0.1/24", "-out-crt", t.path(f"{size}.crt"), "-out-key", t.path(f"{size}.key"))
+                  "-networks", "10.20.30.1/24", "-out-crt", t.path(f"{size}.crt"), "-out-key", t.path(f"{size}.key"))
         t.need(r.returncode == 0, f"bok-cert sign: {r.err}")
         with open(t.path(f"{size}.crt")) as f:
             pem = f.read().strip()
@@ -413,7 +413,7 @@ def controls(output):
 def control_characters(t):
     """The name of a hostile peer cannot send commands to the terminal of an administrator"""
     r = t.run(t.bok_cert, "sign", "-ca-crt", f"{t.pki}/ca.crt", "-ca-key", f"{t.pki}/ca.key", "-name", HOSTILE,
-              "-networks", "10.99.0.1/24", "-out-crt", t.path("h.crt"), "-out-key", t.path("h.key"))
+              "-networks", "10.20.30.1/24", "-out-crt", t.path("h.crt"), "-out-key", t.path("h.key"))
     t.need(r.returncode == 0, f"a certificate with such a name: {r.err}")
     lab = Lab(t, "LA")
     lab.A.config["pki"].update(cert=t.path("h.crt"), key=t.path("h.key"))

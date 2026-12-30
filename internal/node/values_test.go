@@ -15,8 +15,8 @@ import (
 type values = map[string]any
 
 var (
-	withName    = values{"10.99.0.2": []any{"localhost:4000"}}
-	withAddress = values{"10.99.0.2": []any{"203.0.113.10:4000"}}
+	withName    = values{"10.20.30.2": []any{"localhost:4000"}}
+	withAddress = values{"10.20.30.2": []any{"203.0.113.10:4000"}}
 )
 
 func prometheus(more values) values {

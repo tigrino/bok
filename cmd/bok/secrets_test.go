@@ -97,7 +97,7 @@ func TestMisplacedKeys(t *testing.T) {
 func TestComputerCalledBok1(t *testing.T) {
 	n := newTestNode(t)
 	n.writeKeys(1)
-	config := n.section("") + n.base("port: 0", n.ownSocket()) + "static_host_map: {10.99.0.1: ['bok1:4000', 'vpn-bok1:4000']}\n"
+	config := n.section("") + n.base("port: 0", n.ownSocket()) + "static_host_map: {10.20.30.1: ['bok1:4000', 'vpn-bok1:4000']}\n"
 	n.write("config.yml", config+"stats: {type: prometheus, listen: 'bok1:9090', path: /metrics, interval: 10s}\n")
 	stdout, stderr, code := bok(t, "-test", "-config", n.config)
 	if code != 0 || stderr != "" {

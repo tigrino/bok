@@ -117,30 +117,30 @@ def peers(t):
     """Peers in bok_status: lighthouse, relayed, pending, order, and a hostile name"""
     lab = Lab(t, "LARB", isolated="AB", library="A")
     hostile = "b\x1b[2J\u009b31m\x7f\"\\"
-    r = t.run(t.bok_cert, "sign", "-ca-crt", f"{t.pki}/ca.crt", "-ca-key", f"{t.pki}/ca.key", "-name", hostile, "-networks", "10.99.0.2/24",
+    r = t.run(t.bok_cert, "sign", "-ca-crt", f"{t.pki}/ca.crt", "-ca-key", f"{t.pki}/ca.key", "-name", hostile, "-networks", "10.20.30.2/24",
               "-out-crt", t.path("h.crt"), "-out-key", t.path("h.key"))
     t.need(r.returncode == 0, f"a certificate with a hostile name: {r.err}")
     lab.B.config["pki"].update(cert=t.path("h.crt"), key=t.path("h.key"))
     lab.start()
     t.need(lab.connected(lab.A, lab.B), "the nodes reach each other through the relay")
     # An address that no node has, so the handshake stays in progress.
-    ping = lab.A.ping_background("10.99.0.77", 8, 0.3)
+    ping = lab.A.ping_background("10.20.30.77", 8, 0.3)
     found = t.wait(lambda: next((s for s in [lab.A.peers()] if any(p["pending"] for p in s)), None), 8, "a pending handshake is listed")
     t.need(found, "a pending handshake is listed")
     fields = {"name", "vpn_addrs", "remote", "relays", "pending", "lighthouse"}
     t.check(all(set(p) == fields for p in found), f"exact fields: {[sorted(p) for p in found]}")
     done = [p for p in found if not p["pending"]]
-    t.equal([p["vpn_addrs"] for p in done], [["10.99.0.2"], ["10.99.0.3"], ["10.99.0.10"]], "tunnels, sorted by address")
+    t.equal([p["vpn_addrs"] for p in done], [["10.20.30.2"], ["10.20.30.3"], ["10.20.30.10"]], "tunnels, sorted by address")
     t.equal([p["pending"] for p in found], sorted(p["pending"] for p in found), "tunnels before pending handshakes")
     by = {p["vpn_addrs"][0]: p for p in found}
-    t.equal(by["10.99.0.10"], {"name": "node-lighthouse", "vpn_addrs": ["10.99.0.10"], "remote": f"{lab.L.addr}:{PORT}", "relays": [],
+    t.equal(by["10.20.30.10"], {"name": "node-lighthouse", "vpn_addrs": ["10.20.30.10"], "remote": f"{lab.L.addr}:{PORT}", "relays": [],
                                "pending": False, "lighthouse": True}, "the lighthouse")
-    t.equal({k: v for k, v in by["10.99.0.2"].items() if k != "name"}, {"vpn_addrs": ["10.99.0.2"], "remote": None, "relays": ["10.99.0.3"],
+    t.equal({k: v for k, v in by["10.20.30.2"].items() if k != "name"}, {"vpn_addrs": ["10.20.30.2"], "remote": None, "relays": ["10.20.30.3"],
             "pending": False, "lighthouse": False}, "a relayed peer")
-    name = by["10.99.0.2"]["name"]
+    name = by["10.20.30.2"]["name"]
     t.equal(controls(name.encode()), [], f"control characters in the name {name!r}")
     t.check("\ufffd" in name and name.endswith('"\\'), f"they are replaced, and nothing else: {name!r}")
-    t.equal(by.get("10.99.0.77"), {"name": None, "vpn_addrs": ["10.99.0.77"], "remote": None, "relays": [], "pending": True,
+    t.equal(by.get("10.20.30.77"), {"name": None, "vpn_addrs": ["10.20.30.77"], "remote": None, "relays": [], "pending": True,
                                    "lighthouse": False}, "a handshake in progress")
     ping.join()
 
@@ -483,8 +483,8 @@ def reload_applies(t):
     n.host.call("bok_stop")
     t.equal(n.host.status()["restart_required"], False, "restart_required after the stop")
     # The app has to create a new device for these, until the options are as they were.
-    route = [{"route": "192.0.2.0/24", "via": "10.99.0.10"}]
-    dns = {"enabled": True, "nameservers": ["10.99.0.10"], "search_domains": ["example.com"]}
+    route = [{"route": "192.0.2.0/24", "via": "10.20.30.10"}]
+    dns = {"enabled": True, "nameservers": ["10.20.30.10"], "search_domains": ["example.com"]}
     start, _ = begin(n)
     t.need(start.get() is None, "a new start")
     for what, option, value, want in (("mtu", "tun.mtu", 1200, True), ("routes", "tun.unsafe_routes", route, True), ("dns", "dns", dns, True),
@@ -521,7 +521,7 @@ def no_files_no_listeners(t):
     ignored = {"sshd": {"enabled": True, "listen": "127.0.0.1:2222", "host_key": path["host_key"], "authorized_users": [{"user": "a", "keys": ["x"]}]},
                "stats": {"type": "prometheus", "listen": "127.0.0.1:9100", "path": "/metrics", "interval": "1s"},
                "local_api": {"control": {"enabled": True, "socket": path["socket"]}, "info": {"enabled": True, "socket": path["info"]}},
-               "dns": {"enabled": True, "nameservers": ["10.99.0.10"], "search_domains": ["example.com"]}}
+               "dns": {"enabled": True, "nameservers": ["10.20.30.10"], "search_domains": ["example.com"]}}
     config = json.loads(n.arguments()[0])
     full = {**config, **ignored, "pki": {"ca": path["ca"], "cert": path["cert"], "key": path["key"]}, "routines": 4,
             "tun": {"disabled": True, "dev": "other0", "routines": 4}}

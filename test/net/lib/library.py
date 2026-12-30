@@ -248,8 +248,8 @@ class LibraryNode(lab_module.Node):
 
 def base_config(**extra):
     """A small configuration of a phone, as a structure."""
-    c = {"static_host_map": {"10.99.0.10": ["192.0.2.10:23817"]},
-         "lighthouse": {"am_lighthouse": False, "hosts": ["10.99.0.10"]},
+    c = {"static_host_map": {"10.20.30.10": ["192.0.2.10:23817"]},
+         "lighthouse": {"am_lighthouse": False, "hosts": ["10.20.30.10"]},
          "listen": {"host": "0.0.0.0", "port": 0},
          "firewall": {d: [{"port": "any", "proto": "any", "host": "any"}] for d in ("outbound", "inbound")},
          "bok": {}}
@@ -286,7 +286,7 @@ def sign(t, name, ca=None, offset=0, *options, number=7):
     for suffix in (".crt", ".key"):
         if os.path.exists(t.path(name + suffix)):
             os.unlink(t.path(name + suffix))
-    run_cert(t, offset, "sign", "-ca-crt", ca + ".crt", "-ca-key", ca + ".key", "-name", name, "-networks", f"10.99.0.{number}/24",
+    run_cert(t, offset, "sign", "-ca-crt", ca + ".crt", "-ca-key", ca + ".key", "-name", name, "-networks", f"10.20.30.{number}/24",
              "-out-crt", t.path(name + ".crt"), "-out-key", t.path(name + ".key"), *options)
     texts = {}
     for field, path in (("ca", ca + ".crt"), ("cert", t.path(name + ".crt")), ("key", t.path(name + ".key"))):

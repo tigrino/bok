@@ -65,10 +65,10 @@ func TestIsolatedCheck(t *testing.T) {
 
 	id := newIdentity(t)
 	config := text(map[string]string{
-		"tun":             "{unsafe_routes: [{route: 192.0.2.0/24, via: 10.99.0.1}]}",
-		"static_host_map": `{"10.99.0.1": ["lighthouse.example.com:23817"]}`,
-		"lighthouse":      "{hosts: [10.99.0.1]}",
-		"dns":             "{enabled: true, nameservers: [10.99.0.1], match_domains: []}",
+		"tun":             "{unsafe_routes: [{route: 192.0.2.0/24, via: 10.20.30.1}]}",
+		"static_host_map": `{"10.20.30.1": ["lighthouse.example.com:23817"]}`,
+		"lighthouse":      "{hosts: [10.20.30.1]}",
+		"dns":             "{enabled: true, nameservers: [10.20.30.1], match_domains: []}",
 	})
 	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestIsolatedCheck$", "-test.v")
 	cmd.Env = append(os.Environ(), variable+"="+toJSON([]string{config, newNetworkKey(), id.pki()}))

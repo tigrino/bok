@@ -143,7 +143,7 @@ def readme(t):
         t.equal({os.stat(f"{c.dir}/{f}").st_mode & 0o777 for f in os.listdir(c.dir)}, {0o640}, "modes after the chmod of the README")
         c.start()
     lighthouse, laptop = computers.values()
-    t.need(laptop.reaches("10.99.0.1") and lighthouse.reaches("10.99.0.2"), "ping in both directions")
+    t.need(laptop.reaches("10.20.30.1") and lighthouse.reaches("10.20.30.2"), "ping in both directions")
     t.check(f"key: {keys[0].fingerprint} sending" in laptop.status(), "bok-status shows the key")
 
     # The three rounds, on all nodes before the next one starts.
@@ -153,7 +153,7 @@ def readme(t):
     new = t.run("bok", "keygen").out.strip()
     t.add_key(key := wire.Key(wire.parse_key(new)))
     start = time.time()
-    ping = Background(lambda: laptop.ping("10.99.0.1", 9))
+    ping = Background(lambda: laptop.ping("10.20.30.1", 9))
     for number, content in enumerate(([lines[0], new], [new, lines[0]], [new]), 1):
         for c in computers.values():
             t.write(f"{c.name}/keys", "\n".join(content) + "\n", 0o640)
@@ -176,7 +176,7 @@ def examples(t):
     trusted = workshop(t)
     follow_setup(t, trusted)
     # The README's laptop is one of the nodes. The relay has the address from its comment.
-    for command in ('bok-cert sign -name "relay" -networks "10.99.0.5/24"', 'bok-cert sign -name "other" -networks "10.99.0.3/24"'):
+    for command in ('bok-cert sign -name "relay" -networks "10.20.30.5/24"', 'bok-cert sign -name "other" -networks "10.20.30.3/24"'):
         t.need(t.run("sh", "-ec", command, cwd=trusted).returncode == 0, command)
     lab = Lab(t, "")
     computers = []
@@ -192,10 +192,10 @@ def examples(t):
         c.start()
         computers.append(c)
     _, r, a, b = computers
-    t.check(a.reaches("10.99.0.1"), "a node reaches the lighthouse")
-    t.check(a.reaches("10.99.0.5"), "a node reaches the relay")
-    t.check(a.reaches("10.99.0.3") and b.reaches("10.99.0.2"), "the nodes reach each other")
-    t.check(len(a.ping("10.99.0.3", 4)) > 10, "steadily")
+    t.check(a.reaches("10.20.30.1"), "a node reaches the lighthouse")
+    t.check(a.reaches("10.20.30.5"), "a node reaches the relay")
+    t.check(a.reaches("10.20.30.3") and b.reaches("10.20.30.2"), "the nodes reach each other")
+    t.check(len(a.ping("10.20.30.3", 4)) > 10, "steadily")
     through = int(re.search(r"bok.tx.masked: (\d+)", r.status())[1])
     t.check(through > 20, f"the relay passed on their packets: {through}")
     t.equal(lab.capture.select(src="192.0.2.1", dst="192.0.2.2"), [], "direct packets that arrived")

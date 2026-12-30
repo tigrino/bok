@@ -106,7 +106,7 @@ func (a *authority) sign(t testing.TB, r request) identity {
 		r.name = "phone"
 	}
 	if r.network == "" {
-		r.network = "10.99.0.7/24"
+		r.network = "10.20.30.7/24"
 	}
 	if r.from == 0 {
 		r.from = -hour / 2

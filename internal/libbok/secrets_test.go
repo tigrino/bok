@@ -80,7 +80,7 @@ func TestSecrets(t *testing.T) {
 	}
 	options = append(options, with("cipher", "%[1]s"), with("static_host_map", "{%[1]s: [%[1]s]}"), with("preferred_ranges", "[%[1]s]"),
 		with("dns", "{enabled: true, nameservers: [%[1]s], search_domains: [%[1]s]}"),
-		with("dns", "{enabled: true, nameservers: [10.99.0.1], search_domains: [%[1]s]}"),
+		with("dns", "{enabled: true, nameservers: [10.20.30.1], search_domains: [%[1]s]}"),
 		with("tun", "{unsafe_routes: [{route: 192.0.2.0/24, via: %[1]s}]}"))
 	for i, secret := range planted {
 		for _, option := range options {

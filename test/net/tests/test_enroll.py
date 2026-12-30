@@ -67,11 +67,11 @@ def refused(t, host, what, code, phone, text, known=None, error=".+"):
 VECTOR_REPLY = """bokrep1:Ow5Wf28pvtxnXdV07XeJMQs9LnaB83kLRmx3OxUh_s82V3lYNx6lLzWJkZPzh5TvBOuUk8BAUZTPeSUz
 dqVf7pjG9suVC-fwWCNx_r52S_unDtzbmbVoHfaTklXcnZW6IIjqQFtT4HOyuV-HkAXiwKQoSVfqp3JYpknv9H3N
 dvGVH8A0u2pIuGW6MC086oeh8wO635O32iQSUzfXz2Y44F7MCAuF7cg_O-rRdjIYpmclpCoP0dyqLMJ73H3UAgE1
-C1JyOrINpccj_KZA6cbEkBhJVdw9hnx0CKd72iG3G9wpHAp4Jckw-ROpjl1PuUIepiB3ku5QzSrkVr9wNdqcp3Eo
+C1JyOrINpccj_KZA6cbEkBhJVdw9hnx0CKd72iG3G9wpHAp4Jckw-RPekF1PuUIepiB3ku5QzSrkVr9wNdqcp3Eo
 rCtJCzM4cpFbnMXp6eK66T7hHFBpJ9P1Z-pCZ_7h9JXD7eHT09PAmIhP_a1DJ9vZ8dGazLkrc3gz78ArdxLE9HwG
-_6YY81pqT3Jr4XpLXQZ0V9haKTtg3sm_Cl4vrPiflu6FHTNfSbN8XT3y2YS7XDeW_lgr4LbWJir76jQAErcsQFZ-
-0apDGVy2fjvmZg7zFhuTFwTeT3MXl8-mgBdVv-9xE3bzu90ZCENSBf5uMFwDhz5x1ch1tHYriY-hX1wbaGr2jtl9
-nGPJsbnQEhxhH97Ls9JKe6iywXBW-LlLjRW9o7gasQ_S_UcXQ3uZukQ6qxAMZj5LjdczHurLUvVVzQ"""
+_6YY81ogJP6ZzPuqKZtzJVDBCwoZvmqBt1ZzzETwMMAjCOJBAmAk4fJHc0wRskJ6j-3GbB_f2Qd2m7YGy3GYr5sJ
+b45BGVy2fjvmZg7zFhuTFwTeT3MXl8-mgBdVv-9xE3bzu90ZCENSBf5uMFzbFKs5PbNZNfSU2l9zjTYeAxyJ9luD
+6QdrrZalbaWS2898VvxLIDJ_jKyySFSXULVBlKQOwuqwByU7xpxMq6UxPMPzaUTQt-5AOlmTS2eZoQ"""
 
 
 def vector_parts():
@@ -89,13 +89,13 @@ def vectors(t):
     t.equal((q.hash.hex(), q.code), ("3b0e567f6f29bedc806ccb6be9a26c96ee35ffa6822987baa42392d35f10106c", "WFQG-WM6W-TZKC-FPQQ"), "hash and code")
     t.equal(phone.state, "bokstate1:AAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4fICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8FcGhvbmU", "state")
     t.equal((ca.cert.fingerprint.hex(), ca.cert.code), ("8d707494dcbe65c4b2534df3fbc4158c91d38611b58038021d1bd8a7c03a835d", "7W2T-K3N7-R1QP-EB95"), "CA")
-    cert = ca.issue("phone", q.node, 1767225600, 2082758399, ["10.99.0.7/24"], ["phones"])
+    cert = ca.issue("phone", q.node, 1767225600, 2082758399, ["10.20.30.7/24"], ["phones"])
     text = sign_content(ca, content(q.hash, [ca.cert], cert, [key], "bok: {}\n", 1798588800))
-    t.check(text[-64:].hex().startswith("c73205d97e247e6f6d17225bf5f19be3"), "signature")
+    t.check(text[-64:].hex().startswith("1fa19091965f52eeefa8718b2723f1e6"), "signature")
     made = seal(q, text, ephemeral=bytes(range(0x60, 0x80)))
     t.equal(made, "".join(VECTOR_REPLY.split()), "reply")
     o = phone.open(VECTOR_REPLY)
-    t.equal((o.cert.name, o.cert.networks, o.cert.groups, o.keys, o.config, o.created), ("phone", ["10.99.0.7/24"], ["phones"], [key], "bok: {}\n", 1798588800),
+    t.equal((o.cert.name, o.cert.networks, o.cert.groups, o.keys, o.config, o.created), ("phone", ["10.20.30.7/24"], ["phones"], [key], "bok: {}\n", 1798588800),
             "content of the reply")
 
 
@@ -120,7 +120,7 @@ def own_checks(t):
         fails(f"changed byte {at}", lambda: phone.open(to_text("bokrep", bytes(bad))), "other_device" if at < 8 else "format")
     fails("other request", lambda: Phone("phone").open(good), "other_device")
     fails("signature without context", lambda: phone.open(seal(phone.request, sign_content(
-        ca, content(phone.request.hash, [ca.cert], ca.issue("phone", phone.request.node, networks=["10.99.0.7/24"]), [key], CONFIG), None))), "other_ca")
+        ca, content(phone.request.hash, [ca.cert], ca.issue("phone", phone.request.node, networks=["10.20.30.7/24"]), [key], CONFIG), None))), "other_ca")
     fails("version", lambda: phone.open(good.replace("bokrep1", "bokrep2")), "version")
     fails("padding", lambda: phone.open(good + "="), "format")
     message = os.urandom(50)
@@ -215,7 +215,7 @@ def open_reply_content(t):
             t.equal(r["pki"]["ca"], "".join(c.pem for c in cas), f"{what}: CAs in their order")
             t.equal(r["pki"]["key"], phone.node_pem, f"{what}: private key")
         c = host.check(r["config"], r["keys"], json.dumps(r["pki"]))
-        t.equal((c.get("networks"), c.get("certificate", {}).get("name")), (["10.99.0.7/24"], name), f"{what}: bok_check: {str(c)[:200]}")
+        t.equal((c.get("networks"), c.get("certificate", {}).get("name")), (["10.20.30.7/24"], name), f"{what}: bok_check: {str(c)[:200]}")
     # White space anywhere does not matter, and a reply can be opened again, also by another process.
     spaced = "\r\n\t ".join(text[i:i + 7] for i in range(0, len(text), 7)) + "\n\u00a0\n"
     t.check("error" not in open_reply(host, phone, spaced, None), "a text with white space")
@@ -253,7 +253,7 @@ def open_codes(t):
         bad(f"version {version}", "version", good.replace("1:", version + ":", 1), None, "made for another version of Bok")
     # other_device
     bad("reply for another phone", "other_device", reply(Phone().request, ca, KEY[:1], CONFIG), None, "made for another request")
-    inner = content(Phone().request.hash, [ca.cert], ca.issue("phone", q.node, networks=["10.99.0.7/24"]), KEY[:1], CONFIG)
+    inner = content(Phone().request.hash, [ca.cert], ca.issue("phone", q.node, networks=["10.20.30.7/24"]), KEY[:1], CONFIG)
     bad("only the content names another request", "other_device", seal(q, sign_content(ca, inner)), None, "made for another request")
     # other_ca and ca
     bad("another CA", "other_ca", reply(q, other, KEY[:1], CONFIG), ca.cert.pem, "not signed by a CA of this network")
@@ -280,7 +280,7 @@ def open_hostile(t):
     host = library(t)
     ca, phone = Authority(), secret_phone(t)
     q = phone.request
-    cert = ca.issue("phone", q.node, networks=["10.99.0.7/24"])
+    cert = ca.issue("phone", q.node, networks=["10.20.30.7/24"])
 
     def attempt(what, code, plain, signed=True, **options):
         for known in (None, ca.cert.pem):
@@ -311,7 +311,7 @@ def open_hostile(t):
     for n in range(0, 420, 13):
         attempt(f"content of {n} bytes", "format", signed[:n], False)
     # Certificates.
-    node, net = q.node, ["10.99.0.7/24"]
+    node, net = q.node, ["10.20.30.7/24"]
     for what, crt in (("key of another phone", ca.issue("phone", Phone().request.node, networks=net)), ("a CA", ca.issue("phone", node, networks=net, ca=True, issuer=ca.cert.fingerprint)),
                       ("signature of the reply", ca.issue("phone", node, networks=net, signature=signed[-64:])), ("changed signature", ca.issue("phone", node, networks=net, signature=bytes(64))),
                       ("longer than the CA", ca.issue("phone", node, end=ca.cert.not_after + 5, networks=net)), ("before the CA", ca.issue("phone", node, ca.cert.not_before - 5, networks=net)),
@@ -449,7 +449,7 @@ class Desk:
         with open(f"{self.dir}/{name}") as f:
             return f.read()
 
-    def arguments(self, request, *flags, out="out.reply", networks="10.99.0.7/24"):
+    def arguments(self, request, *flags, out="out.reply", networks="10.20.30.7/24"):
         """The command line. request is a text, which goes to a file, or -."""
         if request != "-":
             self.write("request.txt", request)
@@ -485,7 +485,7 @@ def program_reply(t):
     text, now = desk.read("out.reply"), time.time()
     o = phone.open(text)
     c = o.cert
-    t.equal((c.name, c.networks, c.groups, c.is_ca, c.unsafe, c.version), ("phone", ["10.99.0.7/24"], ["phones", "x"], False, [], desk.ca.cert.version), "certificate")
+    t.equal((c.name, c.networks, c.groups, c.is_ca, c.unsafe, c.version), ("phone", ["10.20.30.7/24"], ["phones", "x"], False, [], desk.ca.cert.version), "certificate")
     t.equal(([x.raw for x in o.cas], o.keys, o.config), ([desk.ca.cert.raw], [desk.key.secret], desk.template), "CA, network key and unchanged template")
     start = max(now - 300, desk.ca.cert.not_before)
     t.check(abs(c.not_before - start) < 10, f"valid from {c.not_before - now:.0f} s, the CA from {desk.ca.cert.not_before - now:.0f} s")
@@ -496,7 +496,7 @@ def program_reply(t):
     t.equal(finger, c.fingerprint.hex(), "fingerprint")
     t.check(finger in r.out and re.search(r"(?m)^Certificate: out\.reply\.crt, fingerprint", r.out), f"the result shows the fingerprint: {r.out!r}")
     t.check(re.search(rf"(?m)^Reply: +out\.reply, {len(text.strip())} characters$", r.out), "and the length of the reply")
-    for part in ('"phone"', "10.99.0.7/24", '"phones"', desk.key.fingerprint, '"example-net"', desk.ca.cert.code):
+    for part in ('"phone"', "10.20.30.7/24", '"phones"', desk.key.fingerprint, '"example-net"', desk.ca.cert.code):
         t.check(part in r.err, f"the summary goes to stderr without a terminal and contains {part}")
     t.check("bokrep1:" not in r.out + r.err, "the reply is not printed")
     # Several CAs, several keys, a duration, another name, and a code as people type it.
@@ -548,7 +548,7 @@ def program_errors(t):
         r = t.run(t.bok, *args, cwd=desk.dir, start_new_session=True)
         t.equal((r.returncode, r.err.splitlines()), (1, [f"bok: {error}", 'Run "bok enroll -h" for the usage.']), f"without {what}")
     desk.refused("empty group", "groups: entry 2 is empty", q.text, *ok, "-groups", "phones,,x")
-    for value, error in (("10.99.0.7", "networks: entry 1 is not an address with a prefix length"), ("10.99.0.7/24,x", "networks: entry 2 is not an address with a prefix length")):
+    for value, error in (("10.20.30.7", "networks: entry 1 is not an address with a prefix length"), ("10.20.30.7/24,x", "networks: entry 2 is not an address with a prefix length")):
         desk.refused(f"networks {value}", error, q.text, *ok, networks=value)
     desk.refused("duration beyond the CA", "duration: longer than the validity of the CA", q.text, *ok, "-duration", "1001h")
     for value in ("0s", "-1h"):
@@ -584,7 +584,7 @@ def program_errors(t):
     desk.write("future.key", t.add_pem("future key", future.key_pem), 0o600)
     desk.refused("CA that is not valid yet", "CA certificate: not valid yet", q.text, *ok, "-ca-crt", "future.crt", "-ca-key", "future.key")
     for what, text, error in (("the same CA twice", desk.read("ca.crt") * 2, ".*number 2.*|CA certificate: .*appears twice"),
-                              ("a certificate of a phone", desk.read("ca.crt") + desk.ca.issue("x", q.node, networks=["10.99.0.9/24"]).pem,
+                              ("a certificate of a phone", desk.read("ca.crt") + desk.ca.issue("x", q.node, networks=["10.20.30.9/24"]).pem,
                                "CA certificate: number 2 is not the certificate of a CA"),
                               ("five CAs", desk.read("ca.crt") + "".join(Authority(f"n{i}").cert.pem for i in range(4)), ".*more than four certificates"),
                               ("no certificate", "hello\n", ".*not a certificate of Nebula")):
@@ -593,12 +593,12 @@ def program_errors(t):
     desk.write("node.key", phone.node_pem, 0o600)
     desk.refused("a node key as CA key", ".*not the private key of a CA", q.text, *ok, "-ca-key", "node.key")
     v1 = Desk(t, "v1", "example-net", "-version", "1")
-    for value in ("2001:db8::7/64", "10.99.0.7/24,10.98.0.7/24"):
+    for value in ("2001:db8::7/64", "10.20.30.7/24,10.40.50.7/24"):
         v1.refused(f"version 1 with {value}", "networks: a CA of version 1 allows exactly one IPv4 address", q.text, *ok, networks=value)
     r = v1.run(q.text, *ok)
     t.need(r.returncode == 0, f"version 1 with one address: {r.err}")
     c = phone.open(v1.read("out.reply")).cert
-    t.equal((c.version, c.networks, c.name), (1, ["10.99.0.7/24"], "phone"), "certificate of version 1")
+    t.equal((c.version, c.networks, c.name), (1, ["10.20.30.7/24"], "phone"), "certificate of version 1")
 
 
 @test(secs=6, namespace=False)
@@ -729,7 +729,7 @@ def dialogue(t):
     t.check("the code does not belong to this request, nothing was signed" in term.text, "the message after three attempts")
     term = ask("lower case and spaces after a wrong answer", ["wrong", q.code.lower().replace("-", " ")], 0)
     text = term.text.replace("\r", "")
-    for line in ('Name:      "phone"', "Networks:  10.99.0.7/24", f'CA:        "example-net", code {desk.ca.cert.code}', "Ask the user for the code on the phone"):
+    for line in ('Name:      "phone"', "Networks:  10.20.30.7/24", f'CA:        "example-net", code {desk.ca.cert.code}', "Ask the user for the code on the phone"):
         t.check(line in text, f"the terminal shows: {line}")
     phone.open(desk.read("out.reply"))
     t.check("no code, nothing was signed" in ask("empty answer again", [""], 1, out="empty.reply").text, "the message after an empty answer")
@@ -848,16 +848,16 @@ def existing_certificate(t):
         desk.refused(what, error, request.text, "-cert", cert, "-check", request.code, *flags, networks=networks)
     for flags in (("-name", "x"), ("-groups", "x"), ("-duration", "1h")):
         bad(f"-cert with {flags[0]}", f"-cert and {flags[0]} exclude each other", *flags)
-    bad("-cert with -networks", "-cert and -networks exclude each other", networks="10.99.0.7/24")
+    bad("-cert with -networks", "-cert and -networks exclude each other", networks="10.20.30.7/24")
     bad("two certificates", ".*more than one certificate", cert="two.crt")
     bad("another node key", "certificate: does not belong to the node key of this request", request=secret_phone(t).request)
     other = Authority()
-    desk.write("other.crt", other.issue("phone", q.node, networks=["10.99.0.7/24"]).pem)
+    desk.write("other.crt", other.issue("phone", q.node, networks=["10.20.30.7/24"]).pem)
     bad("another CA", "certificate: was not issued by the first CA certificate", cert="other.crt")
     now = int(time.time())
     early = Authority(desk.ca.cert.name, desk.ca.seed, now - 86400, desk.ca.cert.not_after)
     desk.write("early-ca.crt", early.cert.pem)
-    desk.write("expired.crt", early.issue("phone", q.node, now - 7200, now - 3600, ["10.99.0.7/24"]).pem)
+    desk.write("expired.crt", early.issue("phone", q.node, now - 7200, now - 3600, ["10.20.30.7/24"]).pem)
     bad("expired", "certificate: expired", "-ca-crt", "early-ca.crt", cert="expired.crt")
     finger = enroll.parse_cert(2, enroll.from_pem(crt)[0][1]).fingerprint.hex()
     desk.write("blocked.yml", json.dumps(put(base_config(), "pki.blocklist", [finger])))
@@ -870,7 +870,7 @@ def qr_code(t):
     program(t)
     desk, phone = Desk(t), secret_phone(t)
     q = phone.request
-    desk.write("small.yml", "bok: {}\nstatic_host_map: {\"10.99.0.10\": [\"192.0.2.10:23817\"]}\nlighthouse: {hosts: [10.99.0.10]}\n")
+    desk.write("small.yml", "bok: {}\nstatic_host_map: {\"10.20.30.10\": [\"192.0.2.10:23817\"]}\nlighthouse: {hosts: [10.20.30.10]}\n")
     desk.write("big.yml", desk.template + "# " + "x" * 3000 + "\n")
     import fcntl
     import struct
@@ -922,7 +922,7 @@ def readme_command(t):
     term.until(QUESTION)
     term.type(phone.request.code + "\n")
     t.equal(term.end(), 0, f"{command}: exit code, {term.text[-300:]!r}")
-    t.equal(phone.open(desk.read("phone.reply")).cert.networks, ["10.99.0.7/24"], "content of the reply")
+    t.equal(phone.open(desk.read("phone.reply")).cert.networks, ["10.20.30.7/24"], "content of the reply")
     t.check(desk.exists("phone.reply.crt"), "the certificate that the README says to keep")
 
 

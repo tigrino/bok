@@ -63,9 +63,13 @@ it, because Nebula's own keys are not affected.
   Bok.
 - All nodes need clocks that agree within two minutes. After a node has started, a peer
   whose clock is behind has to wait for as long as its clock is behind.
-- An observer who copies a handshake and sends it within two minutes to a different node
-  gets an answer, unless that node has its public address configured. The
-  [architecture document](doc/ARCHITECTURE.md) lists this and all other known gaps.
+- Somebody who can record the traffic between two nodes can find out whether another
+  computer belongs to the same network, by sending a recorded connection request to it
+  within two minutes. A Bok node of that network answers each recorded request once, which
+  reveals it. This gives no access to the VPN or its data. A node with `public_addrs` in
+  its configuration notices that the request was meant for another address and stays
+  silent, so set this option on every node with a fixed public address. The
+  [architecture document](doc/ARCHITECTURE.md) describes this and all other known gaps.
 - Other traffic of a node is not disguised, for example Nebula's DNS server on a
   lighthouse. If `static_host_map` contains a host name, the node looks it up again and
   again through normal DNS, which reveals the name. Use addresses.
@@ -110,15 +114,16 @@ service does not start before you have configured it.
 
 ## Setting up a network
 
-In this example, 10.99.0.1 and 10.99.0.2 are the addresses inside the VPN, and
-203.0.113.10 is the lighthouse's address on the Internet.
+In this example, 10.20.30.1 and 10.20.30.2 are the addresses inside the VPN, and
+203.0.113.10 is the lighthouse's address on the Internet. Choose a range for
+your VPN that none of your local networks uses.
 
 Create the certificates and the network key once, on a computer you trust:
 
 ```
 bok-cert ca -name "example-net"
-bok-cert sign -name "lighthouse" -networks "10.99.0.1/24"
-bok-cert sign -name "laptop" -networks "10.99.0.2/24"
+bok-cert sign -name "lighthouse" -networks "10.20.30.1/24"
+bok-cert sign -name "laptop" -networks "10.20.30.2/24"
 (umask 077; bok keygen > keys)
 ```
 
@@ -155,9 +160,9 @@ pki:
   cert: /etc/bok/laptop.crt
   key: /etc/bok/laptop.key
 static_host_map:
-  "10.99.0.1": ["203.0.113.10:23817"]
+  "10.20.30.1": ["203.0.113.10:23817"]
 lighthouse:
-  hosts: ["10.99.0.1"]
+  hosts: ["10.20.30.1"]
 listen:
   port: 0
 punchy:
@@ -223,7 +228,7 @@ computer with the CA key, and prepare a configuration for all phones without the
 `ca`, `cert` and `key`:
 
 ```
-bok enroll -networks 10.99.0.7/24 -template phone.yml -out phone.reply request.txt
+bok enroll -networks 10.20.30.7/24 -template phone.yml -out phone.reply request.txt
 ```
 
 This works on Linux only. By default the program expects `ca.crt`, `ca.key` and `keys`, the file

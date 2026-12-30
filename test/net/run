@@ -192,7 +192,7 @@ def make_pki(bok_cert, out):
 
     def sign(name, number, groups):
         cert("sign", "-ca-crt", "ca.crt", "-ca-key", "ca.key", "-name", name, "-networks",
-             f"10.99.0.{number}/24", "-groups", groups, "-out-crt", f"{name}.crt",
+             f"10.20.30.{number}/24", "-groups", groups, "-out-crt", f"{name}.crt",
              "-out-key", f"{name}.key")
 
     cert("ca", "-name", "example-authority", "-duration", "8760h", "-out-crt", "ca.crt", "-out-key", "ca.key")

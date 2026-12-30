@@ -38,8 +38,8 @@ import (
 )
 
 const phoneTemplate = `# Configuration for all phones
-static_host_map: {10.99.0.1: ["203.0.113.10:23817"]}
-lighthouse: {hosts: [10.99.0.1]}
+static_host_map: {10.20.30.1: ["203.0.113.10:23817"]}
+lighthouse: {hosts: [10.20.30.1]}
 firewall:
   outbound: [{port: any, proto: any, host: any}]
   inbound:
@@ -162,7 +162,7 @@ func (o *office) onTerminal(stdin string, args ...string) *screen {
 	return startOnTerminal(o.t, master, slave, cmd)
 }
 
-var usual = []string{"-networks", "10.99.0.7/24", "-template", "phone.yml", "-out", "reply"}
+var usual = []string{"-networks", "10.20.30.7/24", "-template", "phone.yml", "-out", "reply"}
 
 func with(args ...string) []string { return append(slices.Clone(usual), args...) }
 
@@ -227,7 +227,7 @@ func TestEnroll(t *testing.T) {
 				t.Error("the reply has another content")
 			}
 			end := time.Now()
-			if crt.Version() != version || crt.Name() != "phone 7" || fmt.Sprint(crt.Networks()) != "[10.99.0.7/24]" || !slices.Equal(crt.Groups(), []string{"phones", "staff"}) ||
+			if crt.Version() != version || crt.Name() != "phone 7" || fmt.Sprint(crt.Networks()) != "[10.20.30.7/24]" || !slices.Equal(crt.Groups(), []string{"phones", "staff"}) ||
 				crt.NotBefore().Before(start.Add(-5*time.Minute)) || crt.NotBefore().After(end.Add(-5*time.Minute)) ||
 				crt.NotAfter().Before(start.Add(8760*time.Hour)) || crt.NotAfter().After(end.Add(8760*time.Hour)) {
 				t.Errorf("certificate %s", crt)
@@ -243,7 +243,7 @@ func TestEnroll(t *testing.T) {
 				t.Fatal(err)
 			}
 			format := "2006-01-02 15:04 UTC"
-			wantErr := fmt.Sprintf("Name:      \"phone 7\"\nNetworks:  10.99.0.7/24\nGroups:    \"phones\", \"staff\"\nValid:     %s to %s\nKeys:      %s\nCA:        \"example-net\", code %s, signs\n",
+			wantErr := fmt.Sprintf("Name:      \"phone 7\"\nNetworks:  10.20.30.7/24\nGroups:    \"phones\", \"staff\"\nValid:     %s to %s\nKeys:      %s\nCA:        \"example-net\", code %s, signs\n",
 				crt.NotBefore().UTC().Format(format), crt.NotAfter().UTC().Format(format), must[*codec.Key](t)(codec.Derive(key)).Fingerprint(), enroll.CACheck(o.ca))
 			if stderr != wantErr {
 				t.Errorf("stderr %q\nwant   %q", stderr, wantErr)
@@ -261,7 +261,7 @@ func TestEnroll(t *testing.T) {
 func TestEnrollErrors(t *testing.T) {
 	o := newOffice(t, func(tbs *cert.TBSCertificate) {
 		tbs.Groups = []string{"phones"}
-		tbs.Networks = []netip.Prefix{netip.MustParsePrefix("10.99.0.0/16")}
+		tbs.Networks = []netip.Prefix{netip.MustParsePrefix("10.20.0.0/16")}
 	})
 	right := []string{"-name", "phone", "-check", o.phone.Check, "request.txt"}
 	extra := func(args ...string) []string { return with(append(args, right...)...) }
@@ -347,8 +347,8 @@ func TestEnrollErrors(t *testing.T) {
 		"no request":           {usual, "enroll needs the file with the request as its last argument, or - for a pipe" + hint},
 		"two requests":         {extra("request.txt"), "enroll needs the file with the request as its last argument, or - for a pipe" + hint},
 		"unknown flag":         {extra("-force"), "flag provided but not defined: -force" + hint},
-		"no template":          {[]string{"-out", "reply", "-networks", "10.99.0.7/24", "request.txt"}, "-template is missing" + hint},
-		"no output":            {[]string{"-template", "phone.yml", "-networks", "10.99.0.7/24", "request.txt"}, "-out is missing" + hint},
+		"no template":          {[]string{"-out", "reply", "-networks", "10.20.30.7/24", "request.txt"}, "-template is missing" + hint},
+		"no output":            {[]string{"-template", "phone.yml", "-networks", "10.20.30.7/24", "request.txt"}, "-out is missing" + hint},
 		"no networks":          {[]string{"-template", "phone.yml", "-out", "reply", "request.txt"}, "-networks or -cert is missing" + hint},
 		"cert and networks":    {extra("-cert", "x"), "-cert and -networks exclude each other" + hint},
 		"cert and groups":      {[]string{"-template", "phone.yml", "-out", "reply", "-cert", "x", "-groups", "", "request.txt"}, "-cert and -groups exclude each other" + hint},
@@ -387,12 +387,12 @@ func TestEnrollErrors(t *testing.T) {
 		"keys for all users":        {extra("-keys", "openkeys"), "openkeys: accessible to all users (mode 0644)"},
 		"no keys":                   {extra("-keys", "nokeys"), "nokeys: no key"},
 		"wrong keys":                {extra("-keys", "wrongkeys"), "wrongkeys: line 2: not a bok1 key"},
-		"network":                   {extra("-networks", "10.99.0.7/24,10.99.0.8"), "networks: entry 2 is not an address with a prefix length"},
-		"network empty":             {extra("-networks", "10.99.0.7/24,"), "networks: entry 2 is not an address with a prefix length"},
+		"network":                   {extra("-networks", "10.20.30.7/24,10.20.30.8"), "networks: entry 2 is not an address with a prefix length"},
+		"network empty":             {extra("-networks", "10.20.30.7/24,"), "networks: entry 2 is not an address with a prefix length"},
 		"network of IPv6 with v1":   {extra("-ca-crt", "v1.crt", "-ca-key", "v1.key", "-networks", "2001:db8::7/64"), "networks: a CA of version 1 allows exactly one IPv4 address"},
-		"two networks with v1":      {extra("-ca-crt", "v1.crt", "-ca-key", "v1.key", "-networks", "10.99.0.7/24,10.99.1.7/24"), "networks: a CA of version 1 allows exactly one IPv4 address"},
-		"network not allowed":       {extra("-networks", "10.98.0.7/24"), "certificate: certificate contained a network assignment outside the limitations of the signing ca: 10.98.0.7/24"},
-		"network twice":             {extra("-networks", "10.99.0.7/24,10.99.0.7/24"), "certificate: ..."},
+		"two networks with v1":      {extra("-ca-crt", "v1.crt", "-ca-key", "v1.key", "-networks", "10.20.30.7/24,10.20.31.7/24"), "networks: a CA of version 1 allows exactly one IPv4 address"},
+		"network not allowed":       {extra("-networks", "10.40.50.7/24"), "certificate: certificate contained a network assignment outside the limitations of the signing ca: 10.40.50.7/24"},
+		"network twice":             {extra("-networks", "10.20.30.7/24,10.20.30.7/24"), "certificate: ..."},
 		"group empty":               {extra("-groups", "a,,b"), "groups: entry 2 is empty"},
 		"group not allowed":         {extra("-groups", "phones,admins"), "certificate: certificate contained a group not present on the signing ca: admins"},
 		"name":                      {with("-name", "a\u202eb", "-check", o.phone.Check, "request.txt"), "name: not allowed, use -name"},
@@ -424,7 +424,7 @@ func TestEnrollErrors(t *testing.T) {
 		"template, aliases":         {extra("-template", "aliases.yml"), "template: config: larger than 4 MiB when its aliases are expanded"},
 		"template, ports":           {extra("-template", "ports.yml"), `template: firewall: the port ranges of all rules contain more than 65536 ports, use "any"`},
 		"template, rule":            {extra("-template", "rule.yml"), "template: ..."},
-		"network before the code":   {with("-networks", "10.98.0.7/24", "-name", "phone", "-check", "", "request.txt"), "certificate: ..."},
+		"network before the code":   {with("-networks", "10.40.50.7/24", "-name", "phone", "-check", "", "request.txt"), "certificate: ..."},
 		"group before the code":     {with("-groups", "admins", "-name", "phone", "-check", "", "request.txt"), "certificate: ..."},
 		"no directory":              {extra("-out", "nowhere/reply"), "nowhere/reply" + missing},
 		"wrong code":                {with("-name", "phone", "-check", "WFQG-WM6W-TZKC-FPQQ", "request.txt"), wrongCode},
@@ -661,7 +661,7 @@ func TestEnrollPastedMessage(t *testing.T) {
 
 	// In a shell, which reads what the program leaves behind.
 	line := func(reply, request string) string {
-		words := []string{"'" + os.Args[0] + "'", "enroll", "-networks", "10.99.0.7/24", "-template", "phone.yml", "-out", reply, request}
+		words := []string{"'" + os.Args[0] + "'", "enroll", "-networks", "10.20.30.7/24", "-template", "phone.yml", "-out", reply, request}
 		return strings.Join(words, " ") + "; echo end-$?\n"
 	}
 	codeFirst := o.phone.Check + "\n" + message
@@ -821,7 +821,7 @@ func TestEnrollHiddenMark(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			s := o.onTerminal("", "-networks", "10.99.0.7/24", "-template", "phone.yml", "-out", strings.ReplaceAll(name, " ", "-"), "request.txt")
+			s := o.onTerminal("", "-networks", "10.20.30.7/24", "-template", "phone.yml", "-out", strings.ReplaceAll(name, " ", "-"), "request.txt")
 			s.await(question)
 			s.write(start + o.phone.Check + "\n")
 			s.await(refused)
@@ -965,7 +965,7 @@ func TestEnrollSignals(t *testing.T) {
 			// Without a terminal, from the summary on.
 			for i := range 25 {
 				name := fmt.Sprintf("out-%d-%d", worker, i)
-				cmd := o.command("-networks", "10.99.0.7/24", "-template", "phone.yml", "-out", name, "-ca-key", "open.key",
+				cmd := o.command("-networks", "10.20.30.7/24", "-template", "phone.yml", "-out", name, "-ca-key", "open.key",
 					"-name", "phone", "-check", o.phone.Check, "request.txt")
 				output := must[io.ReadCloser](t)(cmd.StderrPipe())
 				if err := cmd.Start(); err != nil {
@@ -986,7 +986,7 @@ func TestEnrollSignals(t *testing.T) {
 			// Around the passphrase, also with the key Ctrl-C.
 			for i := range 4 {
 				name := fmt.Sprintf("tty-%d-%d", worker, i)
-				s := o.onTerminal("", "-networks", "10.99.0.7/24", "-template", "phone.yml", "-out", name, "request.txt")
+				s := o.onTerminal("", "-networks", "10.20.30.7/24", "-template", "phone.yml", "-out", name, "request.txt")
 				s.answer("Code on the phone: ", o.phone.Check)
 				s.answer("Passphrase of the CA key: ", passphrase)
 				// The program first waits for more input, 100 ms.
@@ -1299,7 +1299,7 @@ func TestEnrollSummary(t *testing.T) {
 	o.write("phone.yml", phoneTemplate+"listen: {port: 4242}\n")
 	extra, _ := signCA(t, nil)
 	o.write("ca.crt", pemOf(t, o.ca)+pemOf(t, extra))
-	s := o.onTerminal("", with("-networks", "10.99.0.7/24, 2001:db8::7/64", "-groups", "\u0441taff,b", "request.txt")...)
+	s := o.onTerminal("", with("-networks", "10.20.30.7/24, 2001:db8::7/64", "-groups", "\u0441taff,b", "request.txt")...)
 	s.answer("Code on the phone: ", o.phone.Check)
 	if code := s.wait(); code != 0 {
 		t.Fatalf("exit code %d", code)
@@ -1310,7 +1310,7 @@ func TestEnrollSummary(t *testing.T) {
 	text := strings.ReplaceAll(s.text.String(), "\r\n", "\n")
 	for _, want := range []string{
 		"Name:      \"\u0440hone\"\n           \"\\u0440hone\"\n",
-		"Networks:  10.99.0.7/24, 2001:db8::7/64\n",
+		"Networks:  10.20.30.7/24, 2001:db8::7/64\n",
 		"Groups:    \"\u0441taff\"\n           \"\\u0441taff\"\n           \"b\"\n",
 		"CA:        \"\u0435xample\ufffd[2J\", code " + enroll.CACheck(o.ca) + ", signs\n           \"\\u0435xample\\ufffd[2J\"\n",
 		"CA:        \"example-net\", code " + enroll.CACheck(extra) + ", also trusted\n",
@@ -1329,7 +1329,7 @@ func TestEnrollSummary(t *testing.T) {
 func hostileName(random *mathrand.Rand) string {
 	parts := []string{
 		"BEGIN PRIVATE KEY", "BEGIN ", "PRIVATE KEY", "bok1:", "bok1", ":", "bokstate1:abc", strings.Repeat("aB3", 14) + "a", "=", "...",
-		"Networks:  10.99.0.1/24", "Groups:    \"admins\"", "Code on the phone: ", "CA:        ", "     ", " ", "\"", "\\", "\", \"", "'", "`",
+		"Networks:  10.20.30.1/24", "Groups:    \"admins\"", "Code on the phone: ", "CA:        ", "     ", " ", "\"", "\\", "\", \"", "'", "`",
 		"phone", "\u05d0\u05d1\u05d2", "\u0627\u0644", "\u96fb\u8a71\u96fb\u8a71\u96fb\u8a71\u96fb", "\u0301", "\u3164", "\U0001f600", "\u202e", "\n", "\x1b[2J", "\u200d",
 		"\ufffd", "(hidden)", "SHA256:", "-----END NEBULA X25519 PRIVATE KEY-----", "x", "7", "\\u0441", "-----",
 	}
@@ -1385,7 +1385,7 @@ func TestEnrollShowsWhatItSigns(t *testing.T) {
 			groups = append(groups, strings.ReplaceAll(hostileName(random), ",", ""))
 		}
 		e := &enrolment{now: time.Now().Truncate(time.Second), request: &enroll.Request{Name: hostileName(random)}, cas: []cert.Certificate{ca}}
-		e.networks, e.groups, e.duration = "10.99.0.7/24", strings.Join(groups, ","), time.Hour
+		e.networks, e.groups, e.duration = "10.20.30.7/24", strings.Join(groups, ","), time.Hour
 		if err := e.determineContent(); err != nil {
 			refused++
 			continue
@@ -1484,7 +1484,7 @@ func TestSummaryOfCAs(t *testing.T) {
 func TestEnrollWindow(t *testing.T) {
 	t.Parallel() // most of the time is waiting
 	o := newOffice(t, nil)
-	name := "\u96fb" + strings.Repeat(" ", 12) + "Networks:  10.99.0.1/24"
+	name := "\u96fb" + strings.Repeat(" ", 12) + "Networks:  10.20.30.1/24"
 	long := strings.Repeat("aB3", 21) + "x" // whose first 43 characters look like a key
 	for _, c := range []struct {
 		width, height int

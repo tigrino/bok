@@ -62,7 +62,7 @@ func TestRefusedReload(t *testing.T) {
 
 func TestRestartRequired(t *testing.T) {
 	n := newTestNode(t, hooks{})
-	routes := `{unsafe_routes: [{route: 192.0.2.0/24, via: 10.99.0.1}, {route: 198.51.100.0/24, via: 10.99.0.1}]}`
+	routes := `{unsafe_routes: [{route: 192.0.2.0/24, via: 10.20.30.1}, {route: 198.51.100.0/24, via: 10.20.30.1}]}`
 	n.config = with("tun", routes)
 	n.mustStart()
 	step := func(config string, want bool) {
@@ -77,12 +77,12 @@ func TestRestartRequired(t *testing.T) {
 	tun := func(value string) string { return with("tun", value) }
 	step(n.config, false)
 	// The order of the routes and the ones that are not installed do not matter to the app.
-	step(tun(`{unsafe_routes: [{route: 198.51.100.0/24, via: 10.99.0.1}, {route: 192.0.2.0/24, via: 10.99.0.3}, {route: 203.0.113.0/24, via: 10.99.0.1, install: false}]}`), false)
-	step(tun(`{unsafe_routes: [{route: 198.51.100.0/24, via: 10.99.0.1}]}`), true)
+	step(tun(`{unsafe_routes: [{route: 198.51.100.0/24, via: 10.20.30.1}, {route: 192.0.2.0/24, via: 10.20.30.3}, {route: 203.0.113.0/24, via: 10.20.30.1, install: false}]}`), false)
+	step(tun(`{unsafe_routes: [{route: 198.51.100.0/24, via: 10.20.30.1}]}`), true)
 	step(n.config, false)
 	step(tun(strings.Replace(routes, "{", "{mtu: 1200, ", 1)), true)
 	step(n.config, false)
-	step(n.config+"dns: {enabled: true, nameservers: [10.99.0.1], match_domains: []}\n", true)
+	step(n.config+"dns: {enabled: true, nameservers: [10.20.30.1], match_domains: []}\n", true)
 	step(n.config+"dns: {enabled: false}\n", false)
 	step(n.config+"firewall_unrelated: 1\n", false)
 	// An option of Nebula stays reported.
@@ -99,7 +99,7 @@ func TestRestartRequired(t *testing.T) {
 func TestPartlyApplied(t *testing.T) {
 	n := newTestNode(t, hooks{})
 	n.mustStart()
-	config := with("lighthouse", `{advertise_addrs: ["10.99.0.7:4000"]}`)
+	config := with("lighthouse", `{advertise_addrs: ["10.20.30.7:4000"]}`)
 	if got := n.reloadWith(config, n.key); got != "the configuration was only partly applied, see the log" {
 		t.Errorf("reload: %q", got)
 	}
@@ -136,7 +136,7 @@ func TestReloadCertificate(t *testing.T) {
 	if got := n.reload(); got != "" || n.status().RestartRequired {
 		t.Errorf("reload: %q, %+v", got, n.status())
 	}
-	n.id = ca.sign(t, request{network: "10.99.0.8/24"})
+	n.id = ca.sign(t, request{network: "10.20.30.8/24"})
 	if got := n.reload(); got != "" || !n.status().RestartRequired {
 		t.Errorf("reload: %q, %+v", got, n.status())
 	}

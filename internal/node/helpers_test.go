@@ -79,7 +79,7 @@ type fixture struct {
 func newFixture(t *testing.T, extra string) *fixture {
 	t.Helper()
 	f := &fixture{t: t, pki: newPKI(t)}
-	base, err := overlay.NewUserDevice([]netip.Prefix{netip.MustParsePrefix("10.99.0.1/24")})
+	base, err := overlay.NewUserDevice([]netip.Prefix{netip.MustParsePrefix("10.20.30.1/24")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +141,7 @@ func newPKI(t *testing.T) string {
 		t.Fatal(err)
 	}
 	details.Name, details.IsCA, details.PublicKey = "node", false, private.PublicKey().Bytes()
-	details.Networks = []netip.Prefix{netip.MustParsePrefix("10.99.0.1/24")}
+	details.Networks = []netip.Prefix{netip.MustParsePrefix("10.20.30.1/24")}
 	own, err := details.Sign(ca, details.Curve, caPrivate)
 	if err != nil {
 		t.Fatal(err)

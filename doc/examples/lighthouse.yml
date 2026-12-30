@@ -1,6 +1,6 @@
 # Lighthouse: a node with a fixed public address that helps the others find each other.
 #
-# Its address in the VPN is 10.99.0.1, its public address 203.0.113.10. Copy this file
+# Its address in the VPN is 10.20.30.1, its public address 203.0.113.10. Copy this file
 # to /etc/bok/config.yml and change the addresses. See bok-config(5).
 
 pki:

@@ -56,21 +56,21 @@ def check_valid(t):
         t.check(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", r["certificate"][field]), f"{field} in UTC: {r['certificate'][field]}")
         t.equal(datetime.datetime.fromisoformat(r["certificate"][field]), datetime.datetime.fromisoformat(details[key]), field)
     t.equal(sorted(r["certificate"]), ["name", "not_after", "not_before"], "fields of the certificate")
-    t.equal((r["networks"], r["unsafe_routes"], r["mtu"], r["warnings"]), (["10.99.0.7/24"], [], 1300, []), "values without options")
-    routes = [{"route": "192.0.2.0/24", "via": "10.99.0.1"}, {"route": "198.51.100.0/24", "via": "10.99.0.1", "install": False},
-              {"route": "2001:db8::/32", "via": "10.99.0.1", "install": True}, {"route": "0.0.0.0/0", "via": "10.99.0.1", "mtu": 1000}]
+    t.equal((r["networks"], r["unsafe_routes"], r["mtu"], r["warnings"]), (["10.20.30.7/24"], [], 1300, []), "values without options")
+    routes = [{"route": "192.0.2.0/24", "via": "10.20.30.1"}, {"route": "198.51.100.0/24", "via": "10.20.30.1", "install": False},
+              {"route": "2001:db8::/32", "via": "10.20.30.1", "install": True}, {"route": "0.0.0.0/0", "via": "10.20.30.1", "mtu": 1000}]
     r = ok("unsafe routes", put(c, "tun.unsafe_routes", routes))
     t.equal(r["unsafe_routes"], [{"route": "192.0.2.0/24"}, {"route": "2001:db8::/32"}, {"route": "0.0.0.0/0"}], "routes to install")
-    routes = [{"route": r, "via": "10.99.0.1"} for r in ("192.0.2.77/24", "198.51.100.255/25", "2001:db8:1:2::5/48", "203.0.113.9/32")]
+    routes = [{"route": r, "via": "10.20.30.1"} for r in ("192.0.2.77/24", "198.51.100.255/25", "2001:db8:1:2::5/48", "203.0.113.9/32")]
     t.equal([x["route"] for x in ok("routes with host bits", put(c, "tun.unsafe_routes", routes))["unsafe_routes"]],
             ["192.0.2.0/24", "198.51.100.128/25", "2001:db8:1::/48", "203.0.113.9/32"], "bits behind the prefix are cleared")
     for mtu, want in ((576, 576), (1280, 1280), (8937, 8937), (9001, 8937)):
         t.equal(ok(f"mtu {mtu}", put(c, "tun.mtu", mtu))["mtu"], want, f"mtu {mtu}")
-    dns = {"enabled": True, "nameservers": ["10.99.0.1", "2001:db8::53"], "search_domains": ["example.com"]}
+    dns = {"enabled": True, "nameservers": ["10.20.30.1", "2001:db8::53"], "search_domains": ["example.com"]}
     for what, change, want in (
-            ("default of match_domains", {}, (["10.99.0.1", "2001:db8::53"], ["example.com"], ["example.com"])),
-            ("empty match_domains", {"match_domains": []}, (["10.99.0.1", "2001:db8::53"], ["example.com"], [])),
-            ("own match_domains", {"match_domains": ["example.net", "com"]}, (["10.99.0.1", "2001:db8::53"], ["example.com"], ["example.net", "com"])),
+            ("default of match_domains", {}, (["10.20.30.1", "2001:db8::53"], ["example.com"], ["example.com"])),
+            ("empty match_domains", {"match_domains": []}, (["10.20.30.1", "2001:db8::53"], ["example.com"], [])),
+            ("own match_domains", {"match_domains": ["example.net", "com"]}, (["10.20.30.1", "2001:db8::53"], ["example.com"], ["example.net", "com"])),
             ("not enabled", {"enabled": False}, None), ("enabled missing", {"enabled": None}, None)):
         r = ok(what, put(c, "dns", {**dns, **change}))
         t.equal(r["dns"], want and dict(zip(("servers", "search_domains", "match_domains"), want)), f"dns, {what}")
@@ -81,7 +81,7 @@ def check_valid(t):
                     ("only the key", {"key": pki["key"]})):
         t.equal(ok(f"PEM in the configuration, pki is {name}", inline, p)["certificate"]["name"], "phone", "name")
     other = sign(t, "tablet", number=8)
-    t.equal(ok("pki replaces the options", inline, other)["networks"], ["10.99.0.8/24"], "networks of the certificate from pki")
+    t.equal(ok("pki replaces the options", inline, other)["networks"], ["10.20.30.8/24"], "networks of the certificate from pki")
     many = host.do("many", "bok_check", [json.dumps(c), keys, json.dumps(pki)], 10, 8)
     t.equal((len(many["results"]), many["errors"]), (1, []), "80 checks from 8 threads give one result")
 
@@ -92,20 +92,20 @@ def check_versions(t):
     host, c, keys, _ = prepare(t)
     ca1 = authority(t, "old-authority", -3600, "8760h", "-version", "1")
     r = host.check(json.dumps(c), keys, json.dumps(sign(t, "old", ca1, 0, "-version", "1")))
-    t.equal(r.get("networks"), ["10.99.0.7/24"], f"a certificate of version 1: {r}")
+    t.equal(r.get("networks"), ["10.20.30.7/24"], f"a certificate of version 1: {r}")
     # Both certificates need the same key pair, so it is made first.
     pair = host.json("bok_generate_node_keys")
     t.write("pub", pair["public_key"])
     texts = {"ca": "", "cert": "", "key": pair["private_key"]}
     for version in (1, 2):
         t.run(t.bok_cert, "sign", "-ca-crt", f"{t.pki}/ca.crt", "-ca-key", f"{t.pki}/ca.key", "-version", str(version), "-name",
-              f"both-{version}", "-networks", "10.99.0.21/24", "-in-pub", t.path("pub"), "-out-crt", t.path(f"both{version}.crt"))
+              f"both-{version}", "-networks", "10.20.30.21/24", "-in-pub", t.path("pub"), "-out-crt", t.path(f"both{version}.crt"))
         with open(t.path(f"both{version}.crt")) as f:
             texts["cert"] += f.read()
     with open(f"{t.pki}/ca.crt") as f:
         texts["ca"] = f.read()
     r = host.check(json.dumps(c), keys, json.dumps(texts))
-    t.equal((r.get("networks"), r.get("certificate", {}).get("name")), (["10.99.0.21/24"], "both-2"), f"version 2 is preferred: {r}")
+    t.equal((r.get("networks"), r.get("certificate", {}).get("name")), (["10.20.30.21/24"], "both-2"), f"version 2 is preferred: {r}")
 
 
 @test(secs=4)
@@ -132,7 +132,7 @@ def check_codes(t):
     bad("range", "config", r"config:2: bok\.max_datagram: must be between 576 and 1452", "bok:\n  max_datagram: 5\n")
     bad("address without port", "config", r"config:1: bok\.public_addrs: entry 1 has no port and listen\.port is 0",
         "bok: {public_addrs: [192.0.2.1]}\nlisten: {port: 0}\n")
-    bad("a route that Nebula refuses", "config", "(?s).+", put(c, "tun.unsafe_routes", [{"route": "nonsense", "via": "10.99.0.1"}]))
+    bad("a route that Nebula refuses", "config", "(?s).+", put(c, "tun.unsafe_routes", [{"route": "nonsense", "via": "10.20.30.1"}]))
     bad("a firewall rule that Nebula refuses", "config", "(?s).+", put(c, "firewall.inbound", [{"port": "x", "proto": "any", "host": "any"}]))
     bad("dns without servers", "config", "(?s).+", put(c, "dns", {"enabled": True, "nameservers": [], "search_domains": ["example.com"]}))
     # keys
@@ -221,7 +221,7 @@ def check_sections(t):
              'listen.send_recv_error is not "always", recovery after a crash takes longer')
     warnings("accept_recv_error", put(c, "listen.accept_recv_error", "never"),
              'listen.accept_recv_error is not "always", recovery after a crash takes longer')
-    warnings("names", put(c, "static_host_map", {"10.99.0.10": ["node.example.com:23817"]}),
+    warnings("names", put(c, "static_host_map", {"10.20.30.10": ["node.example.com:23817"]}),
              "static_host_map contains host names, their DNS queries are not disguised")
 
     def refused(what, config, text):
@@ -259,7 +259,7 @@ def check_values(t):
             r = host.check(json.dumps(put(c, option, v)), keys, pki)
             t.check("error" not in r, f"{option}: {v} is accepted: {r}")
     option, text, bad, good = CADENCE
-    names = put(c, "static_host_map", {"10.99.0.10": ["node.example.com:23817"]})
+    names = put(c, "static_host_map", {"10.20.30.10": ["node.example.com:23817"]})
     t.equal(host.check(json.dumps(put(names, option, bad[0])), keys, pki), {"code": "config", "error": f"{option}: {text}"}, option)
     t.check("error" not in host.check(json.dumps(put(names, option, good[0])), keys, pki), f"{option}: {good[0]} is accepted")
     t.equal(host.check(json.dumps(put(names, option, "9999ms")), keys, pki), {"code": "config", "error": f"{option}: must be at least 10s"}, "9999ms")
@@ -331,9 +331,9 @@ def merge_keys(t):
         r = host.check(json.dumps(config), keys, pki)
         t.equal((r.get("mtu"), r.get("warnings")), (1300, []), f'quoted "<<" in {what}: {r}')
     text = "\n".join(f"{k}: {json.dumps(v)}" for k, v in c.items() if k not in ("listen", "lighthouse")) + "\n"
-    merged = text + "x: &x {batch: 99999, port: 0}\nlisten: {<<: *x}\nlighthouse: {hosts: [10.99.0.10]}\n"
+    merged = text + "x: &x {batch: 99999, port: 0}\nlisten: {<<: *x}\nlighthouse: {hosts: [10.20.30.10]}\n"
     t.equal(host.check(merged, keys, pki), {"code": "config", "error": "listen.batch: must not be above 1024"}, "a refused value through a merge key")
-    merged = text + "x: &x {sshd: {enabled: true}, tun: {mtu: 1400}}\n<<: *x\nlighthouse: {hosts: [10.99.0.10]}\n"
+    merged = text + "x: &x {sshd: {enabled: true}, tun: {mtu: 1400}}\n<<: *x\nlighthouse: {hosts: [10.20.30.10]}\n"
     r = host.check(merged, keys, pki)
     t.equal((r.get("mtu"), r.get("warnings")), (1400, ["sshd is ignored in the library"]), f"sections through a merge key: {r}")
 
@@ -348,7 +348,7 @@ def imported(t):
     t.need("/etc/bok/ca.crt" in config and "key_file: /etc/bok/keys" in config, "the README has such a configuration")
     config += "sshd: {enabled: true, listen: 127.0.0.1:2222, host_key: /etc/bok/ssh_host_key}\n"
     r = host.check(config, keys, json.dumps(pki))
-    t.equal(r.get("networks"), ["10.99.0.7/24"], f"valid: {r}")
+    t.equal(r.get("networks"), ["10.20.30.7/24"], f"valid: {r}")
     t.equal(sorted(r.get("warnings", [])), ["bok.key_file is ignored, the keys are passed separately", "sshd is ignored in the library"], "warnings")
     t.equal(host.check(config, keys, None), {"code": "ca", "error": "pki.ca: must be a PEM text, not a file"}, "without pki")
 
@@ -358,8 +358,8 @@ def isolated(t):
     """bok_check gives the same result in a process that may open neither files nor sockets"""
     traced = Host(t, trace=True)
     host, c, keys, pki = prepare(t)
-    full = {**c, "sshd": {"enabled": True, "host_key": "/etc/bok/x"}, "dns": {"enabled": True, "nameservers": ["10.99.0.1"], "search_domains": ["a.example"]},
-            "tun": {"unsafe_routes": [{"route": "192.0.2.0/24", "via": "10.99.0.1"}]}}
+    full = {**c, "sshd": {"enabled": True, "host_key": "/etc/bok/x"}, "dns": {"enabled": True, "nameservers": ["10.20.30.1"], "search_domains": ["a.example"]},
+            "tun": {"unsafe_routes": [{"route": "192.0.2.0/24", "via": "10.20.30.1"}]}}
     traced.delay({"refuse": ["open", "openat", "openat2", "creat", "socket", "bind", "listen", "connect"]})
     since = time.time()
     for what, a in (("simple", (json.dumps(c), keys, json.dumps(pki))), ("with everything", (json.dumps(full), keys, json.dumps(pki))),
@@ -369,7 +369,7 @@ def isolated(t):
     tried = [(e["name"], e.get("path")) for e in traced.calls(since=since) if e["name"] in ("open", "openat", "openat2", "socket", "bind", "connect", "listen")]
     t.note(attempts=sorted(set(map(str, tried))))
     # Nebula would look up these names in a check, but the library does not let it.
-    names = json.dumps(put(c, "static_host_map", {"10.99.0.10": ["node.example.com:23817", "192.0.2.10:23817"]}))
+    names = json.dumps(put(c, "static_host_map", {"10.20.30.10": ["node.example.com:23817", "192.0.2.10:23817"]}))
     t.equal(traced.check(names, keys, json.dumps(pki)), host.check(names, keys, json.dumps(pki)), "host names: result without files and sockets")
     t.equal([x for x in tried if x[0] == "socket"], [], "sockets that the library tried to open")
 
@@ -465,21 +465,21 @@ def value_limits(t):
         check(f"expression {x}", expressions(x), f'{option}: an expression contains "{{", "\\p" or "\\P"')
 
     def hosts(*counts, name="192.0.2.{}:{}"):
-        return {**c, "static_host_map": {"10.99.0.10": ["192.0.2.10:23817"], **{
-            f"10.99.0.{20 + i}": [name.format(i + 1, 1000 + j) for j in range(n)] for i, n in enumerate(counts)}}}
+        return {**c, "static_host_map": {"10.20.30.10": ["192.0.2.10:23817"], **{
+            f"10.20.30.{20 + i}": [name.format(i + 1, 1000 + j) for j in range(n)] for i, n in enumerate(counts)}}}
     # The lighthouse has one more address in this configuration.
     many, names = "static_host_map: more than 256 addresses in total", "h{}-{}.example.com:5"
     check("64 addresses for one host, 256 in total", hosts(64, 64, 64, 63))
     check("257 addresses in total", hosts(64, 64, 64, 64), many)
-    check("257 addresses of as many hosts", {**c, "static_host_map": {f"10.99.{i // 250}.{i % 250 + 1}": ["192.0.2.1:5"] for i in range(257)}}, many)
+    check("257 addresses of as many hosts", {**c, "static_host_map": {f"10.20.{i // 250 + 30}.{i % 250 + 1}": ["192.0.2.1:5"] for i in range(257)}}, many)
     check("65 addresses for one host", hosts(3, 65), "static_host_map: more than 64 addresses for one host")
     check("32 names", hosts(20, 12, name=names))
     check("33 names", hosts(20, 13, name=names), "static_host_map: more than 32 host names")
     check("names count as addresses", {**c, "static_host_map": {**hosts(64, 64, 64, 32)["static_host_map"],
-                                                                "10.99.0.99": [f"n{i}.example.com:5" for i in range(32)]}}, many)
+                                                                "10.20.30.99": [f"n{i}.example.com:5" for i in range(32)]}}, many)
     for option, error in (("lighthouse.hosts", "lighthouse.hosts: more than 16 entries"), ("relay.relays", "relay.relays: more than 16 entries")):
         for n in (16, 17):
-            peers = [f"10.99.0.{20 + i}" for i in range(n)]
+            peers = [f"10.20.30.{20 + i}" for i in range(n)]
             check(f"{n} entries in {option}", put(hosts(*[1] * n), option, peers), error if n > 16 else None)
     t.note(slowest=round(slowest[0], 2), slowest_value=slowest[1])
     t.check(slowest[0] < 5, f"{slowest[1]}: took {slowest[0]:.1f} s")
@@ -493,7 +493,7 @@ def long_errors(t):
     key = t.add_key(wire.Key())
 
     def error(route):
-        return host.check(json.dumps(put(c, "tun.unsafe_routes", [{"route": route, "via": "10.99.0.1"}])), keys, pki).get("error", "")
+        return host.check(json.dumps(put(c, "tun.unsafe_routes", [{"route": route, "via": "10.20.30.1"}])), keys, pki).get("error", "")
     short, long = error("nonsense"), error("n" * 200_000)
     t.check("nonsense" in short and not short.endswith("[...]"), f"a short error is complete: {short}")
     t.check(len(long.encode()) <= 4096 and long.endswith(" [...]") and "nnnn" in long, f"a long one is cut: {len(long.encode())} bytes, {long[-30:]!r}")
@@ -525,7 +525,7 @@ def no_dns_queries(t):
         base, k, p = json.loads(n.arguments()[0]), *n.arguments()[1:]
 
         def named(name, **more):
-            return json.dumps({**base, "static_host_map": {**base["static_host_map"], "10.99.0.77": [f"{name}.example.com:5"]}, **more})
+            return json.dumps({**base, "static_host_map": {**base["static_host_map"], "10.20.30.77": [f"{name}.example.com:5"]}, **more})
         since = time.time()
         r = n.host.check(named("checked"), k, p)
         t.check(any("host names" in w for w in r.get("warnings", [])), f"the names are accepted with a warning: {r}")
@@ -571,13 +571,13 @@ def generate(t):
     t.add_pem("generated key", pairs[0]["private_key"])
     t.write("phone.pub", pairs[0]["public_key"])
     r = t.run(t.bok_cert, "sign", "-ca-crt", f"{t.pki}/ca.crt", "-ca-key", f"{t.pki}/ca.key", "-name", "phone", "-networks",
-              "10.99.0.7/24", "-in-pub", t.path("phone.pub"), "-out-crt", t.path("phone.crt"))
+              "10.20.30.7/24", "-in-pub", t.path("phone.pub"), "-out-crt", t.path("phone.crt"))
     t.need(r.returncode == 0, f"bok-cert accepts the public key: {r.err}")
     texts = pki_texts(t, "node-alpha")
     with open(t.path("phone.crt")) as f:
         texts.update(cert=f.read(), key=pairs[0]["private_key"])
     r = host.check(json.dumps(base_config()), lines[0], json.dumps(texts))
-    t.equal(r.get("networks"), ["10.99.0.7/24"], f"the whole path of a new phone: {r}")
+    t.equal(r.get("networks"), ["10.20.30.7/24"], f"the whole path of a new phone: {r}")
 
 
 @test(secs=6, namespace=False, library=True)

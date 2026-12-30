@@ -173,7 +173,7 @@ def warnings_repeat(t):
     t.equal(len(n.grep("bok.public_addrs is not set on a lighthouse")), 1, "at the start")
     n.reload()
     t.equal(len(n.grep("bok.public_addrs is not set on a lighthouse")), 2, "after a reload")
-    n.config["static_host_map"] = {"10.99.0.77": ["node.example.com:23817"]}
+    n.config["static_host_map"] = {"10.20.30.77": ["node.example.com:23817"]}
     n.reload()
     t.equal(len(n.grep("static_host_map contains host names")), 1, "a new cause")
     n.config["static_host_map"] = {}
@@ -260,7 +260,7 @@ def refused_values(t):
     stop, start = n.ping_until_stopped(lab.B, 0.05), time.time()
     levels = ["debug", "info"]
     with_name = json.loads(json.dumps(good))
-    with_name["static_host_map"]["10.99.0.77"] = ["node.example.com:23817"]
+    with_name["static_host_map"]["10.20.30.77"] = ["node.example.com:23817"]
     for i, row in enumerate([*ROWS, *ROUTINES, CADENCE]):
         option, text, bad, valid = row
         # First without a previous value, then with one.
@@ -309,7 +309,7 @@ def activated_values(t):
     t.need(lab.connected(n, lab.B), "such values are accepted while nothing uses them")
     good, stop = json.loads(json.dumps(n.config)), n.ping_until_stopped(lab.B, 0.05)
     names = json.loads(json.dumps(good))
-    names["static_host_map"]["10.99.0.77"] = ["node.example.com:23817"]
+    names["static_host_map"]["10.20.30.77"] = ["node.example.com:23817"]
     for what, config in (("the first host name", names), ("the type of the statistics", put(good, "stats.type", "prometheus")),
                          ("both", put(names, "stats.type", "prometheus"))):
         since = len(n.log())

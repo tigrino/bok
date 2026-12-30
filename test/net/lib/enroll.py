@@ -505,7 +505,7 @@ def sign_content(authority, text, context=b"bok enroll reply 1"):
     return text + ed25519_sign(authority.seed, text, context)
 
 
-def reply(request, authority, keys, config, *, cas=None, cert=None, networks=("10.99.0.7/24",), groups=(), name=None, created=None):
+def reply(request, authority, keys, config, *, cas=None, cert=None, networks=("10.20.30.7/24",), groups=(), name=None, created=None):
     """A correct reply."""
     cert = cert or authority.issue(name or request.name, request.node, networks=networks, groups=groups)
     return seal(request, sign_content(authority, content(request.hash, cas or [authority.cert], cert, keys, config, created)))

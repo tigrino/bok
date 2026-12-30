@@ -54,7 +54,7 @@ class Node:
         self.addr = lab.address(name, net, family)
         self.plain = plain
         self.binary = lab.t.nebula if plain else lab.t.bok
-        self.vpn = f"10.99.0.{HOSTS[name]}"
+        self.vpn = f"10.20.30.{HOSTS[name]}"
         self.dir = lab.t.dir
         self.proc = self.pid = None
         self.offset = None      # wrong clock in seconds, None for the normal clock

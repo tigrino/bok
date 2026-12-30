@@ -62,7 +62,7 @@ func TestHideSecretsKeepsUsableValues(t *testing.T) {
 		all[value] = []any{value, map[string]any{value: value}, map[any]any{value: value}}
 	}
 	for _, settings := range []map[string]any{
-		{"static_host_map": map[string]any{"10.99.0.1": []any{"bok1:4000", "vpn-bok1:4000"}}},
+		{"static_host_map": map[string]any{"10.20.30.1": []any{"bok1:4000", "vpn-bok1:4000"}}},
 		{"stats": map[string]any{"listen": "bok1:9090", "host": "bok1:9999"}},
 		all,
 	} {

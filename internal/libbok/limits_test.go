@@ -137,29 +137,29 @@ func TestLimitsOfLists(t *testing.T) {
 			numbered(count, func(i int) string { return fmt.Sprintf(`'%d%s': true, `, i, expression) })+"}}}")
 	}
 	hosts := func(count int, entry func(i int) string) string {
-		return with("static_host_map", "{10.99.0.1: ["+numbered(count, entry)+"]}")
+		return with("static_host_map", "{10.20.30.1: ["+numbered(count, entry)+"]}")
 	}
 	address := func(i int) string { return fmt.Sprintf("'192.0.2.1:%d', ", i+1) }
 	manyNames := func(count int) string {
 		return with("static_host_map", "{"+numbered(count, func(i int) string {
-			return fmt.Sprintf("10.99.1.%d: 'h%d.example.com:1', ", i, i)
+			return fmt.Sprintf("10.20.31.%d: 'h%d.example.com:1', ", i, i)
 		})+"}")
 	}
 	// Names count as well, one for each host.
 	total := func(count int) string {
 		return with("static_host_map", "{"+numbered((count+63)/64, func(i int) string {
 			size := min(64, count-64*i)
-			return fmt.Sprintf("10.99.1.%d: ['a.example.com:1', %s], ", i, numbered(size-1, address))
+			return fmt.Sprintf("10.20.31.%d: ['a.example.com:1', %s], ", i, numbered(size-1, address))
 		})+"}")
 	}
 	vpnAddrs := func(count int) string {
-		return "[" + numbered(count, func(i int) string { return fmt.Sprintf("10.99.0.%d, ", i+10) }) + "]"
+		return "[" + numbered(count, func(i int) string { return fmt.Sprintf("10.20.30.%d, ", i+10) }) + "]"
 	}
 	lighthouses := func(count int) string {
 		return text(map[string]string{
 			"lighthouse": "{hosts: " + vpnAddrs(count) + "}",
 			"static_host_map": "{" + numbered(count, func(i int) string {
-				return fmt.Sprintf("10.99.0.%d: ['192.0.2.1:%d'], ", i+10, i+1)
+				return fmt.Sprintf("10.20.30.%d: ['192.0.2.1:%d'], ", i+10, i+1)
 			}) + "}",
 		})
 	}
@@ -192,14 +192,14 @@ func TestLimitsOfLists(t *testing.T) {
 	cheap(t, 300, func() {
 		checkOK(t, id, with("pki", "{blocklist: ["+numbered(4000, func(i int) string { return fmt.Sprintf("'%064x', ", i) })+"]}"))
 		checkOK(t, id, with("tun", "{unsafe_routes: ["+numbered(1000, func(i int) string {
-			return fmt.Sprintf("{route: 198.18.%d.%d/32, via: 10.99.0.1}, ", i/250, i%250)
+			return fmt.Sprintf("{route: 198.18.%d.%d/32, via: 10.20.30.1}, ", i/250, i%250)
 		})+"]}"))
 	})
 }
 
 func TestLimitsOfValues(t *testing.T) {
 	id, key := newIdentity(t), newNetworkKey()
-	const names = "static_host_map: {10.99.0.1: ['lighthouse.example.com:1']}\n"
+	const names = "static_host_map: {10.20.30.1: ['lighthouse.example.com:1']}\n"
 	section := func(option, value string) string {
 		parts := strings.Split(option, ".")
 		if len(parts) == 3 {
@@ -252,7 +252,7 @@ func TestCheckAsksNobody(t *testing.T) {
 	}}
 
 	id := newIdentity(t)
-	config := with("static_host_map", `{10.99.0.1: ["one.example.com:1", "192.0.2.7:1"], 10.99.0.2: "two.example.com:1"}`)
+	config := with("static_host_map", `{10.20.30.1: ["one.example.com:1", "192.0.2.7:1"], 10.20.30.2: "two.example.com:1"}`)
 	got := checkOK(t, id, config)
 	if len(got.Warnings) != 1 {
 		t.Errorf("warnings: %q", got.Warnings)
@@ -270,7 +270,7 @@ func TestCheckAsksNobody(t *testing.T) {
 		t.Errorf("the node gets %s", hosts)
 	}
 	// Mistakes in the option are still found.
-	for _, hosts := range []string{"{10.99.0.1: ['one.example.com']}", "{10.99.0.1: ['one.example.com:x']}", "{x: ['one.example.com:1']}"} {
+	for _, hosts := range []string{"{10.20.30.1: ['one.example.com']}", "{10.20.30.1: ['one.example.com:x']}", "{x: ['one.example.com:1']}"} {
 		if got := parse[failureResult](t, new(Library).Check(with("static_host_map", hosts), newNetworkKey(), id.pki())); got.Code != "config" {
 			t.Errorf("%s: %+v", hosts, got)
 		}
@@ -351,8 +351,8 @@ func TestDNSAddressLimit(t *testing.T) {
 	// The only peer is a lighthouse whose name resolves to many addresses. Each handshake
 	// round is sent to all of them, so the sealed counter grows with their number.
 	n.config = text(map[string]string{
-		"static_host_map": `{10.99.0.9: ["flood.example:4242"]}`,
-		"lighthouse":      "{hosts: [10.99.0.9], interval: 10}",
+		"static_host_map": `{10.20.30.9: ["flood.example:4242"]}`,
+		"lighthouse":      "{hosts: [10.20.30.9], interval: 10}",
 		"handshakes":      "{try_interval: 100ms}",
 	})
 	n.mustStart()

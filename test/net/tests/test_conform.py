@@ -139,7 +139,7 @@ def dead_peers(lab, node, count=DEAD):
     lab.ip("X", [f"addr add 198.51.100.{i}/32 dev e0" for i in range(1, count + 1)])
     node.sh("ip route add 198.51.100.0/24 dev e0")
     lab.inside("X", lambda: lab.sink(PORT))
-    return {f"10.99.0.{100 + i}": [f"198.51.100.{i}:{PORT}"] for i in range(1, count + 1)}
+    return {f"10.20.30.{100 + i}": [f"198.51.100.{i}:{PORT}"] for i in range(1, count + 1)}
 
 
 @test(secs=16)
