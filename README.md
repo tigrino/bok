@@ -97,8 +97,8 @@ make android NDK=/path/to/ndk   # the library for Android, needs the Android NDK
 ```
 
 The library contains a complete node for use in an app. Its functions are described in
-`cmd/libbok/bok.h`. We test it on Linux only. An
-[Android app](https://github.com/tigrino/bok-android-client) that uses it is in development.
+`cmd/libbok/bok.h`. We test it on Linux only. The
+[Android app](https://github.com/tigrino/bok-android-client) uses it.
 
 Nebula is not part of this repository. The build downloads a fixed version of it,
 verifies it and applies a small patch, which lets Bok reach the network socket. For
@@ -251,6 +251,10 @@ Bok itself does not check this signature. On the nodes, only `ca.crt` counts, so
 offline and protect it with a passphrase (`bok-cert ca -encrypt`).
 
 ### Adding a phone
+
+Install the [app](https://github.com/tigrino/bok-android-client/releases) on the phone, which
+needs Android 8.0 or newer. Bok does not provide names of computers on phones yet, so use their VPN
+addresses.
 
 There are two ways. An invitation is quick, a request is safer, because the private key never
 leaves the phone. Both work on Linux only, in the directory with `ca.crt`, `ca.key` and `keys`,
