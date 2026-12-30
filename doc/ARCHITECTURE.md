@@ -932,8 +932,9 @@ checks that the 64-bit libraries are aligned for pages of 16 KB, and adds a file
 licences of everything they contain. The app builds the library itself, nothing is published
 in binary form.
 
-**Releases** are signed Git tags `vX.Y.Z`. The app pins the tag together with the full commit
-hash. The version of the interface changes independently of the version of Bok.
+**Releases** are annotated Git tags `vX.Y.Z`. They are not signed. The app pins the full
+commit hash, which identifies the source exactly. The version of the interface changes
+independently of the version of Bok.
 
 Other systems build from source. On Windows, Bok also needs the `wintun.dll` driver file
 and runs only as a console program for now. Windows has no reload signal, so key
