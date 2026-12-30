@@ -200,7 +200,7 @@ func (i *invitation) run() error {
 	for n, c := range i.known {
 		known[n] = c.crt
 	}
-	warnings = append(warnings, i.collisions(known)...)
+	warnings = append(warnings, i.nameWarnings(known)...)
 	if err := i.rehearse(); err != nil {
 		return err
 	}

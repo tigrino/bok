@@ -4441,20 +4441,26 @@ its end, the node continues, and foreign names get SERVFAIL, also those that wai
 
 **bok invite -settings** copies the section `bok_names` of the node with the same values, but
 without `enabled`, because this option has another meaning on a phone. If nothing is left, there is
-no section. It stands before `bok`.
+no section. It stands before `bok`. The section is written from `names.Settings`, because Nebula
+reads a name such as `1e3` as a number. `zone` appears if the node has the option, and a fixed name
+stands without the zone if one label is left that is a DNS name.
 
 **bok enroll** and **bok invite** check the template with `bok_check`, so all errors and warnings of
 this section appear before the question. In addition they compare the name of the new certificate
 with `Collisions`, with the zone of the template and the networks of the new certificate. Known
 certificates are those that `bok invite` reads anyway, for `bok enroll` the readable ones among the
-same files, and for both those in `/var/lib/bok/names`. A file that cannot be read there is ignored
-without a message. For each result there is a warning before the question, also with `-cert`:
+same files, and for both those in `/var/lib/bok/names`. Those in `pki.blocklist` of the template do
+not count. `Displaced` is asked in the same way. For each result there is a warning before the
+question, also with `-cert`. The third one stands for each file that cannot be used, except a missing
+one and those in the current directory that do not belong to Nebula:
 
 ```
-Warning: "NAS" would be reached as nas.bok, like "nas" at 10.20.30.5, fingerprint 1cd91f924a7e.... Neither is answered until one of them is blocked.
+Warning: "NAS" would be reached as nas.bok, like "nas" at 10.20.30.5, fingerprint 1cd91f924a7e.... Phones answer neither of them. If this host got a new address, block the old certificate. If they are two hosts, use another name.
+Warning: "guest" takes the address 10.20.30.5 from "nas", fingerprint 1cd91f924a7e.... Phones do not find it as nas.bok any more.
+Warning: names could not be compared with /var/lib/bok/names: permission denied
 ```
 
-The fingerprint is complete. It is a warning and no error, because a host with a new address is a
+The fingerprints are complete. It is a warning and no error, because a host with a new address is a
 proper case. Without a collision, output and behaviour stay as they are. All existing errors come
 first.
 
@@ -4586,8 +4592,9 @@ In isolated networks, with real programs:
 - An intended panic in the fetching: known and foreign names still work. One in the handling of a
   query: the next query works.
 - `bok invite` and `bok enroll`: `NAS`, `nas.bok` and `nas` against a known `nas`, with the same and
-  another address, expired 29 and 31 days ago. Without a collision, output and exit code are those
-  of 1.0.0.
+  another address, expired 29 and 31 days ago, and on the block list of the template. Another name
+  with the address of `nas`. A list of the lighthouse that cannot be read. Without a collision,
+  output and exit code are those of 1.0.0.
 - Descriptors: each row of section 15.12 with the recorder of system calls, closed exactly once, 15
   starts and stops, stop during a round, during a waiting query and with a full socket. Limits of
   the suite for time, threads and memory.

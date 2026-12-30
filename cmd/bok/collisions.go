@@ -3,8 +3,13 @@
 package main
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io/fs"
+	"net/netip"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/slackhq/nebula/cert"
@@ -18,48 +23,101 @@ import (
 var lighthouseNames = "/var/lib/bok/" + node.NamesFile
 
 // readableCertificates returns the certificates in the files that "bok invite" reads, too. Here
-// they serve only for a warning, so files that cannot be used are ignored.
-func readableCertificates() []cert.Certificate {
-	var found []cert.Certificate
-	for _, pattern := range []string{filepath.Join(phonesDirectory, "*.crt"), "*.crt"} {
-		files, _ := filepath.Glob(pattern)
+// they serve only for a warning, so files that cannot be used cause another one and no error.
+func readableCertificates() (found []cert.Certificate, warnings []string) {
+	for _, directory := range []string{phonesDirectory, "."} {
+		files, _ := filepath.Glob(filepath.Join(directory, "*.crt"))
 		for _, name := range files {
-			text, err := readRegularFile(name, maxOtherFile)
-			if err != nil || len(text) > maxOtherFile {
-				continue
+			certificates, err := certificatesFrom(name, directory == phonesDirectory)
+			if err != nil {
+				warnings = append(warnings, notCompared(shownFile(name), err))
 			}
-			if certificates, err := readCertificates(text); err == nil {
-				found = append(found, certificates...)
-			}
+			found = append(found, certificates...)
 		}
 	}
-	return found
+	return found, warnings
 }
 
-// collisions returns a warning for each known certificate with which the new one would share a
-// name, but no address. Phones would answer neither of them. checkTemplate has accepted the
-// template.
-func (e *enrolment) collisions(known []cert.Certificate) (warnings []string) {
+// certificatesFrom returns nothing for a file in the current directory that does not belong to
+// Nebula.
+func certificatesFrom(name string, phone bool) ([]cert.Certificate, error) {
+	text, err := readRegularFile(name, maxOtherFile)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, nil
+	case err != nil:
+		if phone || errors.Is(err, fs.ErrPermission) {
+			return nil, reason(errors.Unwrap(err))
+		}
+		return nil, nil
+	case !phone && !bytes.Contains(text, []byte("-----BEGIN NEBULA CERTIFICATE")):
+		return nil, nil
+	case len(text) > maxOtherFile:
+		return nil, errors.New("too large")
+	}
+	return readCertificates(text)
+}
+
+func notCompared(file string, err error) string {
+	return fmt.Sprintf("names could not be compared with %s: %v", file, err)
+}
+
+// nameWarnings compares the new certificate with those that are known. checkTemplate has accepted
+// the template. Certificates on its block list do not count, because phones ignore them.
+func (e *enrolment) nameWarnings(known []cert.Certificate) (warnings []string) {
 	settings, err := bokconfig.ParseNames([]byte(e.template))
 	if err != nil {
 		return nil
 	}
-	if store, _, err := node.ReadNames(lighthouseNames); err == nil {
-		known = append(known, store.Certificates()...)
+	c, err := loadTemplate(e.template)
+	if err != nil {
+		return nil
 	}
-	answered, _ := names.Answered(e.content.Name, settings.Zone)
-	for _, c := range names.Collisions(e.content.Name, e.content.Networks, known, settings.Zone, e.now) {
-		fingerprint, err := c.Fingerprint()
-		if err != nil {
-			continue
-		}
-		var addrs []string
-		for _, network := range c.Networks() {
-			addrs = append(addrs, network.Addr().String())
-		}
+	store, _, err := node.ReadNames(lighthouseNames)
+	if err == nil {
+		known = append(slices.Clone(known), store.Certificates()...)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		warnings = append(warnings, notCompared(lighthouseNames, err))
+	}
+	blocked := make(map[string]bool)
+	for _, entry := range c.GetStringSlice("pki.blocklist", nil) {
+		blocked[strings.ToLower(strings.TrimSpace(entry))] = true
+	}
+	known = slices.DeleteFunc(slices.Clone(known), func(c cert.Certificate) bool { return blocked[fingerprintOf(c)] })
+
+	name, networks := e.content.Name, e.content.Networks
+	for _, c := range names.Collisions(name, networks, known, settings.Zone, e.now) {
 		warnings = append(warnings, fmt.Sprintf(
-			"%s would be reached as %s, like %s at %s, fingerprint %s. Neither is answered until one of them is blocked.",
-			quotedASCII(e.content.Name), answered[0], quotedASCII(c.Name()), strings.Join(addrs, ", "), fingerprint))
+			"%s would be reached as %s, like %s at %s, fingerprint %s. Phones answer neither of them. "+
+				"If this host got a new address, block the old certificate. If they are two hosts, use another name.",
+			quotedASCII(name), answered(name, settings), quotedASCII(c.Name()), addresses(c, nil), fingerprintOf(c)))
+	}
+	for _, c := range names.Displaced(name, networks, known, settings.Zone, e.now) {
+		warnings = append(warnings, fmt.Sprintf(
+			"%s takes the address %s from %s, fingerprint %s. Phones do not find it as %s any more.",
+			quotedASCII(name), addresses(c, networks), quotedASCII(c.Name()), fingerprintOf(c), answered(c.Name(), settings)))
 	}
 	return warnings
+}
+
+func answered(name string, settings *names.Settings) string {
+	list, _ := names.Answered(name, settings.Zone)
+	return strings.Join(list, ", ")
+}
+
+// fingerprintOf returns "" only for certificates that nobody could have read.
+func fingerprintOf(c cert.Certificate) string {
+	fingerprint, _ := c.Fingerprint()
+	return fingerprint
+}
+
+// addresses returns the addresses of a certificate, only those in networks if it is not nil.
+func addresses(c cert.Certificate, networks []netip.Prefix) string {
+	var addrs []string
+	for _, n := range c.Networks() {
+		if networks == nil || slices.ContainsFunc(networks, func(other netip.Prefix) bool { return other.Addr() == n.Addr() }) {
+			addrs = append(addrs, n.Addr().String())
+		}
+	}
+	return strings.Join(addrs, ", ")
 }

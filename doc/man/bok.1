@@ -159,10 +159,14 @@ Read it to the user by telephone or in person, never send it in a message.
 The phone will trust every CA that the command lists, not only the one that signs.
 .Pp
 A warning appears if another certificate has the same name and a different address, because phones
-would then find neither of the two by name.
-The command compares the name with the certificates in the current directory, in
+would then find neither of the two by name, and if the new certificate takes the address of a host
+with another name.
+The command compares it with the certificates in the current directory, in
 .Pa phones
-and in the list of a lighthouse, if it can read them.
+and in the list of a lighthouse, which only root can read.
+Certificates in
+.Va pki.blocklist
+of the template do not count.
 .Cm invite
 does the same.
 .Pp

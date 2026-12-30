@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -16,7 +17,9 @@ import (
 
 	"github.com/slackhq/nebula/cert"
 	"github.com/slackhq/nebula/config"
+	bokconfig "github.com/tigrino/bok/internal/config"
 	"github.com/tigrino/bok/internal/enroll"
+	"github.com/tigrino/bok/internal/names"
 	"golang.org/x/sys/unix"
 )
 
@@ -536,6 +539,9 @@ func TestInviteSettings(t *testing.T) {
 		"zone and hosts": {node + hosts + "lighthouse: {hosts: [10.20.30.1]}\nbok_names: {enabled: false, zone: lab, hosts: {printer: 192.0.2.10, cam: [10.20.30.91, '2001:db8::10']}}\n",
 			"lighthouse:\n  hosts: [10.20.30.1]\nstatic_host_map:\n  10.20.30.1: [\"198.51.100.1:7\"]\n" + end +
 				"bok_names:\n  hosts:\n    cam:\n      - 10.20.30.91\n      - 2001:db8::10\n    printer: 192.0.2.10\n  zone: lab\n" + junk, ""},
+		"names like numbers": {node + hosts + "lighthouse: {hosts: [10.20.30.1]}\nbok_names: {zone: BOK, hosts: {1e3: 192.0.2.1, 0x10: 192.0.2.2, 2026-12-30: 192.0.2.3, 5.bok: 192.0.2.4, a.b.bok: 192.0.2.5, Bok: 192.0.2.6}}\n",
+			"lighthouse:\n  hosts: [10.20.30.1]\nstatic_host_map:\n  10.20.30.1: [\"198.51.100.1:7\"]\n" + end +
+				"bok_names:\n  hosts:\n    \"0x10\": 192.0.2.2\n    \"1e3\": 192.0.2.1\n    5.bok: 192.0.2.4\n    \"2026-12-30\": 192.0.2.3\n    a.b.bok: 192.0.2.5\n    bok: 192.0.2.6\n  zone: bok\n" + junk, ""},
 		"names are off": {node + hosts + "lighthouse: {hosts: [10.20.30.1]}\nbok_names: {enabled: true}\n",
 			"lighthouse:\n  hosts: [10.20.30.1]\nstatic_host_map:\n  10.20.30.1: [\"198.51.100.1:7\"]\n" + end + junk, ""},
 		"wrong names":    {node + hosts + "lighthouse: {hosts: [10.20.30.1]}\nbok_names: {zone: local}\n", "", "bok: DIR/config.yml:5: bok_names.zone: reserved\n"},
@@ -553,8 +559,17 @@ func TestInviteSettings(t *testing.T) {
 			o.write("config.yml", c.config)
 			cmd := command(t.Context(), "invite", "-settings", "-config", "config.yml")
 			cmd.Dir = o.dir
-			if stdout, stderr, _ := o.run(cmd); stdout != c.want || stderr != strings.ReplaceAll(c.stderr, "DIR", o.dir) {
+			stdout, stderr, code := o.run(cmd)
+			if stdout != c.want || stderr != strings.ReplaceAll(c.stderr, "DIR", o.dir) {
 				t.Errorf("stderr %q, stdout\n%s\nwant\n%s", stderr, stdout, c.want)
+			}
+			if code != 0 {
+				return
+			}
+			// Phones get the same hosts and the same zone.
+			before, after := must[*names.Settings](t)(bokconfig.ParseNames([]byte(c.config))), must[*names.Settings](t)(bokconfig.ParseNames([]byte(stdout)))
+			if after.Enabled = before.Enabled; !reflect.DeepEqual(before, after) {
+				t.Errorf("%+v becomes %+v", before, after)
 			}
 		})
 	}

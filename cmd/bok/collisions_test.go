@@ -26,7 +26,8 @@ func days(from, to int) func(*cert.TBSCertificate) {
 func oldCA(tbs *cert.TBSCertificate) { days(-400, 400)(tbs) }
 
 func collision(name, answered, known, address, fingerprint string) string {
-	return fmt.Sprintf("Warning: %q would be reached as %s, like %q at %s, fingerprint %s. Neither is answered until one of them is blocked.\n",
+	return fmt.Sprintf("Warning: %q would be reached as %s, like %q at %s, fingerprint %s. Phones answer neither of them. "+
+		"If this host got a new address, block the old certificate. If they are two hosts, use another name.\n",
 		name, answered, known, address, fingerprint)
 }
 
@@ -35,7 +36,7 @@ func TestEnrollCollisions(t *testing.T) {
 	nas := o.issue("nas.crt", "nas", "10.20.30.5/24", nil)
 	recent := o.issue("phones/recent.crt", "cam.bok", "10.20.30.29/24", days(-100, -29))
 	o.issue("phones/old.crt", "old", "10.20.30.31/24", days(-100, -31))
-	o.write("damaged.crt", "-----BEGIN NEBULA CERTIFICATE-----\n")
+	o.write("other.crt", "-----BEGIN CERTIFICATE-----\n") // not one of Nebula
 	run := func(args ...string) (warnings string) {
 		t.Helper()
 		_, stderr, code := o.run(o.command(append(args, "-template", "phone.yml", "-out", "reply", "-check", o.phone.Check, "request.txt")...))
@@ -56,6 +57,7 @@ func TestEnrollCollisions(t *testing.T) {
 		{"nas.bok", "10.20.30.7", collision("nas.bok", "nas.bok", "nas", "10.20.30.5", nas)},
 		{"nas", "10.20.30.7", collision("nas", "nas.bok", "nas", "10.20.30.5", nas)},
 		{"nas", "10.20.30.5", ""},
+		{"guest", "10.20.30.5", fmt.Sprintf("Warning: \"guest\" takes the address 10.20.30.5 from \"nas\", fingerprint %s. Phones do not find it as nas.bok any more.\n", nas)},
 		{"cam", "10.20.30.7", collision("cam", "cam.bok", "cam.bok", "10.20.30.29", recent)},
 		{"old", "10.20.30.7", ""},
 		{"nas.lab", "10.20.30.7", ""},
@@ -74,6 +76,27 @@ func TestEnrollCollisions(t *testing.T) {
 	if got := run("-networks", "10.20.30.7/24", "-name", "cam"); got != "" {
 		t.Error(got)
 	}
+	// Phones ignore what the template blocks.
+	o.write("phone.yml", phoneTemplate+"pki: {blocklist: [' "+strings.ToUpper(nas)+"']}\n")
+	for _, address := range []string{"10.20.30.7/24", "10.20.30.5/24"} {
+		if got := run("-networks", address, "-name", "nas"); got != "" {
+			t.Error(got)
+		}
+	}
+	if got := run("-networks", "10.20.30.5/24", "-name", "guest"); got != "" {
+		t.Error(got)
+	}
+	// Files that could contain an equal name.
+	o.write("phone.yml", phoneTemplate)
+	o.write("damaged.crt", "-----BEGIN NEBULA CERTIFICATE-----\n")
+	o.write("phones/x.crt", "x")
+	const damaged = "Warning: names could not be compared with phones/x.crt: not a certificate of Nebula\n" +
+		"Warning: names could not be compared with damaged.crt: not a certificate of Nebula\n"
+	if got := run("-networks", "10.20.30.7/24", "-name", "tablet"); got != damaged {
+		t.Errorf("%s\nwant\n%s", got, damaged)
+	}
+	os.Remove(filepath.Join(o.dir, "phones/x.crt"))
+	os.Remove(filepath.Join(o.dir, "damaged.crt"))
 	// Also for an existing certificate.
 	o.write("phone.yml", phoneTemplate)
 	run("-networks", "10.20.30.7/24", "-name", "NAS")
@@ -117,16 +140,28 @@ func TestLighthouseNames(t *testing.T) {
 	e := &enrolment{now: time.Now(), template: phoneTemplate, content: cert.TBSCertificate{Name: "NAS"}}
 	for name, c := range map[string]struct {
 		content string
-		want    int
-	}{"missing": {"", 0}, "damaged": {content[1:], 0}, "good": {content, 1}} {
+		mode    os.FileMode
+		want    []string // what the warnings contain
+	}{
+		"missing":    {"", 0, nil},
+		"damaged":    {content[1:], 0o600, []string{"names could not be compared with " + lighthouseNames + ": damaged"}},
+		"unreadable": {content, 0, []string{"names could not be compared with " + lighthouseNames + ": permission denied"}},
+		"good":       {content, 0o600, []string{"like \"nas\" at 10.20.30.5"}},
+	} {
+		if name == "unreadable" && os.Getuid() == 0 {
+			continue
+		}
 		if os.Remove(lighthouseNames); c.content != "" {
 			o.write("names", c.content)
+			os.Chmod(lighthouseNames, c.mode)
 		}
-		if got := e.collisions(nil); len(got) != c.want {
+		got := e.nameWarnings(nil)
+		if len(got) != len(c.want) || len(got) > 0 && !strings.Contains(got[0], c.want[0]) {
 			t.Errorf("%s: %q", name, got)
 		}
 		// The certificate from both places counts once.
-		if got := e.collisions(readableCertificates()); len(got) != 1 {
+		known, unreadable := readableCertificates()
+		if got := e.nameWarnings(known); len(unreadable) != 0 || !strings.Contains(got[len(got)-1], "like \"nas\" at 10.20.30.5") || strings.Count(strings.Join(got, ""), "like") != 1 {
 			t.Errorf("%s: %q", name, got)
 		}
 	}

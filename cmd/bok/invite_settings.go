@@ -15,6 +15,7 @@ import (
 
 	"github.com/slackhq/nebula/config"
 	bokconfig "github.com/tigrino/bok/internal/config"
+	"github.com/tigrino/bok/internal/names"
 	"github.com/tigrino/bok/internal/node"
 	"go.yaml.in/yaml/v3"
 )
@@ -70,11 +71,12 @@ func printSettings(path string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := bokconfig.LoadNames(path); err != nil {
+	hosts, err := bokconfig.LoadNames(path)
+	if err != nil {
 		return err
 	}
 	c.Settings = bokconfig.HideSecrets(c.Settings)
-	s, err := settingsFrom(c, path, own.PublicAddrs)
+	s, err := settingsFrom(c, path, own.PublicAddrs, hosts)
 	if err != nil {
 		return fmt.Errorf("settings: %w", err)
 	}
@@ -88,7 +90,7 @@ func printSettings(path string) error {
 	return err
 }
 
-func settingsFrom(c *config.C, path string, public []netip.AddrPort) (*phoneSettings, error) {
+func settingsFrom(c *config.C, path string, public []netip.AddrPort, hosts *names.Settings) (*phoneSettings, error) {
 	s := &phoneSettings{StaticHostMap: make(map[string]flowList), Bok: make(map[string]any)}
 	section, _ := c.Settings["bok"].(map[string]any) // LoadSection has checked it
 	for name, value := range section {
@@ -97,9 +99,9 @@ func settingsFrom(c *config.C, path string, public []netip.AddrPort) (*phoneSett
 		}
 	}
 
-	section, _ = c.Settings["bok_names"].(map[string]any) // LoadNames has checked it
-	s.BokNames = maps.Clone(section)
-	delete(s.BokNames, "enabled") // on a phone it would switch off the lookups
+	section, _ = c.Settings["bok_names"].(map[string]any)
+	_, hasZone := section["zone"]
+	s.BokNames = namesForPhones(hosts, hasZone)
 
 	known := staticHosts(c)
 	lighthouses, relays := c.GetStringSlice("lighthouse.hosts", nil), c.GetStringSlice("relay.relays", nil)
@@ -177,6 +179,37 @@ func settingsFrom(c *config.C, path string, public []netip.AddrPort) (*phoneSett
 	s.Firewall.Outbound = []map[string]string{{"port": "any", "proto": "any", "host": "any"}}
 	s.Firewall.Inbound = []map[string]string{{"port": "any", "proto": "icmp", "host": "any"}}
 	return s, nil
+}
+
+// namesForPhones returns the section bok_names without enabled, which would switch off the lookups
+// on a phone. It does not use the values that Nebula has read, because a name such as 1e3 is a number
+// there.
+func namesForPhones(s *names.Settings, hasZone bool) map[string]any {
+	section := make(map[string]any)
+	if hasZone {
+		section["zone"] = s.Zone
+	}
+	hosts := make(map[string]any)
+	for _, host := range s.Hosts {
+		name := host.Name
+		// Without the zone, which also saves room in the QR codes. "5.bok" cannot be shortened.
+		if label, ok := strings.CutSuffix(name, "."+s.Zone); ok && !strings.Contains(label, ".") {
+			if _, ok := names.CleanName(label); ok {
+				name = label
+			}
+		}
+		addrs := make([]string, len(host.Addrs))
+		for i, addr := range host.Addrs {
+			addrs[i] = addr.String()
+		}
+		if hosts[name] = addrs; len(addrs) == 1 {
+			hosts[name] = addrs[0]
+		}
+	}
+	if len(hosts) > 0 {
+		section["hosts"] = hosts
+	}
+	return section
 }
 
 // ownAddresses reads the VPN addresses of the node from its certificate.

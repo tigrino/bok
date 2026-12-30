@@ -1072,7 +1072,8 @@ not hand them out, because the phone could not check them. DESIGN 15.13 has a co
   them and install it. Only then block its old one. A lighthouse closes the tunnel of a blocked
   certificate, so the other order takes a computer off the network.
 - `bok invite` and `bok enroll` warn before they sign a name that would collide with a known one,
-  comparing the answered names. So `NAS` and `nas` count as `nas.bok`.
+  comparing the answered names. So `NAS` and `nas` count as `nas.bok`. They also warn if the new
+  certificate takes the address of a host with another name.
 
 **How a phone asks a lighthouse.** Nebula's firewall drops a packet of another node before it
 reaches the tun device. These ways were compared:

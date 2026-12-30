@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/slackhq/nebula/cert"
@@ -194,7 +195,8 @@ func (e *enrolment) run() error {
 	if err != nil {
 		return err
 	}
-	warnings = append(warnings, e.collisions(readableCertificates())...)
+	known, unreadable := readableCertificates()
+	warnings = slices.Concat(warnings, unreadable, e.nameWarnings(known))
 	if err := e.showSummary(warnings); err != nil {
 		return err
 	}
