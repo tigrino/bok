@@ -1167,8 +1167,8 @@ after the phone was blocked. A lighthouse with `enabled: false` hands out nothin
   section `dns` names it.
 - With a route for all traffic through the VPN, foreign names still go to the network below. Whoever
   does not want this sets the section `dns` with `match_domains: []`.
-- Not part of it: names on computers, names in other scripts, a choice of the hosts or of the
-  recipients, reverse lookups in networks behind a node.
+- Not part of it: names on computers, which need entries in `/etc/hosts`, names in other scripts, a
+  choice of the hosts or of the recipients, reverse lookups in networks behind a node.
 
 **Together with 1.0.0.** With an old lighthouse only, a new phone knows fixed names and a list
 stored earlier. With both versions it knows all nodes that have contacted a new lighthouse. The
@@ -1476,6 +1476,8 @@ Taken on 2026-12-29, unless another date is given:
     2026-12-30.
 27. **Every member of a network can read the list** with names, addresses and groups of all nodes.
     Confirmed by the owner on 2026-12-30.
+28. **Version 1.1.0 provides names on phones only.** Computers with Linux keep the names in
+    `/etc/hosts`. Decided by the owner on 2026-12-30.
 
 ## 12. Remaining exposure
 
