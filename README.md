@@ -222,27 +222,63 @@ offline and protect it with a passphrase (`bok-cert ca -encrypt`).
 
 ### Adding a phone
 
-A phone creates its private key itself and never gives it away. The app shows a request,
-which the user sends as a file or text, and a code. Save the request to a file on the
-computer with the CA key, and prepare a configuration for all phones without the options
-`ca`, `cert` and `key`:
+There are two ways. An invitation is quick, a request is safer, because the private key never
+leaves the phone. Both work on Linux only, in the directory with `ca.crt`, `ca.key` and `keys`,
+the file with the network key.
+
+**Invitation.** Create the settings for phones once, from the configuration of a node:
+
+```
+sudo bok invite -settings > phone.yml
+```
+
+Then invite each phone with a name of its own:
+
+```
+bok invite tablet
+```
+
+The program shows the name, address and groups that it is going to sign, and then a sequence of
+small QR codes. Scan them with the app until it has all of them. Nothing else has to be typed
+on the phone.
+
+The codes contain the private key of the phone and the network key. **Whoever photographs them
+can join as this phone.** Show them only in person, and only while the phone scans them. If
+somebody else could have seen them, treat the phone as lost.
+
+For a phone elsewhere, `bok invite -file tablet.invite tablet` writes an encrypted file and
+shows a password. Send the file by e-mail or messenger, and read the password to the user by
+telephone. Never send both the same way.
+
+The address is the next free one according to the certificates in this directory. The
+certificates of the nodes should therefore be here as well. `-networks` and `-groups` set
+address and groups, `bok invite -h` lists all flags. The same command with the same name renews
+a certificate, and also delivers a new network key or changed settings. Update `phone.yml` when
+lighthouses or the block list change.
+
+The certificates of the phones are kept in the directory `phones`. `bok invite -list` shows
+them with the fingerprints that you need to block a lost phone.
+
+**Request.** The phone creates its private key itself and never gives it away. The app shows a
+request, which the user sends as a file or text, and a code. Save the request to a file on the
+computer with the CA key. `phone.yml` is the same as for an invitation, or any other
+configuration without the options `ca`, `cert` and `key`:
 
 ```
 bok enroll -networks 10.20.30.7/24 -template phone.yml -out phone.reply request.txt
 ```
 
-This works on Linux only. By default the program expects `ca.crt`, `ca.key` and `keys`, the file
-with the network key, in the current directory. `bok enroll -h` lists all flags.
+`bok enroll -h` lists all flags.
 
-Never paste the text from the phone into a terminal. It comes from somebody else and could contain
-more than the request.
+Never paste the text from the phone into a terminal. It comes from somebody else and could
+contain more than the request.
 
 The program asks for the code. Type it, do not paste it. Get it from the user **by
 telephone or in person**, not the way the request came. Whoever controls that way could
 otherwise replace both and join your network.
 
-If the phone does not know the network yet, the app also asks for the **code of the network**. It
-protects the phone from a reply that somebody else has made. The program shows it before the
+If the phone does not know the network yet, the app also asks for the **code of the network**.
+It protects the phone from a reply that somebody else has made. The program shows it before the
 question and again at the end. Read it to the user in the same call, and never send it in a
 message. The code is the same for all phones, and this command shows it at any time:
 

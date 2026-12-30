@@ -175,6 +175,7 @@ A is `doc/ARCHITECTURE.md`, D is `doc/DESIGN.md`.
 | Code of the network (D 13.7) | `enroll.network_code` |
 | `bok enroll`: code, passphrase, request only from a file or pipe, pasted messages (D 13.7) | `enroll.dialogue`, `enroll.pasted_attack` |
 | Enrolment up to a working tunnel, renewal (A 7.2) | `enroll.complete`, `enroll.readme_command` |
+| Invitations (A 7.3, D 14) | group `invite` |
 | Change of the CA, lost phone (A 7.2) | `enroll.change_ca`, `enroll.change_ca_nodes`, `enroll.lost_phone` |
 | No secret in the output of the enrolment (D 13.7, 13.9) | `enroll.secrets` |
 | No C compiler for program and package (D 6.2) | `build.no_compiler` |

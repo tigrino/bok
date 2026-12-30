@@ -26,6 +26,17 @@
 .Cm network-code
 .Ar file
 .Nm
+.Cm invite
+.Op Ar flags
+.Ar name
+.Nm
+.Cm invite
+.Fl settings
+.Op Fl config Ar path
+.Nm
+.Cm invite
+.Fl list
+.Nm
 .Fl version | help
 .Sh DESCRIPTION
 .Nm
@@ -203,6 +214,62 @@ Neither
 nor
 .Pa keys
 may be accessible to all users.
+.Ss Inviting a phone
+.Nm Cm invite
+creates the private key and the certificate of a phone and shows everything that it needs as
+a sequence of small QR codes, which the app scans.
+Whoever photographs the codes can join as this phone, so show them only in person.
+The display ends with Enter, or by itself after 5 minutes.
+.Pp
+The command works on Linux only, and needs a terminal of at least 45 columns and 24 lines
+for the QR codes.
+Before it signs, it shows the content of the certificate and asks.
+.Pp
+The certificate is kept in the directory
+.Pa phones
+below the current directory.
+An invitation for a name that has a certificate there renews it, with the same address and
+groups and a new private key.
+The earlier certificate stays valid until it expires or is blocked.
+.Pp
+The flags may stand before or after
+.Ar name :
+.Bl -tag -width Ds
+.It Fl file Ar file
+Write an encrypted file instead, and show its password on the terminal.
+Read the password to the user by telephone or in person, never send it in a message.
+.It Fl networks Ar list
+The VPN addresses of the phone with their prefix length, separated by commas.
+The default is the next free address, according to the certificates in
+.Pa phones
+and in the current directory.
+.It Fl groups Ar list
+The groups of the phone, separated by commas.
+.It Fl duration Ar time
+The validity of the certificate, as for
+.Cm enroll .
+.It Fl template Ar file
+The configuration for the phone, as for
+.Cm enroll .
+The default is
+.Pa phone.yml .
+.It Fl ca-crt Ar file , Fl ca-key Ar file , Fl keys Ar file
+As for
+.Cm enroll .
+.El
+.Pp
+.Nm Cm invite Fl settings
+prints a configuration for phones that is taken from the one of a node: its lighthouses,
+relays, MTU, cipher and block list.
+The default is the configuration of this computer, which usually only root can read:
+.Pp
+.Dl $ sudo bok invite -settings > phone.yml
+.Pp
+Add other settings by hand, and create it again when the lighthouses or the block list change.
+.Pp
+.Nm Cm invite Fl list
+prints name, addresses, end of the validity and fingerprint of each certificate in
+.Pa phones .
 .Ss Showing the code of the network
 .Nm Cm network-code
 shows the code that the app asks for when a phone joins the network.

@@ -18,13 +18,14 @@ Nebula facts were checked in the source of v1.12.0. Section 11 lists the experim
 cmd/bok/main.go            command line, configuration files, local sockets
 cmd/bok/ctl.go             "bok ctl", default control socket
 cmd/bok/enroll.go          "bok enroll" and "bok network-code" (section 13.7)
+cmd/bok/invite*.go         "bok invite" (section 14.3)
 cmd/bok/defaults_*.go      default paths per platform
 cmd/bok/notify_linux.go    systemd notification, notify_other.go is empty
 cmd/libbok/bok.h           the C interface, written by hand (section 12.3)
 cmd/libbok/main.go         the exported functions
 internal/node/             start, reload, stop, status, warnings, refused values
 internal/libbok/           the library without its C interface (section 12)
-internal/enroll/           formats, codes and checks of the enrolment (section 13)
+internal/enroll/           formats, codes and checks of the enrolment (sections 13, 14)
 internal/codec/            wire formats and keys
 internal/transport/        socket wrapper and everything with state
 internal/config/           the bok section and the key file
@@ -43,7 +44,7 @@ internal/config/           the bok section and the key file
 
 Third-party packages: `codec` uses `golang.org/x/crypto/chacha20poly1305`, `config` uses
 `go.yaml.in/yaml/v3`, `transport` uses `github.com/rcrowley/go-metrics`, `enroll` uses
-`golang.org/x/crypto/cryptobyte`, and `cmd/bok` uses `github.com/skip2/go-qrcode`,
+`golang.org/x/crypto/cryptobyte` and `chacha20poly1305`, and `cmd/bok` uses `github.com/skip2/go-qrcode`,
 `golang.org/x/term` and `golang.org/x/sys`. All are already part of Nebula's build, at the
 versions in `go.mod`. With `bok enroll`, `go-qrcode` and `x/term` become direct requirements
 there, and `go.sum` does not change.
@@ -343,9 +344,10 @@ func (l *Library) GenerateNetworkKey() string
 func (l *Library) GenerateNodeKeys() string // JSON
 func (l *Library) EnrollRequest(name, nodeKey string) string      // JSON, section 13.9
 func (l *Library) EnrollOpen(state, reply, knownCA string) string // JSON, section 13.9
+func (l *Library) InviteOpen(invitation string, scanned bool, password, knownCA string) string // JSON, section 14.5
 ```
 
-The methods correspond to the C functions in sections 12 and 13.9. An empty result means NULL.
+The methods correspond to the C functions in sections 12, 13.9 and 14.5. An empty result means NULL.
 Each method catches panics itself, so that Go tests can check this and `cmd/libbok` only
 converts.
 
@@ -915,7 +917,8 @@ The YAML decoder quotes parts of the file in some errors, which can include a ke
 put in the wrong place. All output of the program except that of `keygen` therefore passes
 `HideKeys`. It replaces these texts by `(hidden)`:
 
-- everything after `bok1:`, and after `bokstate1:`, the state of an enrolment. An address such as
+- everything after `bok1:`, and after `bokstate1:`, the state of an enrolment. Also `bokinv1:` and
+  `bokpart1:`, see section 14.6. An address such as
   `bok1:4000`, the prefix with 1 to 5 digits, stays unchanged, because a computer can have this
   name. This does not apply if `...` follows, because the YAML decoder shows only the first 7
   characters of a value
@@ -963,6 +966,7 @@ bok ctl [-config PATH] [-socket PATH] COMMAND [ARGUMENTS]
 bok -config PATH ctl COMMAND   the same, as in Nebula
 bok enroll [FLAGS] REQUEST     create the reply for a phone, section 13.7
 bok network-code FILE          print the code of the network, section 13.7
+bok invite [FLAGS] NAME        invite a phone, section 14.3
 ```
 
 | Call | Output | Exit code |
@@ -972,6 +976,7 @@ bok network-code FILE          print the code of the network, section 13.7
 | `keygen` | one key line on stdout | 0, or 1 if the output cannot be written |
 | `enroll` | result on stdout, questions on the terminal | 0, or 1 if no reply was written |
 | `network-code` | the CAs and the code on stdout | 0, or 1 without a usable CA certificate |
+| `invite` | result on stdout, everything else on the terminal | 0, or 1, section 14.3 |
 | `-test`, valid | log lines on stdout, among them Nebula's final configuration | 0 |
 | unknown flag, command or superfluous argument | `bok: ...` and a hint on stderr, nothing starts | 1 |
 | error in configuration or start | section 5.3 | 1 |
@@ -1397,7 +1402,7 @@ build/android/LICENCES.txt
 | macOS, FreeBSD | builds, not tested. No service files |
 | Android 8 (API 26) and newer | library for four ABIs. The build and the use on Android are tested by the developers of the app, not here |
 | Library on Linux | for tests, amd64 |
-| `bok enroll`, `bok network-code` | for Linux. They have to compile for the other systems and are not tested there |
+| `bok enroll`, `bok network-code`, `bok invite` | for Linux. They have to compile for the other systems and are not tested there |
 | iOS | not supported |
 | FIPS mode of Go, BoringCrypto | not supported. In enforced FIPS mode the start fails, because `codec.Derive` returns an error |
 
@@ -1528,6 +1533,8 @@ an unexported field
 - `bok network-code` with one and several CAs, and each of its errors. In a window, a long name of a
   CA cannot look like the line with the code
 - a name with characters outside ASCII is printed in both forms
+
+**bok invite**: section 14.7.
 
 **Enrolment in libbok**: both functions with each code, `known` in both cases, during a running
 node, and with planted keys.
@@ -1694,6 +1701,7 @@ Enrolment, by the points of the request from the app:
 | E4 size, QR code, file if too large | 13.2, 13.7 |
 | E5 one line with prefix and version, line breaks ignored | 13.2 |
 | Q11 functions | 13.9 |
+| Q16 invitations | 14 |
 | Q12 format, encryption, signature, codes | 13.2 to 13.6 |
 | Q13 command, template, passphrase, existing certificate | 13.7 |
 | lost phone | A 7.2 |
@@ -1834,6 +1842,11 @@ char *bok_enroll_request(const char *name, const char *node_key);
  * JSON with private keys. */
 char *bok_enroll_open(const char *state, const char *reply, const char *known_ca);
 
+/* Opens an invitation to join a network. scanned is 1 if the text comes directly from the
+ * camera, otherwise 0, and it must be encrypted then. password is NULL if there is none.
+ * known_ca as for bok_enroll_open. Returns JSON with private keys. */
+char *bok_invite_open(const char *invitation, int scanned, const char *password, const char *known_ca);
+
 /* Releases a returned text. NULL is allowed. */
 void bok_free(char *s);
 
@@ -1862,7 +1875,7 @@ byte array and convert it with `UTF_8`.
 its signature or meaning changes, a JSON field is removed or changes its type or meaning, a
 code of `bok_check` changes its meaning, or a counter of section 3.9 is renamed or removed.
 They do not change for new functions, new JSON fields, new codes, new counters and changed
-texts. The codes of `bok_enroll_request` and `bok_enroll_open` follow the same rule as those
+texts. The codes of `bok_enroll_request`, `bok_enroll_open` and `bok_invite_open` follow the same rule as those
 of `bok_check`. The version of the enrolment formats is independent of this number. Callers
 ignore unknown fields and treat unknown codes like `internal`.
 
@@ -1873,11 +1886,11 @@ All JSON results are objects in one line. Lists are never `null`.
 **bok_version**
 
 ```json
-{"bok": "0.2.0", "nebula": "1.12.0", "interface": 1, "enroll": 1}
+{"bok": "0.2.0", "nebula": "1.12.0", "interface": 1, "enroll": 1, "invite": 1}
 ```
 
 `enroll` is the version of the formats in section 13. If it is missing, the library has no
-enrolment.
+enrolment. `invite` says the same about section 14.
 
 **bok_check**, valid configuration:
 
@@ -2199,7 +2212,7 @@ the file.
 - Such a text has at most 4 KiB. A longer one is cut and ends with ` [...]`. A key at the cut is
   removed as a whole.
 - Only these functions return secrets: `bok_generate_network_key`, `bok_generate_node_keys`,
-  `bok_enroll_request` in `state`, and `bok_enroll_open` in `keys` and `pki.key`. These values
+  `bok_enroll_request` in `state`, and `bok_enroll_open` and `bok_invite_open` in `keys` and `pki.key`. These values
   do not pass `Clean`, which would destroy them. The error texts of the functions do.
 - Status, check and log contain fingerprints, names, addresses and counters, and no text from the
   arguments except names of options and the values that Nebula quotes in its errors.
@@ -2921,3 +2934,363 @@ reply
 does not accept a chosen ephemeral key, so the reply cannot be reproduced with `Seal`. For
 that direction the test opens its own result, and the independent suite opens replies of the
 program with the Python implementation.
+
+## 14. Invitations
+
+ARCHITECTURE 7.3 explains the purpose and the risks. This section uses the terms, functions and
+rules of section 13 and describes only the differences.
+
+### 14.1 Package
+
+In `internal/enroll`:
+
+```go
+// Invitation is what a phone needs to join. It contains private keys and is never printed.
+type Invitation struct {
+	Reply
+	NodeKey [32]byte // private, X25519
+}
+
+// Text checks the invitation like OpenInvitation and signs it with the key of the issuer of
+// Cert. The result is not encrypted and only for the screen.
+func (i *Invitation) Text(caKey ed25519.PrivateKey) (string, error)
+
+// SealFile does the same, and encrypts the result with a new password.
+func (i *Invitation) SealFile(caKey ed25519.PrivateKey) (text, password string, err error)
+
+// OpenInvitation opens an invitation. scanned is true if it comes directly from the camera.
+func OpenInvitation(text string, scanned bool, password, knownCA string) (*Opened, error)
+
+// Parts splits the result of Text for the QR codes, section 14.4.
+func Parts(text string) ([]string, error)
+```
+
+`Opened` is the type of section 13.1. The parser, the checks of the certificates and the limits
+are the functions of section 13.5, not copies of them. `Invitation` has the methods `Format`
+and `MarshalText` of `Reply`.
+
+### 14.2 Format
+
+Text form as in section 13.2 with the word `bokinv`, so `bokinv1:`. At most 60000 characters
+are created and 65536 bytes read. The version is that of all formats together.
+
+```
+size  content
+1     form: 0 not encrypted, 1 encrypted
+...   form 0: plaintext
+      form 1: salt (16) | ciphertext with tag (16)
+```
+
+**Plaintext.** That of a reply (section 13.5), except that its first 32 bytes are the private
+node key instead of the request hash. The signature is Ed25519ctx with the context
+`bok invite 1` over everything before it. So the signature of a reply or certificate is never
+valid for an invitation, and the reverse.
+
+**Encryption.**
+
+```
+password   = 10 random bytes, written as in section 13.4
+key        = PBKDF2-HMAC-SHA256(password without hyphens, "bok invite file 1" | salt,
+                                65536 iterations), 32 bytes
+ciphertext = ChaCha20-Poly1305(key, nonce: 12 zero bytes, plaintext,
+                               additional data: the byte of the form)
+```
+
+Each file has a new password and a new random salt, so no key is used twice and the nonce may
+be constant. A typed password is normalised like a typed code: white space and hyphens are
+removed, upper case, O is 0, I and L are 1.
+
+**Order of the checks in OpenInvitation:**
+
+| Step | Check | Code |
+|---|---|---|
+| 1 | text form. The form is 0 or 1, and with form 1 there are at least 33 bytes | `format`, `version` |
+| 2 | form 0 is only accepted if `scanned` is true | `not_encrypted` |
+| 3 | form 1: there is a password | `password_needed` |
+| 4 | form 1: the password has 16 characters of the alphabet, and the decryption succeeds | `password_wrong` |
+| 5 | the plaintext, as in step 6 of section 13.5 | `format` |
+| 6 | the CAs and the signer, as in step 8 there | `format` |
+| 7 | with `knownCA`, as in step 9 there | `other_ca`, `ca` |
+| 8 | the signature is valid with the key of the signer | `other_ca` |
+| 9 | the certificate, as in step 11 there, with the node key of the invitation | `format` |
+
+- With form 0, a password that was given is ignored.
+- **Step 2 is what makes a file trustworthy.** Without it, an attacker could replace an
+  encrypted file by an open one with his own network, and the user would never be asked for
+  the password.
+
+| Code | Text |
+|---|---|
+| `format` | `not an invitation of Bok` for a text of another kind, `damaged` for an unknown form or a wrong length, otherwise as in section 13.9 |
+| `not_encrypted` | `the invitation is not encrypted, it must be scanned from the screen` |
+| `password_needed` | `the invitation needs a password` |
+| `password_wrong` | `wrong password, or the invitation is damaged` |
+
+`Text` and `SealFile` run steps 5, 6 and 9 on the finished content, like `Seal` of a reply.
+Their own errors are those of `Seal` in section 13.1, with `the invitation is too large`.
+
+### 14.3 bok invite
+
+```
+bok invite [FLAGS] NAME                 invite a phone
+bok invite -settings [-config PATH]     print the settings for phones, taken from a node
+bok invite -list                        list the certificates in phones
+```
+
+| Flag | Meaning | Default |
+|---|---|---|
+| `NAME` | name of the phone in the certificate, rules of section 13.6 | required |
+| `-file FILE` | write an encrypted file and show its password, instead of the QR codes | |
+| `-networks LIST` | VPN addresses of the phone | see Addresses |
+| `-groups LIST` | groups. An empty value means none | none, or those of the earlier certificate |
+| `-duration TIME` | validity as for `bok enroll` | 8760h, at most until the CA ends |
+| `-template FILE` | configuration for the phone, rules of section 13.7 | `phone.yml` |
+| `-ca-crt`, `-ca-key`, `-keys` | as for `bok enroll` | `ca.crt`, `ca.key`, `keys` |
+
+Flags may also stand behind the name. `-settings` accepts only `-config`, and `-list` nothing.
+The command works on Linux only: `invite works on Linux only`.
+
+**Normal case.** In the directory with `ca.crt`, `ca.key` and `keys`, once:
+
+```
+sudo bok invite -settings > phone.yml
+```
+
+and from then on `bok invite tablet`, without root. `sudo` is needed because only root and the
+service can read `/etc/bok`. The shell creates `phone.yml` for the user.
+
+**Order**
+
+1. Parse the command line. The name must be valid and displayable.
+2. Read CA, CA key, network keys and template, with the rules and errors of section 13.7. If
+   the default `phone.yml` is missing or empty: `phone.yml: missing or empty, create it once
+   with: sudo bok invite -settings > phone.yml`, in one line. The shell leaves an empty file if
+   that command fails.
+3. Create the directory `phones` in the current directory with mode 0700 if it is missing, and
+   lock it with `flock`. If it is locked: `another bok invite is running`.
+4. Determine the content of the certificate.
+5. Check the template as in section 13.7. Create the complete invitation once with a temporary
+   CA and node key. This finds everything that the phone would refuse, and gives the size.
+6. For QR codes: the text must fit into 64 parts, and the window must have at least 45 columns
+   and 24 lines. For a file: it must not exist, and its directory must.
+7. Show the summary.
+8. Ask `Type yes to sign: `. Every other answer, also an empty or pasted one, ends the program
+   with `stopped, nothing was signed`.
+9. Ask for the passphrase of the CA key if necessary.
+10. Create the node key, sign the certificate and create the invitation.
+11. Write the certificate to `phones/FINGERPRINT.crt`, mode 0600, `O_EXCL`, flushed to the
+    disk. With `-file`, then the file in the same way. Release the lock.
+12. Show the QR codes (section 14.4).
+13. Print the result.
+
+A terminal is always needed, otherwise the error is `invite needs a terminal`. No flag replaces
+the question. The private node key and the invitation are never written to a file, to stdout or
+to stderr, except encrypted by `-file`. The password only goes to the terminal.
+
+Signals end the program as in section 13.7. They have no effect during step 11. During step 12
+they first erase the codes. The exit code is 0 if the certificate was written and the display
+ended by a key or by time or the file was written, otherwise 1.
+
+**Summary.** That of section 13.7 without the line `Code of the network`, with these changes:
+
+```
+Invitation for a new phone
+Name:      "tablet"
+Networks:  10.20.30.3/24
+Groups:    none
+Valid:     2026-12-30 20:55 UTC to 2027-12-30 21:00 UTC
+Keys:      5f0e6d7c8b9a
+CA:        "example-net", signs
+Reached:   10.20.30.1 at 203.0.113.10:23817
+```
+
+- For a renewal the first line is `Invitation for a phone that already has a certificate`. For each
+  certificate of this name in `phones` that has not expired there is a line `Earlier:` with its
+  fingerprint and the end of its validity.
+- `Reached:` has one line for each lighthouse with its addresses in `static_host_map`.
+- If all of these are private, link-local or loopback addresses, there is a warning: `the
+  lighthouses only have private addresses, the phone cannot connect from the Internet`.
+
+**Addresses.** Certificates are read from `phones` and from the files `*.crt` in the current
+directory. Certificates of CAs do not count. A file in the current directory that is not a
+Nebula certificate is ignored. In `phones` it is an error.
+
+- *Renewal:* there are certificates of this name in `phones` that a CA of `-ca-crt` has issued.
+  Networks and groups are those of the one with the latest `NotBefore`. If several have the
+  same and differ in networks or groups: `name: "tablet" has several certificates, use
+  -networks and -groups`.
+- *A certificate of this name exists only in the current directory:* `name: "tablet" already
+  has a certificate in FILE, move it to phones to renew it`. The phone would otherwise get the
+  rights of a node of this name, or lose its address and groups.
+- *New phone:* its networks are those of the certificates in `phones` that a CA of `-ca-crt`
+  has issued, or if there are none, of those in the current directory. They must all have the
+  same set of networks. Otherwise, or without a certificate: `networks: cannot be determined,
+  use -networks`.
+- In each of these networks the new address is the one after the highest that is in use. If
+  this leaves the network, it is the lowest free one. The address of the network and the last
+  address of an IPv4 network are not used, except in networks of 1 or 2 addresses. Without a
+  free one: `networks: no free address, use -networks`.
+- *In use* are the addresses of all certificates in both places, whoever issued them and also if
+  they have expired, and the VPN addresses in `static_host_map`, `lighthouse.hosts` and
+  `relay.relays` of the template. An address is never given out again by itself, except when the
+  end of the network was reached.
+- With `-networks`, an address in use is an error, unless it belongs to a certificate of the
+  same name: `networks: 10.20.30.1 is already in use`.
+- "Issued by a CA" means that `VerifyCertificate` accepts the certificate at its own `NotBefore`.
+
+**Settings.** `bok invite -settings` reads the configuration of a node as `bok` itself does, by
+default from `/etc/bok/config.yml`, and prints YAML to stdout with these and only these options:
+
+| Option | Value |
+|---|---|
+| `bok` | that of the node without `key_file` and `public_addrs`, otherwise an empty mapping |
+| `lighthouse.hosts` | that of the node. If it is a lighthouse itself, also its own VPN addresses |
+| `static_host_map` | the entries for lighthouses and relays. If the node is a lighthouse or relay with `bok.public_addrs`, also one for each of its own VPN addresses with these, and with `listen.port` for those without a port |
+| `static_map.network` | if set, and one of these entries contains a host name |
+| `relay.relays` | that of the node. If it has `relay.am_relay`, also its own VPN addresses |
+| `listen.host` | `"::"` if one of these entries contains an IPv6 address. Otherwise the phone could not reach it |
+| `tun.mtu`, `cipher`, `pki.blocklist` | if set |
+| `punchy` | `punch: true`, `respond: true` |
+| `firewall` | everything outbound, only ICMP inbound |
+
+- The own VPN addresses come from the certificate in `pki.cert`, a file or a PEM text. It is
+  read only if the node is a lighthouse or relay. So a copy of the configuration of another
+  node also works on a computer that is not a node.
+- Empty lists and mappings are left out, except `bok`.
+- Without a lighthouse that has an address: `settings: no lighthouse with an address in PATH`.
+  For a lighthouse without `bok.public_addrs`: `settings: the node is a lighthouse without
+  bok.public_addrs`.
+- Routes, DNS and everything else can be added to the file by hand. It also serves as the
+  template of `bok enroll`. **It does not follow later changes** of the network, such as a new
+  lighthouse or a longer block list.
+
+**Result** on stdout:
+
+```
+Certificate: phones/1cd91f924a7e....crt
+If somebody else could have seen the codes, block this certificate and change the network key.
+```
+
+With `-file` the second line is `Invitation:  tablet.invite, 1240 characters`. The terminal
+then shows:
+
+```
+Password:    7W2T-K3N7-R1QP-EB95
+Read the password to the user by telephone or in person, never send it in a message.
+```
+
+**bok invite -list** prints one line for each certificate in `phones` to stdout, sorted by
+name, then by the end of its validity: name in quotes, networks, `until` and the end of the
+validity, fingerprint. The fields are separated by two spaces. Names that are not displayable
+or contain characters outside ASCII are shown with `strconv.QuoteToASCII`. Without the
+directory: `phones: no such file or directory`.
+
+**Other errors**, in addition to section 13.7:
+
+| Text | Case |
+|---|---|
+| `name: not allowed` | |
+| `the window has 80 x 20 characters, the QR codes need 45 x 24` | also with `0 x 0` if the size is unknown |
+| `this terminal cannot show QR codes, use -file` | `TERM` is `dumb` or empty |
+| `the invitation is too large for QR codes, use -file` | more than 64 parts |
+
+### 14.4 QR codes
+
+The text is shown as a sequence of small QR codes, because a camera reads a large one from a
+screen only rarely. One part is
+
+```
+bokpart1:ID:I/N:TEXT
+```
+
+- `ID`: 4 random characters of the alphabet in section 13.4, new for each display.
+- `I` and `N`: decimal without leading zeros, `1 <= I <= N <= 64`.
+- `TEXT`: 84 characters of the invitation, in the last part 1 to 84. The parts joined in order
+  are the text `bokinv1:...`.
+- There is no check sum. The signature covers the content.
+
+Every part is a QR code of version 5 with error correction level L. It has 37 modules and a
+margin of 4, and is drawn as in section 13.7 with 45 columns and 23 lines. The longest part
+has 104 characters, 106 fit.
+
+**Display** on the terminal, not on stdout:
+
+1. Switch to the alternate screen (`ESC [?1049h`), hide the cursor, clear.
+2. Draw one part for 200 ms, then the next one, and begin again after the last. Each drawing
+   begins at the top left and writes no line break behind the last line, so nothing
+   scrolls. Line 24 shows `Scan this with the app. Enter ends it.`
+3. End after Enter or `q`, after 5 minutes, or after a signal. Other keys are ignored, because a new
+   invitation means a new certificate.
+4. Overwrite all lines with spaces, then clear, show the cursor and leave the alternate screen.
+   Some terminals keep what they clear, and this way they keep only spaces.
+
+If the window becomes too small meanwhile, the codes are erased, and `The window is too small.`
+stands there until it is large enough again. If the program is no longer in the foreground, the
+display ends.
+
+**A receiver** collects parts with the same `ID` and `N` in any order and ignores repeated
+ones. A part with another `ID` or `N` begins a new collection. If the joined text is refused
+with `format`, it discards the collection and begins again. It also accepts a single QR code
+with the whole text.
+
+### 14.5 Function of the library
+
+```c
+/* Opens an invitation to join a network. scanned is 1 if the text comes directly from the
+ * camera, otherwise 0, and it must be encrypted then. password is NULL if there is none.
+ * known_ca as for bok_enroll_open. Returns JSON with private keys. */
+char *bok_invite_open(const char *invitation, int scanned, const char *password, const char *known_ca);
+```
+
+- The result is that of `bok_enroll_open`. `ca_check` need not be compared, because the camera
+  or the password takes its place.
+- Codes: those of section 14.2, and `internal`.
+- `bok_version` has the additional field `"invite": 1`. If it is missing, the library has no
+  invitations.
+- `BOK_INTERFACE` stays 1 (section 12.2). The function does not depend on the state of the
+  node, as in section 13.9.
+
+**What the app has to do**
+
+- Pass `scanned` 1 only for a text from its own camera view. Everything else is 0: files,
+  pasted and shared texts, and pictures from a gallery.
+- **Find the network.** Open the invitation with the stored `ca` of each network as `known_ca`,
+  one after the other. `other_ca` means: not this one. If it opens, `known` is true and the
+  settings of this network can be replaced. If several networks fit, let the user choose.
+  Expired networks are found as well.
+- If none fits, open it without `known_ca`. It is a new network then. If one with the same name
+  exists, say that it is a different one.
+- Before joining, show the name of the network, the routes and the warnings, and ask. Say
+  that an invitation must come directly from the administrator.
+- For a known network, compare `created` with the stored time as in section 13.9, and the name
+  and networks of the certificate with the stored ones. If name or networks differ, show both
+  and ask: every member could pass on an invitation of his own, and then knows the key of this
+  phone.
+- Pass the result through `bok_check` as in section 13.9, and never store one that it refuses.
+- Do not store the invitation, and forget the collected parts when the page is left.
+
+### 14.6 Secrets
+
+`HideKeys` (section 4.4) also replaces `bokinv1:` and what follows, by the rule for
+`bokstate1:`, and `bokpart1:` with everything up to the next white space, quotation mark or
+backslash, by `bokpart1:(hidden)`. The latter has no exception for a port, because the text
+behind the first colon is not the secret. The password has no form that could be recognised, so
+it is only ever written to the terminal.
+
+### 14.7 Required tests
+
+- Formats: an implementation of the independent suite, written from this section, opens what
+  the program creates, and the library opens what that implementation creates. All prefixes and
+  changed bytes of a text give an error.
+- Every row of the tables of checks and errors.
+- Attacks: open text from a file, foreign CA of the same name with and without `known_ca`,
+  reply used as an invitation and the reverse, wrong password.
+- Display with a pseudo terminal: the parts read back from the drawings, their order and size,
+  the end by Enter, by a signal and by time, a window that becomes too small, and only spaces
+  left at the end. A unit test may shorten the 5 minutes.
+- No private key, network key, invitation or password in stdout, stderr or a file, also if the
+  program was killed during the display. A part with an `ID` of four digits is hidden as well.
+- Addresses: first phone, next one, end of the network, both IP versions, renewal, equal
+  `NotBefore`, name of a node, certificates of an earlier CA.
+- Settings from the example configurations for a node, a lighthouse and a relay, and with IPv6.
+  A phone with the derived settings and an invitation reaches the network.

@@ -673,7 +673,7 @@ runs it in a process of its own. A build for Linux serves the tests.
 ```
  app (Kotlin, JNI)            VpnService, tun device, stored secrets
         |
- C interface                  13 functions, texts and JSON
+ C interface                  14 functions, texts and JSON
         |
  cmd/libbok                   conversion of arguments and results, nothing else
         |
@@ -861,11 +861,79 @@ one with a new node key.
 If the CA key was on the lost device, this is not enough. Then the procedure for a stolen CA key
 applies.
 
+### 7.3 Invitations
+
+**Purpose.** An enrolment needs two texts, two codes and a telephone call. An invitation needs
+one step on each side: the administrator runs `bok invite NAME`, the phone scans the screen.
+Both ways exist side by side, and their result on the phone is the same.
+
+```
+ computer with the CA key                             phone
+   |  1. bok invite tablet                              |
+   |     node key, certificate, invitation              |
+   |  ---- small QR codes on the screen, in turn -----> |  2. scan, look at one page, join
+   |                                                    |
+   |  or: encrypted file, by mail or messenger -------> |  2. open the file and
+   |  ==== password, by telephone or in person =======> |     type the password
+```
+
+**The price.** The computer creates the private node key of the phone, and the invitation
+contains it, together with the network key. This gives up the rule of section 7.2 that the
+private key never leaves the phone, for this way only (decision 23). Where the rule matters, use
+the request.
+
+**What protects against what**
+
+| Attack | Protection |
+|---|---|
+| Invitation photographed | None by the format. The program asks before it shows anything, uses the alternate screen, erases the codes, and ends the display after 5 minutes. Afterwards: treat it like a lost phone |
+| Invitation left in a file, a log or the scrollback | It goes to the terminal only, never to stdout, and is not written to a disk except encrypted. The private key is never written |
+| File read by others | Encrypted with a password of 80 random bits, made by the program, and a slow hash |
+| File replaced by one of an attacker | He does not know the password, so his file does not open. An invitation without encryption is refused unless it comes from the camera |
+| Invitation of a foreign network for a network that the phone has | The CA key signs the invitation. It only replaces settings if its signer is a CA that the phone already has |
+| Old invitation shown again | The time of creation, as for a reply |
+| Signature used as that of a reply or certificate, or the reverse | A context text of its own |
+| Same VPN address given out twice | The program looks at all certificates in its directory and shows the address before it signs |
+
+**What it does not protect against**
+
+- *A photograph or a camera behind the administrator.* Whoever has the codes is this phone, until
+  its certificate is on the block list of all nodes, and can recognise the traffic of the
+  network until the network key was changed (section 7.2, Lost phone).
+- *An invitation from the wrong person.* A phone that scans the screen or a printed code of an
+  attacker joins the network of the attacker. The app must show the name of the network and the
+  routes, and say that an invitation must come directly from the administrator.
+- *File and password sent the same way.* Whoever can replace both can also lead the phone into a
+  network of his own.
+- *A compromised computer of the administrator.* It has the CA key in any case.
+- *Recording terminals.* A program such as `script`, a shared screen or a recording of the
+  session contains the codes.
+- *Another member of the network.* An invitation is not bound to a device. A member can show
+  his own to somebody else, whose phone then runs with a key that the member knows. The app
+  therefore compares name and address when it replaces the settings of a network, and asks if
+  they differ.
+- *One invitation on two phones.* Both then have the same address and key and disturb each
+  other. An invitation is for one phone.
+
+**Settings of the phone.** They come from a template, as for `bok enroll`. `bok invite
+-settings` creates it once from the configuration of a node, with only what a phone needs.
+DESIGN 14.3 lists the options.
+
+**Addresses.** The certificates that the program finds are the record of what was given out.
+There is no second list that could differ from them. Certificates of phones are kept in the
+directory `phones`, because their fingerprints are needed to block them.
+
+**Renewal.** An invitation for a name that has a certificate there keeps its address and
+groups. It always contains a new node key and a new certificate. The earlier one stays valid
+until it expires or is blocked. This also applies if only the network key or the settings are
+to be changed, so a lost phone can have several valid certificates. `bok invite -list` shows
+all of them.
+
 ## 8. Repository, build and packages
 
 ```
 cmd/bok/              the bok program, including "bok keygen", "bok enroll",
-                      "bok network-code" and "bok ctl"
+                      "bok network-code", "bok invite" and "bok ctl"
 cmd/libbok/           the C interface of the library and its header
 internal/codec/       wire formats, keys
 internal/transport/   socket wrapper, replay cache, decoys, counters
@@ -1116,6 +1184,10 @@ Taken on 2026-12-29:
     stay on the block list until its certificates expire. This is a proposal that the owner
     has not confirmed yet. The value is a single constant and easy to change.
 
+23. **Invitations contain the private key of the phone**, which the computer creates. Confirmed by
+    the owner on 2026-12-30, because joining with request and reply is too laborious in most
+    cases. The request stays available.
+
 ## 12. Remaining exposure
 
 Accepted for now:
@@ -1163,6 +1235,7 @@ Accepted for now:
 - after the loss of a phone, everything it could do until the block list and the new network
   key have reached all nodes
 - the CA key is used more often than without the enrolment
+- an invitation that was photographed, recorded or shown to the wrong phone (section 7.3)
 - `bok enroll` can send DNS queries for names in the `static_host_map` of the template
 
 Avoid port 4242 in Bok deployments.
