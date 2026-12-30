@@ -3117,9 +3117,11 @@ CA:        "example-net", signs
 Reached:   10.20.30.1 at 203.0.113.10:23817
 ```
 
-- For a renewal the first line is `Invitation for a phone that already has a certificate`. For each
-  certificate of this name in `phones` that has not expired there is a line `Earlier:` with its
-  fingerprint and the end of its validity.
+- For a renewal the first line is `Invitation for a phone that already has a certificate`. If a
+  certificate of this name in `phones` has not expired, a line `Earlier:` shows its fingerprint
+  and the end of its validity: `1cd91f924a7e..., valid until 2027-12-30 21:00 UTC`. If there are
+  several, `Earlier:` shows `3 certificates are still valid, see bok invite -list. The latest:`,
+  and a line without a label below it the one with the latest `NotBefore`.
 - If a renewed certificate has unsafe networks, there is a warning: `the earlier certificate has
   unsafe networks, the new one has none`.
 - `Reached:` has one line for each lighthouse with its addresses in `static_host_map`.

@@ -622,9 +622,10 @@ def summary(t):
     t.equal((again.value("Networks"), again.value("Groups")), ("10.20.30.7/24", '"phones", "x"'), "networks and groups of a renewal")
     current = [c for c in again.office.phones() if c.name == "tablet" and c.not_after > now]
     earlier = again.values("Earlier")
-    t.equal(sorted(f for v in earlier for f in re.findall("[0-9a-f]{64}", v)), sorted(c.fingerprint.hex() for c in current), f"earlier certificates that have not expired: {earlier}")
-    for c in current:
-        t.check(any(c.fingerprint.hex() in v and utc(c.not_after) in v for v in earlier), f"with the end of the validity {utc(c.not_after)}: {earlier}")
+    c = max(current, key=lambda c: c.not_before)
+    many = f"{len(current)} certificates are still valid, see bok invite -list. The latest: " if len(current) > 1 else ""
+    t.need(len(current) > 1, "precondition: several certificates")
+    t.equal(earlier, [f"{many}{c.fingerprint.hex()}, valid until {utc(c.not_after)}"], "number and latest one of the earlier certificates")
     t.equal((flags.value("Networks"), flags.value("Groups")), ("10.20.30.77/24, 2001:db8:30::77/64", '"phones", "x"'), "networks and groups from flags")
     t.check(flags.value("Valid").endswith(tuple(f"to {utc(now + 48 * 3600 + i)}" for i in range(20))), f"-duration: {flags.value('Valid')}")
     t.equal(two.values("CA"), ['"example-net", signs', f'"old-net", code {second.cert.code}, also trusted'], "one line for each CA")

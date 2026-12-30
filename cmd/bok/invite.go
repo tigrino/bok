@@ -339,15 +339,8 @@ func (i *invitation) summary(warnings []string) ([]string, error) {
 	if err := i.describe(s); err != nil {
 		return nil, err
 	}
-	for _, c := range i.earlier {
-		if c.crt.Expired(i.now) {
-			continue
-		}
-		fingerprint, err := c.crt.Fingerprint()
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", c.file, err)
-		}
-		s.add("Earlier:", fingerprint+", valid until "+minutes(c.crt.NotAfter()))
+	if err := i.addEarlier(s); err != nil {
+		return nil, err
 	}
 	reached, private := i.lighthouses()
 	for _, line := range reached {
@@ -360,6 +353,32 @@ func (i *invitation) summary(warnings []string) ([]string, error) {
 		warnings = append(slices.Clone(warnings), "the lighthouses only have private addresses, the phone cannot connect from the Internet")
 	}
 	return s.finish(warnings)
+}
+
+// addEarlier shows the latest certificate that the phone could still use, and how many there
+// are. A line for each of them would push the name and the addresses out of the window.
+func (i *invitation) addEarlier(s *summary) error {
+	var valid []issued
+	for _, c := range i.earlier {
+		if !c.crt.Expired(i.now) {
+			valid = append(valid, c)
+		}
+	}
+	if len(valid) == 0 {
+		return nil
+	}
+	latest := slices.MaxFunc(valid, func(a, b issued) int { return a.crt.NotBefore().Compare(b.crt.NotBefore()) })
+	fingerprint, err := latest.crt.Fingerprint()
+	if err != nil {
+		return fmt.Errorf("%s: %w", latest.file, err)
+	}
+	label := "Earlier:"
+	if len(valid) > 1 {
+		s.add(label, fmt.Sprintf("%d certificates are still valid, see bok invite -list. The latest:", len(valid)))
+		label = ""
+	}
+	s.add(label, fingerprint+", valid until "+minutes(latest.crt.NotAfter()))
+	return nil
 }
 
 // confirm needs a word, because Enter alone looks the same as a terminal that is gone.

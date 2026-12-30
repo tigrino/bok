@@ -22,6 +22,7 @@ removes a file or section.
 | `test/` | Independent tests, see `test/README.md` |
 | `debian/` | Debian package |
 | `doc/man/`, `doc/examples/` | Manual pages, example configurations |
+| `doc/icon.svg` | Icon, shown in `README.md` |
 | `Makefile`, `build-tools/` | Build, tests, package |
 | `go.mod`, `go.sum` | Dependencies |
 | `LICENSE` | MIT licence |

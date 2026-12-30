@@ -458,6 +458,48 @@ func TestInviteKeeps(t *testing.T) {
 	}
 }
 
+// TestInviteEarlier: many renewals do not push the important lines out of the window.
+func TestInviteEarlier(t *testing.T) {
+	o := newOffice(t, nil)
+	t.Chdir(o.dir)
+	fingerprints := make([]string, 4)
+	for n := range fingerprints {
+		fingerprints[n] = o.issue(fmt.Sprintf("phones/%d.crt", n), "tablet", "10.20.30.7/24", func(tbs *cert.TBSCertificate) {
+			tbs.NotBefore = tbs.NotBefore.Add(time.Duration(n%3) * time.Hour) // number 2 is the latest
+			if n == 3 {
+				tbs.NotAfter = time.Now().Add(-time.Hour)
+			}
+		})
+	}
+	until := ", valid until " + minutes(o.ca.NotAfter())
+	for step, want := range [][]string{
+		{"Earlier:   3 certificates are still valid, see bok invite -list. The latest:", "           " + fingerprints[2] + until},
+		{"Earlier:   2 certificates are still valid, see bok invite -list. The latest:", "           " + fingerprints[1] + until},
+		{"Earlier:   " + fingerprints[0] + until},
+		{},
+	} {
+		i, _, err := parseInvite([]string{"tablet"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = i.readFiles(); err == nil {
+			err = i.determineContent()
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := &summary{complete: true}
+		if err := i.addEarlier(s); err != nil || !slices.Equal(s.lines, want) {
+			t.Errorf("%q, %v, want %q", s.lines, err, want)
+		}
+		if latest := 2 - step; latest >= 0 {
+			if err := os.Remove(fmt.Sprintf("phones/%d.crt", latest)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
 func TestInviteList(t *testing.T) {
 	o := newOffice(t, nil)
 	b := o.issue("phones/1.crt", "b", "10.20.30.7/24 2001:db8::7/64", nil)
