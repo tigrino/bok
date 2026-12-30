@@ -49,6 +49,7 @@ Section numbers refer to `doc/ARCHITECTURE.md`. Its rules are implemented as des
 | Enrolment of phones, change of the CA, lost phone | section 7.2, `doc/DESIGN.md` section 13, `README.md`, Adding a phone |
 | Invitations with QR codes or an encrypted file | section 7.3, `doc/DESIGN.md` section 14 |
 | Automatic renewal of certificates, open problem | section 7.4 |
+| Names of hosts on phones, version 1.1.0, in progress | section 7.5, `doc/DESIGN.md` section 15 |
 | Repository layout, build, Debian package | section 8 |
 | Alternatives that were rejected | section 9 |
 | Test results, required tests, phases | section 10 |

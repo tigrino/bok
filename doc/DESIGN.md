@@ -3334,3 +3334,1114 @@ recognised, so it is only ever written to the terminal.
   `NotBefore`, name of a node, certificates of an earlier CA.
 - Settings from the example configurations for a node, a lighthouse and a relay, and with IPv6.
   A phone with the derived settings and an invitation reaches the network.
+
+## 15. Names
+
+Purpose, choices and threats are in ARCHITECTURE.md section 7.5. In this section, *phone* is a node
+that fetches the list and answers lookups, *lighthouse* a node that hands out the list. A
+*certificate* is that of a node, never of a CA.
+
+### 15.1 Packages
+
+```
+internal/names/     lists, rules for names, messages, both ends of the exchange
+internal/resolver/  packets and DNS messages on the phone, the wrapped tun device
+```
+
+| Package | Imports from this project | Imports from Nebula |
+|---|---|---|
+| `names` | none | `cert` |
+| `resolver` | `names` | `iputil`, `overlay`, `overlay/tio` |
+
+`config`, `node`, `libbok` and `cmd/bok` import `names`, only `libbok` imports `resolver`.
+`resolver` uses `golang.org/x/net/dns/dnsmessage`. `golang.org/x/net` is in `go.mod` as an indirect
+dependency at the same version and becomes a direct one. `names` has no goroutines, timers, files or
+clocks. Both packages convert a length from outside to `int` only after it was compared as `uint32`,
+because `int` has 32 bits on two of the four Android architectures.
+
+```go
+package names
+
+const (
+	MaxCertificate = 4096       // bytes of one certificate
+	MaxList        = 128 << 10  // bytes of a list
+	MaxStore       = 256 << 10  // bytes of what a lighthouse stores
+	MaxStored      = 256 << 10  // bytes of what a phone stores, before base64
+	MaxHosts       = 64         // fixed names
+	MaxAddrs       = 8          // of a fixed name, and in one answer
+	RequestLen     = 1100
+	Grace          = 30 * 24 * time.Hour
+)
+
+type Settings struct {
+	Enabled bool
+	Zone    string // lower case, never empty
+	Hosts   []Host // sorted by name
+}
+
+type Host struct {
+	Name  string // complete, "printer.bok", lower case
+	Addrs []netip.Addr
+}
+
+func Default() *Settings                           // enabled, zone "bok", no hosts
+func CleanName(name string) (string, bool)         // a DNS name in lower case, section 15.2
+func CheckZone(zone string) (warn, ok bool)        // after CleanName
+
+// List is a list of certificates as it was made or received. It is never changed.
+type List struct{ /* unexported */ }
+
+func ParseList(data []byte) (l *List, skipped int, err error)
+func (l *List) Bytes() []byte
+func (l *List) Hash() [32]byte
+func (l *List) Certificates() []cert.Certificate
+
+// Lists are the lists of a phone, by the VPN address of the lighthouse.
+type Lists map[netip.Addr]*List
+
+func (l Lists) Marshal(order []netip.Addr) string // section 15.4
+func ParseLists(text string) (Lists, error)
+
+// Store is what a lighthouse has seen. It is used by one goroutine.
+type Store struct{ /* unexported */ }
+
+func ParseStore(data []byte) (s *Store, skipped int, err error)
+func (s *Store) Bytes() []byte
+func (s *Store) Add(c cert.Certificate) (changed bool, removed []cert.Certificate)
+func (s *Store) List(pool *cert.CAPool, now time.Time) (l *List, left []cert.Certificate)
+
+// Table answers questions. It is never changed.
+type Table struct{ /* unexported */ }
+
+func NewTable(s *Settings, networks []netip.Prefix, search []string, pool *cert.CAPool,
+	lists Lists) *Table
+func (t *Table) Lookup(name string, now time.Time) Result
+func (t *Table) Hosts(now time.Time) []Entry
+
+type Kind int
+
+const (
+	Foreign Kind = iota // not our business
+	Known
+	Unknown             // ours, but does not exist
+)
+
+type Result struct {
+	Kind  Kind
+	Addrs []netip.Addr // Known, not for a reverse name
+	Name  string       // Known, for a reverse name
+	Zone  string       // for the SOA record, "" means the root
+	IsZone bool        // the name is the zone itself
+	Retry bool         // Unknown or Foreign, but a newer list could contain the name
+	Empty bool         // no list at all, so Unknown is not certain
+}
+
+type Entry struct {
+	Names       []string     // without a dot at the end
+	Certificate string       // "" for a fixed name
+	Fingerprint string       // "" for a fixed name
+	Addrs       []netip.Addr
+	Expires     time.Time
+	Problem     string
+}
+
+// Answered returns the names under which a certificate with this name would be answered.
+func Answered(name, zone string) (names []string, problem string)
+
+// Collisions returns the known certificates that would make a new one ambiguous.
+func Collisions(name string, networks []netip.Prefix, known []cert.Certificate, zone string,
+	now time.Time) []cert.Certificate
+
+// Answer is the service of a lighthouse. It returns nil for everything that is no request.
+func Answer(l *List, request []byte) []byte
+
+// Fetch is one attempt to get the list of one lighthouse. It is used by one goroutine.
+type Fetch struct{ /* unexported */ }
+
+func NewFetch(have *List, requestLen int, random io.Reader) *Fetch
+func (f *Fetch) Request() []byte // the message to be sent now, the same until Reply accepts one
+func (f *Fetch) Reply(message []byte) (state FetchState, l *List)
+
+type FetchState int
+
+const (
+	FetchIgnored   FetchState = iota // not the reply to the present request
+	FetchMore                        // send Request
+	FetchUnchanged                   // finished, the list is still valid
+	FetchDone                        // finished, l is the new list
+	FetchFailed                      // finished, the lighthouse sent nonsense
+)
+```
+
+```go
+package resolver
+
+type Options struct {
+	Servers []netip.Addr // intercepted addresses
+	Table   func() *names.Table
+	Refresh func(missing bool) <-chan struct{} // section 15.9
+	Socket  int          // names_fd, belongs to the Resolver
+	Log     *slog.Logger
+}
+
+type Resolver struct{ /* unexported */ }
+
+func New(o Options) (*Resolver, error)               // after an error the socket is closed
+func (r *Resolver) Wrap(d overlay.Device) overlay.Device
+func (r *Resolver) SetMatch(section bool, match []string) // section dns: present, match_domains
+func (r *Resolver) ListChanged()                     // tells the app
+func (r *Resolver) Close()                           // closes the socket, waits for the goroutines
+```
+
+Additions elsewhere:
+
+```go
+// config: the section bok_names. Without one, both return names.Default().
+func LoadNames(path string) (*names.Settings, error)
+func ParseNames(text []byte) (*names.Settings, error)
+
+// node.Options
+LoadNames func(c *config.C) (*names.Settings, error) // nil: neither service nor fetching
+Fetch     bool        // the node is a phone
+StateDir  string      // of a lighthouse, "" means that nothing is stored
+Lists     names.Lists // of a phone, may be nil
+OnLists   func()      // after a change of the table, must not block
+
+// node.Node
+func (n *Node) Names() *names.Table // nil unless Fetch is set and the names are enabled
+func (n *Node) Lists() names.Lists
+func (n *Node) Refresh(missing bool) <-chan struct{}
+```
+
+The library sets `LoadNames` and `Fetch` only for `bok_start_names`, the program sets `LoadNames`
+always and `Fetch` never. A node can be both, for example a phone with `lighthouse.am_lighthouse`.
+Service and fetching do not depend on each other. One handler of the node looks at the kind of the
+message.
+
+### 15.2 Settings
+
+A section of its own, `bok_names`, next to `bok`. All options are optional.
+
+```yaml
+bok_names:
+  enabled: true
+  zone: bok
+  hosts:
+    printer: 192.0.2.10
+    camera.bok: [10.20.30.91, "2001:db8::10"]
+```
+
+| Option | YAML type | Default | Valid |
+|---|---|---|---|
+| `enabled` | `!!bool` | `true` | On a lighthouse: hands out the list. On a phone: fetches it and answers lookups |
+| `zone` | `!!str` | `bok` | see below |
+| `hosts` | mapping, value `!!str` or sequence of `!!str` | empty | at most 64 names with 1 to 8 addresses each |
+
+- **DNS name.** 1 to 253 characters in labels of 1 to 63 characters `a-z`, `A-Z`, `0-9` and `-`,
+  separated by dots. A label neither begins nor ends with `-`, and the last one does not consist of
+  digits only. `CleanName` changes `A-Z` to lower case. A dot at the end is not allowed.
+- **Zone.** A DNS name of at most 189 characters, so that a label of 63 fits in front of it. Refused
+  are `local`, `localhost`, `onion`, `invalid`, `arpa`, and every name below one of them, except
+  `home.arpa` and names below it. There is exactly one zone.
+- **Warning.** `CheckZone` returns `warn` for a zone of one or two labels, except `bok`, `internal`
+  and `home.arpa`.
+- **Fixed name.** A DNS name. If it is the zone, it means the zone itself. Otherwise one label means
+  the name in the zone, and every other name must lie below the zone. No name twice, also not
+  `printer` and `printer.bok`. The complete name has at most 253 characters. Unlike names from
+  certificates it may have several labels in front of the zone.
+- **Address.** `netip.ParseAddr`, `Unmap`, no IPv6 zone, not unspecified, loopback, multicast or
+  255.255.255.255. No address twice for one name.
+
+The rules of sections 4.1, 4.2 and 4.4 for files, types, aliases, merge keys, lines and unprintable
+options apply. The section may be missing, and it need not be in the same file as `bok`. It is read
+directly after the section `bok`, so an error there comes first. The order is: unknown options in
+alphabetical order, `enabled`, `zone`, `hosts` sorted by name as written.
+
+| Text after `FILE:LINE: ` | Case |
+|---|---|
+| `bok_names: must be a mapping` | also for an empty section |
+| `bok_names.NAME: unknown option` | |
+| `bok_names.enabled: must be true or false` | |
+| `bok_names.zone: not a DNS name` | also a wrong type or too long |
+| `bok_names.zone: reserved` | |
+| `bok_names.hosts: must be a mapping` | |
+| `bok_names.hosts: more than 64 names` | |
+| `bok_names.hosts: not a DNS name` | also a complete name that is too long. The line leads to the entry, here and below |
+| `bok_names.hosts: the name is not in the zone` | |
+| `bok_names.hosts: the name appears twice` | line of the second one in the order above |
+| `bok_names.hosts: must have 1 to 8 addresses` | also a wrong type |
+| `bok_names.hosts: not a usable address` | also an address that appears twice |
+
+`bok_names section in more than one file: FILE, FILE` has no line. Values are not quoted (section
+4.4). In the library, `config` takes the place of `FILE`, the code is `config`, and the section is
+checked in step 2 of section 12.6 directly after `ParseSection`.
+
+**Reload.** In the program, an invalid section is logged as `The bok_names section cannot be used,
+the previous settings stay active` with `error`, and the reload counts as failed. In the library it
+is refused. All options take effect with a reload. The app needs a new tun device for some changes,
+see `restart_required` in section 15.11.
+
+**Why not in the section `bok`.** 1.0.0 refuses unknown options there. An unknown section is ignored
+by program and library 1.0.0, also an invalid one (tested). A template with a mistake therefore
+works on phones with 1.0.0 and is refused by 1.1.0. `bok invite` 1.1.0 checks it.
+
+### 15.3 Lists
+
+A list is a sequence of entries without a header, all integers big endian:
+
+```
+size  content
+1     version of the certificate
+2     length of the certificate, 1 to 4096
+...   certificate, the binary form of Certificate.Marshal
+```
+
+- `Store.List` sorts the entries by their complete bytes, ascending, so lighthouses with the same
+  certificates have the same list. The hash of a list is the SHA-256 of its bytes. An empty list is
+  valid.
+- `ParseList` refuses a list as a whole only if it has more than `MaxList` bytes, or if a length is
+  wrong or an entry is not complete. It **skips and counts** an entry with an unknown version, a
+  certificate that Nebula cannot read or whose `Marshal` returns other bytes, and a CA. `Bytes` and
+  `Hash` still cover it. Neither the order nor duplicates are checked, they have no effect. Reading
+  works as in `enroll.parseCertificate`, but allows both curves.
+- Certificates are verified later, by `Store.List` and `NewTable`.
+
+**Newer.** A certificate is *newer* than another one if it has a later `NotBefore`, with the same
+one a higher version, and then a greater fingerprint, compared as text.
+
+**Store.** `Add` does nothing for a certificate that is in the store already, has more than 4096
+bytes, or is a CA. It then removes each older certificate with the same name, compared without
+regard to the case of ASCII letters, if the newer one contains all of its addresses. If the new one
+is the older one in this sense, it is not added. If the store exceeds `MaxStore`, those with the
+earliest `NotAfter` are removed first. `removed` contains only the ones that were removed for this
+reason. `Add` looks at neither CA, block list nor clock. `ParseStore` reads the format of a list
+with the limit `MaxStore`.
+
+**List of a lighthouse.** `Store.List` takes the certificates that the pool accepts at their own
+`NotBefore`, which covers signature, CA, its limits and the block list, and whose `NotAfter` plus
+`Grace` has not passed. One that is not valid yet is included. Above `MaxList`, those with the
+earliest `NotAfter` are left out and returned. The result of a signature check can be kept as long
+as the pool is the same.
+
+So a wrong clock, a CA that is missing for a while or a wrong entry in the block list changes the
+list, but not what is stored.
+
+### 15.4 Stored lists of a phone
+
+The text that the app stores: `boknames1:` followed by base64url without padding, decoded strictly
+as in section 13.2, but white space is refused. The text has at most 349536 characters, which is
+exactly the length for `MaxStored` bytes. Content:
+
+```
+size  content
+1     number of lighthouses, 0 to 16
+      each lighthouse:
+1       length of the address, 4 or 16
+...     VPN address
+4       length of the list, 0 to MaxList
+...     list
+```
+
+- `Marshal` writes them in the order of `lighthouse.hosts`. A list with which the complete content
+  would exceed `MaxStored` is left out, later smaller ones are not.
+- `ParseLists` refuses the text as a whole if the form is not exact, bytes follow behind it, an
+  address appears twice or `ParseList` fails. The order is not checked.
+- The text needs no signature, because each certificate is checked again. It should be stored
+  encrypted, because it describes the network.
+
+Test vector: one lighthouse 10.20.30.1 with an empty list has the content `01040a141e0100000000` and
+the text `boknames1:AQQKFB4BAAAAAA`.
+
+A text that cannot be read never prevents a start. The log contains `The stored names cannot be
+used`, and the phone begins without a list. An empty text is no error. Lists of addresses that are
+not in `lighthouse.hosts` are ignored and no longer returned.
+
+### 15.5 Rules for names
+
+`NewTable` takes the certificates of all lists, each one once, and keeps those that the pool accepts
+at their own `NotBefore`. The following rules are applied at the time of the question, so no timer
+is needed. *Valid* means `NotBefore` <= now <= `NotAfter`. *Past* means `NotAfter` < now <=
+`NotAfter` + `Grace`. All others are ignored.
+
+**Step 1, addresses.** Those networks of the certificate count whose address lies in one of
+`networks`, the networks of the phone. Without one, the certificate has the problem `address` and
+takes no part in the next steps.
+
+**Step 2, owner of an address.** An address belongs to the newest valid certificate that contains
+it, whatever its name is. All others lose it. A certificate that has lost all of its addresses has
+the problem `replaced` and takes no part in the next step.
+
+**Step 3, names of a certificate** (`Answered`). N is the result of `CleanName`, S the zone. The
+first row that fits applies:
+
+| N | Names | Problem |
+|---|---|---|
+| is no DNS name | none | `characters` |
+| its first label is `localhost`, `wpad` or `isatap` | none | `reserved` |
+| has one label | N.S and N | |
+| ends in `.S`, with one label in front of it | N, and this label alone | |
+| everything else | none | `dots` |
+
+N.S never has more than 253 characters, because a zone has at most 189. A certificate named
+`desk.lab` therefore gets no name, and `desk.lab` is `Foreign`.
+
+**Step 4, result for a name**
+
+1. A fixed name counts alone. If it has exactly one label in front of the zone, this label alone is
+   a fixed name as well.
+2. Otherwise take the newest *valid* certificate with this name. Without one, the name does not
+   exist.
+3. If another certificate with this name, valid or past, has no address in common with it, the name
+   is *ambiguous* and does not exist. All addresses in the certificates count here, not only those
+   left by step 2.
+4. Otherwise the result are the addresses that step 2 has left to the certificate of point 2.
+
+| Case | Result |
+|---|---|
+| renewal with the same address, both valid | the new one, the old one is replaced |
+| `backup` was dismantled, its address now belongs to the newer `guest` | `backup.bok` does not exist, the reverse lookup returns `guest.bok` |
+| NAS 10.20.30.5, and a phone 10.20.30.7 with the same name | ambiguous, whichever is newer. `nas.bok` is `Unknown`, `nas` is `Foreign` |
+| the same, the certificate of the NAS expired 29 days ago | ambiguous |
+| the same, 31 days ago | the phone |
+| `nas` got a new certificate for another address | ambiguous, until the old one is blocked or has been expired for 30 days |
+| versions 1 and 2 of one node | the addresses of the newer one, as they have one in common |
+
+**Lookup.** The name is compared without regard to the case of ASCII letters and without a dot at
+its end. The first row that fits applies:
+
+| Name | Result |
+|---|---|
+| root | `Foreign` |
+| reverse name of a known address, see below | `Known` |
+| other reverse name inside of the VPN, see below | `Unknown` |
+| exists by step 4 | `Known` |
+| is the zone or lies below it | `Unknown` |
+| is X.D, where D is one of `search` and X is the zone or lies below it | `Unknown` |
+| everything else, also an unknown bare name | `Foreign` |
+
+- `Zone` is the zone if the name is the zone or lies below it, otherwise "". This applies to `Known`
+  as well.
+- `search` are the search domains of section 15.11 without the zone.
+- `Retry` is true if the result is not `Known` and `Answered` could return this name for some
+  certificate: exactly one label in front of the zone, or one label alone that is not the zone. The
+  label must be a valid one and none of the reserved ones.
+- `Empty` is true if the phone has not even an old list of a lighthouse. An empty list counts as a
+  list.
+
+**Reverse names.** For a name that ends in `in-addr.arpa`, take the up to 4 labels in front of it,
+from the right, as long as they are numbers from 0 to 255 without leading zeros. For `ip6.arpa`, up
+to 32 single hexadecimal digits. They form the beginning of an address. The name is inside of the
+VPN if this beginning lies completely in one of `networks`, whatever other labels stand in front,
+and also for `b._dns-sd._udp.0.30.20.10.in-addr.arpa`. An address is known if it is written
+completely, without other labels in front, and belongs to an entry of `Hosts` with at least one
+name: the first fixed name that has it, also outside of the networks, otherwise the certificate that
+owns it by step 2. The result is the first name of this entry.
+
+**Hosts** returns the fixed names, then the certificates, each sorted by the first name, those
+without a name last by the name in the certificate and the fingerprint. `Names` contains only names
+that lead to this entry by step 4, first the one in the zone, then the bare one. `Addrs` are those
+of step 1. Left out are certificates that are neither valid nor past, and those with an address that
+belongs by step 2 to another certificate with the same name in the certificate (case ignored).
+`Problem` is the first that applies: `expired` for a past one, `address`, `replaced`, that of step
+3, `ambiguous`, `replaced` once more if its names lead to another entry, for example a fixed name,
+or "".
+
+**Collisions** returns the certificates in `known` that are not expired longer than `Grace`, share
+an answered name with the new one, and have no address in common with it.
+
+### 15.6 The message in the tunnel
+
+The patch adds the new file `bok.go` to the package `nebula` and changes two others:
+
+```diff
+--- a/interface.go
++++ b/interface.go
+@@ -114,6 +114,8 @@
+ 
+ 	conntrackCacheTimeout time.Duration
+ 
++	bokHandler atomic.Pointer[BokHandler]
++
+ 	ctx     context.Context
+ 	writers []udp.Conn
+ 	queues  []tio.Queue
+--- a/outside.go
++++ b/outside.go
+@@ -54,7 +54,7 @@
+ 	}
+ 
+ 	// Check before processing to see if this is a expected type/subtype
+-	if !h.IsValidSubType() {
++	if !h.IsValidSubType() && !isBok(h) {
+ 		f.messageMetrics.RxInvalid(1)
+ 		if f.l.Enabled(context.Background(), slog.LevelDebug) {
+ 			f.l.Debug("Unexpected packet received", "from", via)
+@@ -178,6 +178,10 @@
+ 		f.closeTunnel(hostinfo)
+ 
+ 	case header.Control:
++		if isBok(h) {
++			f.handleBok(hostinfo, out, rxc)
++			return
++		}
+ 		f.relayManager.HandleControlMsg(hostinfo, out, f)
+ 
+ 	default:
+```
+
+```go
+// bok.go
+const subtypeBok header.MessageSubType = 0xb0 // with the type header.Control
+
+type BokHandler func(from []netip.Addr, message []byte) (reply []byte)
+
+func (c *Control) SetBokHandler(h BokHandler)
+func (c *Control) SendBok(to netip.Addr, message []byte)
+func (c *Control) CAPool() *cert.CAPool
+```
+
+- `from` are all VPN addresses in the certificate of the peer, whose tunnel has been authenticated
+  and decrypted. `message` is valid only during the call. A reply that is not empty goes back
+  through the same tunnel, also through a relay. A message without a handler is dropped.
+- The handler runs in the goroutine that reads the socket. It must not block, and **must not call
+  `SendBok`**: that takes the lock of `Control`, which `Stop` holds while it waits for this
+  goroutine.
+- `SendBok` starts a handshake if there is no tunnel, and Nebula keeps the message until its end. It
+  does nothing unless the node is running and the address lies in one of its networks.
+- `CAPool` returns the CAs and block list in force. A reload replaces the pool, and nobody changes
+  it.
+- Package `header` stays unchanged: Nebula's `TestTypeMap` compares its tables with a fixed list.
+- Type and subtype can get a meaning in a later Nebula. This has to be checked at every upgrade.
+
+Section 6.1 then names six files instead of four. The packets belong to the class "anything else" in
+section 2.2 and are sealed.
+
+### 15.7 Request and reply
+
+Integers are big endian. A receiver drops without a reply or log entry what does not fit.
+
+```
+offset  size  request                          reply
+0       1     version, 1                       version, 1
+1       1     kind, 1                          kind, 2
+2       8     number, random                   number of the request
+10      4     offset                           offset of the part
+14      32    hash of a list, or zeros         hash of the present list
+46      4     zeros, ignored                   length of the present list
+50      ...   zeros, ignored                   part of the list
+```
+
+A request has at least 50 bytes. The phone sends `min(RequestLen, max_datagram - 116)` bytes: with
+two Nebula headers and tags for a relay (64) and the envelope (52), the datagram stays within
+`max_datagram`.
+
+**Answer.** H is the hash and L the length of the present list, n the length of the request.
+
+| Request | Reply |
+|---|---|
+| hash is H, offset 0 | offset 0, no part: unchanged |
+| hash is H, offset 1 to L - 1 | same offset, `min(L - offset, n - 50)` bytes from there |
+| hash is H, offset L or more | same offset, no part |
+| other hash | offset 0, the first `min(L, n - 50)` bytes |
+
+So a reply is never longer than its request, and a lighthouse remembers nothing. If the list changes
+during a transfer, the reply has another hash and the offset 0, and the phone begins again.
+
+**Fetch.** The first request has offset 0 and the hash of the list that the phone has from this
+lighthouse. Without one it has zeros. `Reply` checks in this order:
+
+1. Version, kind, at least 50 bytes and the number of the present request. Otherwise `FetchIgnored`.
+2. The phone has a list, nothing was received so far, the hash is that of the list:
+   `FetchUnchanged`. Zeros in a reply have no special meaning.
+3. Length above `MaxList`: `FetchFailed`.
+4. Another hash than that of the transfer in progress, or none in progress: begin a new one. With an
+   offset other than zero, and at the fourth beginning, the result is `FetchFailed`.
+5. The offset must be the number of bytes received, and the part must have exactly as many bytes as
+   the table above says for n, the length of the request. Otherwise `FetchFailed`. So a lighthouse
+   cannot draw out the transfer.
+6. Complete: the SHA-256 must be the hash, and `ParseList` must accept the list. Then `FetchDone`,
+   otherwise `FetchFailed`. Not complete: `FetchMore`, with a new number, the hash and the new
+   offset.
+
+A reply that is too late has the number of an earlier request and is ignored. A list of `MaxList`
+bytes takes 125 requests, with the smallest `max_datagram` 320. At 250 ms each these are 32 and 80
+seconds. 700 nodes with the usual 183 bytes and the 3 bytes in front of each fit.
+
+### 15.8 Lighthouse
+
+A node hands out a list if `lighthouse.am_lighthouse` and `bok_names.enabled` are true. A change of
+`enabled` by a reload applies at once, one of `am_lighthouse` with the next start.
+
+- **Collecting.** At the start, then every 10 seconds: `Add` for the certificates of all tunnels
+  (`Control.ListHostmapHosts(false)`) and the own one (`Control.GetCertByVpnIp` for the first own
+  address). After that, and after each reload, `List` with the present pool and time. If the hash
+  has changed, the new list replaces the old one through an `atomic.Pointer`. With `enabled: false`
+  nothing is collected and the file stays as it is.
+- **Handler.** `Answer` with the present list, for every peer.
+- **Versions.** Nebula has only the certificate that a peer used in the handshake, and of its own
+  only the default one. Addresses that are only in the certificate of the other version are missing
+  in the list.
+- **File** `names` in `StateDir`, mode 0600: the 10 bytes `boknames1` and a line break, then
+  `Store.Bytes`. It is written after a change of the store: `names.new` is removed, created with
+  `O_EXCL`, flushed and renamed, and the directory is flushed. If this fails, it is tried again with
+  the next collection. The file is read once at the start, only as a regular file of at most
+  `MaxStore` + 10 bytes. If it cannot be used as a whole, it is renamed to `names.bad` before the
+  first new one is written.
+- **StateDir** is the first entry of the environment variable `STATE_DIRECTORY`, which systemd sets,
+  if it is an absolute path. Without it the store is only in memory. The library always has an empty
+  one.
+- **Package.** `bok.service` gets `StateDirectory=bok` and `StateDirectoryMode=0700`. With
+  `ProtectSystem=strict` this directory is writable. `bok.postrm` removes `names`, `names.new`,
+  `names.bad` in `/var/lib/bok` and the directory, if it is empty then, with `purge`. After a
+  downgrade to 1.0.0 the directory stays.
+- **Errors** of the file never stop the node.
+
+`bok ctl bok-names` prints the table that `NewTable` makes from the own list, networks and settings,
+without search domains. Names from certificates are shown with `strconv.QuoteToASCII`. In this
+order:
+
+```
+list: 14 certificates, 2604 bytes, stored in /var/lib/bok/names
+printer.bok, printer  192.0.2.10  fixed
+nas.bok, nas  10.20.30.5  until 2027-12-01T00:00:00Z
+-  10.20.30.8  until 2027-12-01T00:00:00Z  problem: dots  "desk.lab"  FINGERPRINT
+-  10.20.30.7  until 2027-12-01T00:00:00Z  problem: ambiguous  "nas"  FINGERPRINT
+To solve "ambiguous", put the fingerprint of the old certificate into pki.blocklist on every lighthouse.
+```
+
+- One line for each entry of `Hosts`, fields separated by two spaces. Names and addresses are
+  separated by a comma and a space. The complete fingerprint is shown only with a problem. The last
+  line appears only if a name is ambiguous.
+- `not stored` replaces `stored in ...` without a file. `certificates` and bytes are those of the
+  list handed out.
+- With `enabled: false` the only line is `names: switched off`, on a node that is no lighthouse
+  `names: this node is no lighthouse`.
+- Nebula's framework offers `-json` for every command. The value is the object `{"hosts": [...]}`
+  with the entries of section 15.11, in the two other cases `{"hosts": []}`.
+
+### 15.9 Phone: fetching
+
+Only the library sets `Options.Fetch`. The program 1.1.0 fetches nothing.
+
+**A round** asks the addresses in `lighthouse.hosts`, at most 16, without the own ones, all at the
+same time, except one that is still being asked since an earlier round. For each: send the request,
+and again the same after 1 and after 3 seconds without an accepted reply. After 7 seconds the
+attempt ends as `silent`. An accepted reply starts these times again for the next request. After 120
+seconds in total it ends as `failed`.
+
+**A round begins** at the start of the node, and on `Refresh` if the last one began at least 30
+seconds ago and
+
+| Call | Condition |
+|---|---|
+| `Refresh(true)`, for every result with `Retry` | none |
+| `Refresh(false)`, for every other result that is not `Foreign`, and for `bok_rebind` | no reply yet, or the last accepted reply is older than 1 hour |
+
+Times are measured with `CLOCK_BOOTTIME`, as in section 3.6. There is no timer without an attempt in
+progress. There is no longer pause after rounds without a change: a round of about 2 KB in 30
+seconds is less than Nebula's own message to each lighthouse every 10 seconds, and it only happens
+while somebody asks.
+
+**Waiting.** `Refresh` returns nil if there is nothing to wait for. Otherwise the channel is closed
+at the first of these:
+
+- a new table was made
+- every lighthouse that counts has ended its attempt. In the first round of a node all of them
+  count, later only those that have sent an accepted reply since the start
+- 2 seconds have passed since the round *began*
+
+After the first two, a further call returns a new channel, if a lighthouse that counts is still
+being asked and the 2 seconds have not passed. So all queries together wait at most 2 seconds for
+one round, also if a program repeats them. In a network with lighthouses of 1.0.0 only, nobody waits
+after the first round.
+
+**Replies** are accepted only if `from` contains the address that was asked. The handler copies the
+message into a channel with 16 places and drops it if this is full. One goroutine does everything
+else.
+
+A list that is `FetchDone` replaces the one of this lighthouse. Then a new table is made and
+`OnLists` is called. `silent` and `failed` leave the old list in place. A reload makes a new table
+with the new settings, networks, CAs and block list, and drops the lists of addresses that are no
+longer in `lighthouse.hosts`. With `enabled: false` there is no table and no round, and `Refresh`
+returns nil. The lists stay in memory, and a reload with `enabled: true` begins a round.
+
+**A panic** in this goroutine is caught and logged as `Names are no longer renewed` with `error`.
+Table and lookups continue, and `Refresh` returns nil from then on. A panic of the handler counts as
+a message that was dropped, and is logged once.
+
+### 15.10 Phone: lookups
+
+**Servers.** The addresses that the app sets as DNS servers, and that the library intercepts:
+
+| Section `dns` | Servers |
+|---|---|
+| missing or not enabled | the first address in `lighthouse.hosts` that is not an own one and lies in a network of the phone |
+| enabled | the entries of `dns.nameservers` that lie in a network of the phone or in one of the routes to install, without own addresses |
+
+An empty list means that lookups are off. The servers are fixed at the start of the node, also after
+a reload that changes them (`restart_required`). If `enabled` is false at the start, no packet is
+examined until the next start. If a reload sets it to false, every name is `Foreign` until then.
+
+**Device.** `Wrap` returns a device whose queues take out packets in `Read` and pass on everything
+else unchanged, including the information about segments. `Read` may return an empty slice. If the
+inner device has `Shutdown`, the wrapper has it, otherwise not. If the inner queue is a
+`tio.GSOWriter`, so is the wrapper, but without `USO`, so that every UDP packet to the phone passes
+`Write`. Answers are written with `Write` of the first queue, which is safe for concurrent use. A
+lock ensures that `Close` does not return during a write of the resolver, and that none follows,
+because the number of the descriptor could be reused. `Close` closes the inner device exactly once.
+Everything that is kept beyond the call, such as waiting and foreign queries, is a copy, since a
+packet is only valid until the next `Read`.
+
+**Packets from the phone** to one of the servers:
+
+| Packet | Without the section `dns` | With it |
+|---|---|---|
+| UDP to port 53, one whole datagram | DNS query | DNS query |
+| fragment of UDP, or an IP header that cannot be read | dropped | dropped |
+| TCP to port 53 | refused | passed on |
+| TCP or UDP to port 853 | refused | refused |
+| everything else | passed on | passed on |
+
+*Refused* is the packet of `iputil.CreateRejectPacket`: RST for TCP, for UDP ICMP type 3 code 13,
+with IPv6 type 1 code 1. Nothing is sent in reply to an RST. UDP checksums of queries are not
+checked, because the kernel may have left them unfinished. A segmented packet (`GSO.Size` not 0) is
+split with `tio.SegmentSuperpacket` first.
+
+**Packets to the phone.** Without the section `dns`, a UDP packet from port 53 of a server that
+arrives through the tunnel is dropped. No query has left the phone, so it can only be forged.
+
+**Query.** The first row that fits applies. "Empty" is an answer NOERROR without records in the
+answer section.
+
+| Query | Reaction |
+|---|---|
+| shorter than 12 bytes, or an answer (QR is 1) | dropped |
+| opcode not 0 | NOTIMP |
+| not exactly one question, or it cannot be read | FORMERR |
+| class not IN, and the name is not `Foreign` | REFUSED |
+| `Known`, reverse name | type PTR: the name. Every other type: empty |
+| `Known`, type A or AAAA | the addresses of this family, at most 8, or empty |
+| `Known`, any other type, also HTTPS, SVCB and ANY | empty |
+| `Unknown`, `IsZone` | empty |
+| `Unknown` | see below |
+| `Foreign`, no section `dns` | to the app |
+| `Foreign`, section `dns`, `match_domains` is empty, or the name is one of its entries or below one | the packet is passed on unchanged |
+| `Foreign`, otherwise | to the app |
+
+- **Refresh.** The first four rows of the table call nothing. After them, every `Known` and every
+  `Unknown` without `Retry` calls `Refresh(false)`, and a `Foreign` with `Retry`, an unknown bare
+  name, calls `Refresh(true)`. None of these waits: the channel is ignored, and the query takes its
+  way at once. `Foreign` without `Retry` calls nothing.
+- **Unknown with `Retry`.** Call `Refresh(true)`. If it returns a channel, wait for it and ask the
+  table again, and repeat this until the name is `Known` or the result is nil. At most 32 queries
+  wait, a further one does not.
+- **Result of Unknown:** SERVFAIL if `Empty` is true, otherwise NXDOMAIN.
+- **Own answers.** Same number, question and RD, with QR and RA 1, AA 0, TTL 60 for all records. If
+  the query has an OPT record, the answer has one with the size 8192. Empty answers and NXDOMAIN
+  have one SOA record in the authority section: owner is `Zone` of the result, or the root, both
+  names in it are the same, serial 1, refresh, retry and expire 3600, minimum and TTL 10. Names are
+  compressed. No own answer has more than 512 bytes. FORMERR and NOTIMP consist of the header only,
+  REFUSED and SERVFAIL also have the question, and an OPT record under the same condition.
+- **IP packet.** From the server to the sender, ports exchanged, TTL 64, one packet without
+  fragments also above the MTU, "don't fragment" not set, UDP checksum always calculated. The
+  identification of the packet is 0.
+
+**Foreign names.** The resolver has 256 places. Query number i (32 bits, from 0 on, with overflow)
+occupies place i mod 256. If the place is still in use, its query gets SERVFAIL first. The place
+stores sender, server, number, question and the largest size. An answer for a number that is not in
+its place is dropped. No timer is needed. The app may give up query i as soon as it receives i +
+256.
+
+The oldest query gives way, not the new one. If the new one were refused, an app could occupy all
+places with 256 names whose servers never answer, and end all lookups for 10 seconds at a time. This
+way it has to send 256 queries within the time that a normal answer takes.
+
+An answer from the app is passed on if it has 12 to 8192 bytes, QR is 1 and the question is the
+same, without regard to case. Its number is replaced by that of the query. Otherwise, also for an
+empty one, the answer is SERVFAIL. The largest size is `max(512, S)` if the query has an OPT record
+with the size S, otherwise 8192, because Android's resolver then sends no OPT record but has a
+buffer of 8192 bytes. In an answer that is passed on, the TTL of every record in all three sections
+is at most 60, except in the OPT record, where this field has another meaning. Nothing else in the
+records changes. Android keeps answers for the network of the VPN, also when the network below
+changes, so a forged one from a hostile WLAN would otherwise live on in mobile data. An answer whose
+records cannot be read becomes SERVFAIL. After that, an answer above the largest size is replaced by
+one with the question only, NOERROR, TC 1, and an OPT record if the query had one. The following
+attempt with TCP is refused, so this lookup fails.
+
+If the app does not accept the query at once (`EAGAIN`) or has closed its end, the answer is
+SERVFAIL.
+
+**A panic** while a packet, a waiting query or an answer of the app is handled is caught there. Only
+this packet is lost, and `A lookup has failed` is logged once with `error`. Locks are released with
+`defer`.
+
+### 15.11 Interface of the library
+
+`BOK_INTERFACE` stays 1. `bok_version` gets `"names": 1`. If it is missing, the library has no
+names.
+
+```c
+/* Starts a node like bok_start, which also fetches the names of hosts. names is the text that
+ * bok_names returned in "stored" for this network, or NULL. names_fd is one end of a pair of
+ * sockets (AF_UNIX, SOCK_SEQPACKET). It belongs to the library from this call on, also after an
+ * error. -1 means that the node answers no lookups. */
+char *bok_start_names(const char *config, const char *keys, const char *pki, const char *names,
+                      int tun_fd, int log_fd, int names_fd);
+
+/* The known hosts as JSON. With config, pki and names as for bok_start_names it does not depend on
+ * a node. If all three are NULL or empty, it is the state of the node that is running or was the
+ * last to run. */
+char *bok_names(const char *config, const char *pki, const char *names);
+```
+
+```go
+func (l *Library) StartNames(config, keys, pki, stored string, tunFD, logFD, namesFD int) string
+func (l *Library) Names(config, pki, stored string) string // JSON
+```
+
+Both take noticeable time and belong to the functions named at the beginning of `bok.h`. `bok_start`
+works as in 1.0.0: it neither fetches nor hands out a list and answers no lookups. `bok_start_names`
+with -1 fetches, and no packet is examined. There is no function to change between the two, the app
+starts the node again.
+
+**bok_check** gets the field `names`, null if `enabled` is false:
+
+```json
+"names": {"zones": ["bok"], "servers": ["10.20.30.1"], "search_domains": ["bok"],
+          "hosts": [{"names": ["printer.bok", "printer"], "addrs": ["192.0.2.10"]}]}
+```
+
+- `zones` always has exactly one entry, the zone. It is the ending of the network for texts.
+- `servers` are the DNS servers of section 15.10. If the app starts with lookups, it sets these and
+  not `dns.servers`. If the list is empty, it starts with `names_fd` -1 and treats `dns` as before.
+- `search_domains`: the zone, then `dns.search_domains` without those that are equal to the zone,
+  below it or above it, and without repetitions. Only these may be set. A search domain above the
+  zone `dev.example.com` would turn a failed `web.dev` into a name of a host.
+- `hosts` are the fixed names, sorted and written as in `bok_names`, never null. The app shows them
+  and the zone before it joins a network, because a zone can take over public names.
+
+The field `certificate` of `bok_check` also gets `fingerprint`, in the form of `node` in
+`bok_names`, also if `names` is null.
+
+`dns` stays as it is.
+
+**bok_names**
+
+```json
+{
+  "node": "77aa...",
+  "zones": ["bok"],
+  "hosts": [
+    {"names": ["printer.bok", "printer"], "certificate": null, "fingerprint": null, "addrs": ["192.0.2.10"], "expires": null, "problem": null, "connected": null},
+    {"names": ["nas.bok", "nas"], "certificate": "nas", "fingerprint": "1cd9...", "addrs": ["10.20.30.5"], "expires": "2027-12-01T00:00:00Z", "problem": null, "connected": true},
+    {"names": [], "certificate": "desk.lab", "fingerprint": "5f0e...", "addrs": ["10.20.30.8"], "expires": "2027-12-01T00:00:00Z", "problem": "dots", "connected": false}
+  ],
+  "lighthouses": [{"addr": "10.20.30.1", "state": "current", "certificates": 2}],
+  "stored": "boknames1:..."
+}
+```
+
+- `node` is the fingerprint of the phone's own certificate, with arguments that of `pki`: 64
+  hexadecimal digits in lower case, as `bok-cert print` shows it. If the phone has certificates of
+  both versions, it is the one that `bok_check` describes. With it the app can check which network a
+  result belongs to.
+- `zones` as in `bok_check`.
+- `connected` is true if there is a tunnel to one of the addresses in the certificate, otherwise
+  false. It is null for every fixed name, and for all while no node is running.
+- `certificate` passes `clean`. `names` and `addrs` are never null. `addrs` are those of the
+  certificate that lie in the networks of the phone.
+- `lighthouses` has one entry for each address that a round asks, in the order of
+  `lighthouse.hosts`. `state` is that of the last attempt: `asking`, `current`, `silent`, `failed`,
+  or `none` without one. `certificates` is the number in its list, 0 without a list.
+- `problem` has the values of section 15.5 or null. Unknown values are possible later.
+- `stored` is the text for the next start.
+
+| Call | Result |
+|---|---|
+| with arguments | The checks of section 12.6 without the network keys, the private key and the routes, with the codes of `bok_check`. `pki` may leave out `key`. An expired certificate of the phone is no error. All states are `none`. `stored` is made from the lists that could be read, null if the text could not be used |
+| NULL, node started with `bok_start_names`, state `running` or `stopping` | its present state |
+| NULL, after the end of such a node, until the next start | its last state, `connected` null |
+| NULL in every other case: no node yet, `starting`, failed start, node started with `bok_start` | `{"code": "no_names", "error": "no node with names"}` |
+| `enabled` is false, with arguments or for the node | the same form with `node` and `zones`, but `hosts` and `lighthouses` empty and `stored` null. The app then keeps the text that it has |
+
+One function serves both cases, because the result is the same. A function that only works on a
+running node could not show the hosts before the connection, and one that only takes the stored text
+could not deliver it.
+
+**bok_status** gets the field `names`, null if the node does not fetch: `{"hosts": 12, "changed":
+3}`. `hosts` is the number of entries in `bok_names` with at least one name, `changed` the number of
+new lists since the start. If `changed` differs, the app calls `bok_names`.
+
+**bok_reload** needs no new argument, because the node has the lists. `restart_required` also
+becomes true if `zones`, `servers` or `search_domains` of `bok_check` differ from those at the
+start, or `names` is null in only one of the two cases, and the node was started with
+`bok_start_names`. The new rules apply at once in this case, too, but the device still has the old
+servers and search domains.
+
+### 15.12 Socket to the app
+
+One packet is one message, integers big endian:
+
+```
+offset  size  content
+0       1     kind
+1       4     number
+5       ...   DNS message
+```
+
+| Kind | Direction | Content |
+|---|---|---|
+| 1 | to the app | query, 12 to 1500 bytes. A larger one gets SERVFAIL |
+| 2 | to the library | answer with the number of the query, or nothing for "failed" |
+| 3 | to the app | there is a new list, number 0, no content. The app calls `bok_names` and stores the text |
+
+The library drops messages of another kind or with less than 5 bytes. The app ignores unknown kinds.
+Answers may come in any order. A message of kind 3 that the app does not accept at once is lost, so
+the app also calls `bok_names` after the end of the node.
+
+**Descriptor.** As for `tun_fd` in section 12.5, `names_fd` is owned by the library from the call
+on:
+
+| Case | Result |
+|---|---|
+| -1 | no lookups |
+| every other number that is no open descriptor | `names descriptor: bad file descriptor`, nothing to close |
+| no `AF_UNIX` socket of the type `SOCK_SEQPACKET` | `names descriptor: not a socket for packets`, closed |
+| refused because of the state, or another error of the start | closed before the return |
+| node ends in any way | closed before `bok_stop` and `bok_wait` return |
+
+The order of the checks is: state, tun descriptor, log descriptor, names descriptor, configuration.
+The library makes it non-blocking and close-on-exec and closes it exactly once. If the app closes
+its end, the node continues, and foreign names get SERVFAIL.
+
+**What the app has to do**
+
+- create the pair with `Os.socketpair`, keep one end, pass the other with `detachFd()`
+- answer queries through the network below and follow a change of this network. Answer every query,
+  with nothing after an error or 10 seconds
+- *Android 10 and newer:* `DnsResolver.rawQuery`. *Android 8 and 9:* `Network.getAllByName`, which
+  knows only A and AAAA. Other types get an answer without content there
+- an unknown bare name such as `printer`, and names below `.local`: `Network.getAllByName` of the
+  network below on all versions, because `rawQuery` does not try its search domains. A and AAAA
+  only, as above (not tested yet). The question in the answer must be the one of the query in any
+  case
+- with a fixed provider for Private DNS: set no DNS server and no search domain, start with -1, and
+  say that names do not work
+- **open a host from the list only while the node runs with lookups, only if the browser that would
+  open it uses the VPN, and always by its name in the zone,** never by the bare one. The user can
+  leave apps out of the VPN. Otherwise show the list without links and say why. `nas.bok` would go
+  to a foreign DNS server, and its answer could lead to a forged page
+- for a new start, create the new tun device before the old one is closed
+- pass `names` from the last start of the same network only, and store it encrypted
+
+### 15.13 Commands, example, messages
+
+**bok invite -settings** copies the section `bok_names` of the node with the same values, but
+without `enabled`, because this option has another meaning on a phone. If nothing is left, there is
+no section. It stands before `bok`.
+
+**bok enroll** and **bok invite** check the template with `bok_check`, so all errors and warnings of
+this section appear before the question. In addition they compare the name of the new certificate
+with `Collisions`, with the zone of the template and the networks of the new certificate. Known
+certificates are those that `bok invite` reads anyway, for `bok enroll` the readable ones among the
+same files, and for both those in `/var/lib/bok/names`. A file that cannot be read there is ignored
+without a message. For each result there is a warning before the question, also with `-cert`:
+
+```
+Warning: "NAS" would be reached as nas.bok, like "nas" at 10.20.30.5, fingerprint 1cd91f924a7e.... Neither is answered until one of them is blocked.
+```
+
+The fingerprint is complete. It is a warning and no error, because a host with a new address is a
+proper case. Without a collision, output and behaviour stay as they are. All existing errors come
+first.
+
+**Example: printer behind a node.** The printer 192.0.2.10 is in a network behind the node `nas`,
+10.20.30.5. Three things are needed:
+
+```
+# 1. certificate of the node with the network behind it
+bok-cert sign -name nas -networks 10.20.30.5/24 -unsafe-networks 192.0.2.0/24
+
+# 2. config.yml of the node, in the section firewall. Without local_cidr a rule covers only the
+#    node itself. The node also has to forward packets (net.ipv4.ip_forward), and the printer
+#    needs a route back to 10.20.30.0/24 or address translation on the node
+  inbound:
+    - {port: 631, proto: tcp, group: phones, local_cidr: 192.0.2.10/32}
+
+# 3. phone.yml, then a new reply or invitation for each phone
+tun:
+  unsafe_routes:
+    - {route: 192.0.2.10/32, via: 10.20.30.5}
+bok_names:
+  hosts:
+    printer: 192.0.2.10
+```
+
+`bok invite -settings` writes no routes, so that part is added by hand as before.
+
+**Warnings** of program (`-test`, start, reload) and library, as in section 5.7:
+
+| Text | Where | Case |
+|---|---|---|
+| `bok_names.zone: names in ZONE are never looked up on the Internet` | both | `CheckZone` returns `warn` |
+| `bok_names.hosts: NAME has an address outside of the VPN and its routes` | library | an address lies neither in a network of the certificate nor in a route to install |
+| `bok_names: no lighthouse has an address in the VPN, lookups are off` | library | no servers, no section `dns` |
+| `bok_names: dns.nameservers cannot be reached through the VPN, lookups are off` | library | no servers, section `dns` |
+| `bok_names: all traffic goes through the VPN, but lookups of other names do not` | library | route `0.0.0.0/0` or `::/0` to install, no section `dns` |
+
+The last four appear only if `enabled` is true.
+
+**Log messages**, with `subsystem=bok`. `hosts` is the number of certificates in the list.
+
+| Level | Message | Fields |
+|---|---|---|
+| info | `Names are handed out` | `hosts`, `file` (empty if not stored). At the start of a lighthouse |
+| info | `List of names changed` | `hosts`, on a phone also `lighthouse` |
+| warn | `Two certificates have the same name, it is not answered` | `name`, `fingerprints`. On a lighthouse, once per name and start |
+| warn | `A certificate does not fit into the list of names` | `name`, `fingerprint`. Once per certificate and start |
+| warn | `Certificates in the list of names cannot be read` | `count`, `lighthouse` or `file` |
+| warn | `The stored names cannot be used` | `error`, on a lighthouse also `file` |
+| warn | `The names cannot be stored` | `file`, `error`. Once, again after a success |
+| error | `Names are no longer renewed`, `A lookup has failed` | `error` |
+| debug | `No list of names from a lighthouse` | `lighthouse`, `state` |
+
+Names that are looked up are never logged, also not with `debug`.
+
+**Documents and package:** README.md (names on phones, instead of the sentence that they do not
+work, the example above, the way out for a host with a new address), ARCHITECTURE.md 7.1 (number of
+functions), bok-config(5), bok(1), example configurations, sections 1.1, 6.1, 12.1, 12.6 and 14.3,
+the decisions of the owner in ARCHITECTURE.md section 11 (they are listed in 7.5), `patches/`, and
+the map of the repository. `debian/changelog` says that an upgraded lighthouse hands out names,
+addresses and groups of all nodes to every member of the network, and how to switch it off. README
+also says: `-settings` of 1.0.0 leaves out the section without a word, about 64 short fixed names
+fit into QR codes together with the usual settings, and a DNS server on the first lighthouse cannot
+be reached from phones.
+
+### 15.14 Required tests
+
+Without a network:
+
+- Settings: every row of the tables of errors and types, zones `home.arpa`, `bok.example.com`,
+  `internal`, `lab`, with their warnings, `zones` as an unknown option, the zone itself as a fixed
+  name, several files, errors in both sections, reload with an invalid section. A template with 64
+  names of 10 characters fits into the QR codes.
+- Lists and stores: limits, both versions and curves, unknown version, CA, unreadable certificate
+  between readable ones, order. The longest stored text can be read again. Fuzz tests for
+  `ParseList`, `ParseLists`, `ParseStore`, `Answer`, `Fetch.Reply`, the parser of packets and the
+  answers of the app, also with `GOARCH=386`, with lengths such as 0x7fffffff, 0x80000000 and
+  0xffffffff. No input causes a panic or more than 4 MiB of memory.
+- Clock and CA of a lighthouse: 200 hours behind, 10 years ahead, CA missing, certificate blocked by
+  mistake, each with a restart. After the correction the list is the same as before.
+- Names: every row of the tables in section 15.5, with the lists in all orders. `google.com`,
+  `google.com.bok`, `wpad`, `NAS` and `nas`. Certificate of a foreign CA, CA removed by a reload.
+  Search domains equal to, above and below the zone. A fixed name in place of a certificate, and the
+  entry of this certificate in `Hosts`. All of it also with the zone `bok.example.com`.
+- Exchange: an implementation of the independent suite as lighthouse against the library, and as
+  phone against the program. Lists with 0, 1 and `MaxList` bytes, change during the transfer once
+  and four times, lost, repeated and late replies, wrong hash, hash of zeros, part that is one byte
+  too short or too long, reply from another node, requests of 49 and 50 bytes. No reply is longer
+  than its request.
+- Queries: every row of the tables in section 15.10, IPv4 and IPv6, with and without OPT, upper and
+  lower case, all types for reverse names above, below and at an address of the VPN. Every own
+  answer has at most 512 bytes.
+
+In isolated networks, with real programs:
+
+- A lighthouse without inbound rules, and one with `tun.disabled`, gives the list to a phone. Its
+  firewall still drops packets to port 53. The same message through a relay between ordinary nodes,
+  with the test hook of the suite.
+- Restart of the lighthouse while a node is switched off: its name is still in the list. File
+  missing, damaged, not writable, disk full for a while. The node runs in all cases. The unit works
+  with the options of the package.
+- Lighthouse 1.0.0, phone 1.1.0 and the reverse, one lighthouse of each version, settings with
+  `bok_names` for program and library 1.0.0.
+- Phone with a real tun device: `getaddrinfo` for known, unknown and foreign names, and for known
+  and unknown bare ones, reverse lookup, 8192 bytes with MTU 1300, both IP versions, port 853 and
+  TCP 53. The capture on the lighthouse contains no query.
+- No name in the zone, no known bare name and no reverse name of the VPN appears on the socket to
+  the app, also without a list, with silent lighthouses, and with names such as `x.BOK.`. An unknown
+  bare name, an ambiguous one, `nas` without a list, and `desk.lab` with a certificate of this name
+  appear there at once, without a wait.
+- Times: with one silent lighthouse that never answered, an unknown name after the first round gets
+  its answer within 0.5 seconds. With one that has answered before, `x.bok` and its repetitions take
+  at most 2.5 seconds together, and `x` reaches the app without a wait. A new host is known at the
+  latest 45 seconds after its tunnel to the lighthouse. `MaxList` with a delay of 250 ms arrives.
+- Without a lighthouse: stored list at the start, SERVFAIL without a list, NXDOMAIN with one.
+- `names_fd` -1: no packet is answered, the list arrives, `bok_names` shows it. A start in which no
+  query ever arrives.
+- `bok_names`: every row of the table of calls. `zones` has exactly one entry in every result.
+- A reload that changes `enabled` in both directions, the zone, and a node that was started with
+  `enabled: false`.
+- The section `dns` with `match_domains` missing, empty and set.
+- Forged UDP packets from port 53 of the lighthouse, with a firewall that allows everything, do not
+  reach the phone.
+- An intended panic in the fetching: known and foreign names still work. One in the handling of a
+  query: the next query works.
+- `bok invite` and `bok enroll`: `NAS`, `nas.bok` and `nas` against a known `nas`, with the same and
+  another address, expired 29 and 31 days ago. Without a collision, output and exit code are those
+  of 1.0.0.
+- Descriptors: each row of section 15.12 with the recorder of system calls, closed exactly once, 15
+  starts and stops, stop during a round, during a waiting query and with a full socket. Limits of
+  the suite for time, threads and memory.
+- No system call of the library while nothing is looked up, except those of Nebula and Bok without
+  names.
+- 10000 queries in one second, foreign and unknown: bounded memory, and a known name is still
+  answered. Each foreign query gets an answer.
+- Foreign answers with TTL 0, 60, 61, 604800 and 2^32-1 in all three sections, with and without an
+  OPT record: at most 60 arrives, the OPT record and all other bytes of the records are unchanged.
+  Unreadable records lead to SERVFAIL.
+- 256 foreign queries that the app never answers: query 257 still reaches the app, and only the
+  first one gets SERVFAIL.
+- `hosts` of `bok_check` with and without fixed names, equal to those of `bok_names`. A reload that
+  changes only a fixed name does not set `restart_required`.
+- `node` of `bok_names`, with arguments and with NULL, also after a reload with a renewed
+  certificate. It equals `certificate.fingerprint` of `bok_check` and the output of `bok-cert print
+  -json`.
+- Throughput of a lighthouse with the patch, and of the library with the wrapped device: at most 2%
+  below 1.0.0.
+- `make test-nebula` with the new patch.
+
+On Android, by the app: 8192 bytes in one packet (done on Android 15 with 8094), ICMP code 13 for
+port 853, all modes of Private DNS, change of the network below, Android 8 and 9, battery.
+
+### 15.15 Experiments
+
+| Question | Result |
+|---|---|
+| Does the message get past the firewall? | Yes. Lighthouse without inbound rules: UDP to port 53 dropped, the list of 65 certificates (11104 bytes) complete after 11 requests |
+| Does the phone recognise invented entries? | Yes. A certificate of a foreign CA and an expired one were refused, 63 accepted |
+| Through a relay | Yes, between ordinary nodes: 10250 bytes in 10 requests, no direct address, relay in use. 2 of 2 runs |
+| Lighthouse whose direct way is closed, with a relay available | No answer and no tunnel. Nebula never asks lighthouses about lighthouses, and a lighthouse announces no relays |
+| Load with the race detector: 6 nodes with 4 senders each, pings, changes of the list, closed tunnels, 45 seconds, 3 runs at the same time | 886000 messages and about 820000 correct replies in each run, no wrong one. A stop under load took 1 ms |
+| Reports of the race detector there | One kind: `cachePacket` and `continueHandshake` in Nebula, when a packet is stored during a handshake. Ordinary packets cause it too, also in the control run without the hook. The worst effect visible in the code is a message that is lost, and it is repeated |
+| Program 1.0.0 as lighthouse | Starts with a section `bok_names`. Logs `Unexpected packet received` (debug) for each request, sends nothing, the tunnel stays the same |
+| Nebula's tests with the patch | All packages and the end-to-end tests pass. With entries in the tables of `header` they fail |
+| UDP answer of 8192 bytes, one packet, tun device with MTU 1300 | Arrives on Linux 7.3, IPv4 and IPv6, and with 8094 bytes in the resolver of Android 15 |
+| Resolver of Android (source, branch main) | Buffer of 8192 bytes, OPT record only with encrypted DNS. A name with a dot is asked as it is first, then with each search domain, also after an error of the server. SERVFAIL is asked again |
+| Rules of section 15.5 | A model of steps 1 to 4 gives the results in the table of cases. In 100000 random sets the order of the certificates had no effect, and no certificate got a name with a dot outside of the zone |
+
+Not tested: the wrapped device, the resolver, and storage under systemd.
+
+### 15.16 Order of the implementation
+
+Two steps, each with its tests and complete in itself. Only the version after the second one is
+released.
+
+**Step 1: settings, lighthouse, list of hosts**
+
+- `names` without `Fetch`, the section `bok_names`, its warnings
+- the patch, `bok.service`, the service of a lighthouse, `bok ctl bok-names`
+- `bok invite -settings`, the warning of `Collisions` in `bok invite` and `bok enroll`
+- `bok_check` with `names` (complete, also `servers` and `search_domains`) and
+  `certificate.fingerprint`
+- `bok_names` with arguments. The form with NULL always returns `no_names`
+
+The tests ask the lighthouse with the implementation of the independent suite, which also makes
+texts in the form of section 15.4 for `bok_names`. The app can build storage and list of hosts with
+this step.
+
+**Step 2: fetching and lookups**
+
+- `Fetch`, the rounds, `resolver`
+- `bok_start_names`, `bok_names` with NULL, `names` in `bok_status`, `restart_required`
+- `"names": 1` in `bok_version`, which says that all of it is there. In step 1 the field is missing

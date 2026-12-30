@@ -979,6 +979,205 @@ new look at decision 21, no enrolment server. Its design has to answer above all
 second CA is protected, how the names in its certificates are kept under control, and how a stolen
 key is replaced. Both directions can also be combined.
 
+### 7.5 Names of hosts
+
+**Goal.** The user of a phone types `nas` or `nas.bok` and reaches the host `nas` of the VPN. The
+phone holds the list of known names itself. It fetches the list from the lighthouses and keeps it,
+so names also work when no lighthouse answers. The administrator needs no setting for this, and
+nodes with 1.0.0 can stay in the network.
+
+**The rule.** Bok resolves the names it knows and the names in its zone, `.bok` by default.
+Everything else goes to the general resolution of the phone.
+
+**Decided by the owner on 2026-12-30:** this rule, one zone for each network with the default
+`.bok`, the list on the phone, fetched from the lighthouses, fixed names for devices without Bok, no
+DNS server on which all lookups depend, and that every member of the network may see the names of
+all nodes, enabled by default.
+
+```
+ lighthouse                                   phone
+   |  collects the certificates of            |  app asks for "nas.bok" or "example.com"
+   |  all nodes that contact it               |        |
+   |                                          |  library, between tun device and Nebula
+   |  <-- request ------------------------    |        |-- nas.bok: answers from its list
+   |  --- certificates, in parts -------->    |        |-- example.com: gives it to the app, which
+   |      inside the tunnel, before the       |            asks the network below, with the
+   |      firewall                            |            Private DNS setting of the user
+```
+
+**When names stay inside.** Names in the zone, known bare names and addresses of the VPN do not
+leave the phone, names in the zone also not if they are unknown, *while the node runs with lookups*
+and the program asks Android's resolver. They can go outside
+
+- while the VPN is off, starts or starts again
+- all the time if the user has set a fixed provider for Private DNS. Android can then resolve no
+  name at all as soon as a VPN sets a DNS server, so the app sets none
+- if a browser or another app uses a DNS server or encrypted DNS of its own
+
+Whoever answers there can also lead the user to a page of his own under the name of the host. The
+app must therefore open a host only while the node runs with lookups. "Block connections without
+VPN" in Android reduces the gap in the first case, but according to reports lookups can pass while a
+VPN is changing.
+
+**The list consists of certificates.** Name and addresses of a node are in its certificate, and the
+CA has signed them. The phone checks every one against its CAs and its block list. A lighthouse can
+leave out names but not invent any. There is no second record that could differ from what the
+administrator has signed, and the CA key is not needed for it.
+
+**Fixed names** for devices without Bok, such as a printer behind a node, are in the settings of the
+phone. The CA key signs these with the reply or invitation (sections 7.2 and 7.3). A lighthouse does
+not hand them out, because the phone could not check them. DESIGN 15.13 has a complete example.
+
+**Which name belongs to a host**
+
+| Name in the certificate | Answered as |
+|---|---|
+| `nas` | `nas.bok` and `nas` |
+| `nas.bok` | the same |
+| `desk.lab`, `google.com`, `google.com.bok` | not at all, the app shows the host without a name |
+| `Living room`, names with letters outside ASCII | the same |
+
+- **The zone belongs to Bok completely.** Everything inside of it is answered by the phone. Outside
+  of it only known bare names and addresses of the VPN are. So no certificate can take over a public
+  name with a dot, and `desk.lab` goes to the general resolution. The zone is a setting and may have
+  several labels, such as `bok.example.com`. It comes from the administrator and is signed.
+- **Why `google.com.bok` is refused.** Bare names need a search domain. Android then also tries
+  `google.com.bok` when the lookup of `google.com` fails. An attacker who disturbs DNS in a WLAN and
+  has a node with this name would get the visitors of the real site. The zone is the search domain.
+  A name from a certificate therefore has exactly one label in front of it.
+- **Bare names.** `nas` is answered from the list if it is known. An unknown one such as `printer`
+  is asked as `printer.bok` first, which does not exist, and then goes to the general resolution. So
+  a device at home can still be found by its name, if the app looks it up as Android would without
+  the VPN.
+
+**Two certificates for the same thing**
+
+- *Same address:* it belongs to the newest valid certificate that contains it. So `backup`
+  disappears when its address goes to the new node `guest`, and backups do not end up there. This
+  also covers renewals.
+- *Same name, no address in common:* the name is ambiguous and not answered. If the newer one won, a
+  phone that got the name of the NAS by mistake would receive the passwords for the NAS. A
+  certificate still counts for this rule 30 days after its end, so a late renewal does not open the
+  way.
+- A fixed name takes precedence over both.
+- **Way out for a host with a new address:** put the fingerprint of the old certificate into
+  `pki.blocklist` of every lighthouse and reload. `bok ctl bok-names` shows it. The old certificate
+  should be blocked in any case, since its key would still be accepted. Until then a fixed name
+  helps.
+- `bok invite` and `bok enroll` warn before they sign a name that would collide with a known one,
+  comparing the answered names. So `NAS` and `nas.bok` count as `nas`.
+
+**How a phone asks a lighthouse.** Nebula's firewall drops a packet of another node before it
+reaches the tun device. These ways were compared:
+
+| Way | Patch | For | Against |
+|---|---|---|---|
+| **Message of its own inside the tunnel** (chosen) | about 60 lines, of them 7 in two existing files | No firewall rule, address, port or listener. Needs no tun device. The sender is known by his certificate | A patch on the path of received packets |
+| Rule added to the firewall by Bok, service in a wrapped tun device | none | Uses only public interfaces | Changes the firewall behind the back of the administrator. The wrapper is in the path of all data of a lighthouse. Needs IP and UDP code on both ends |
+| The same with a normal listener | none | Little code | Needs a tun device, which a lighthouse may have disabled |
+| Nebula's DNS server | none | Exists | Rule and options by the administrator, no list, no proof by certificates |
+| New type of Nebula's lighthouse messages | larger, generated code | Fits the subject | Collides with changes of Nebula in the same file |
+
+The message is a control message of Nebula with a subtype of its own. Nebula 1.12.0 drops an unknown
+subtype before it decrypts the packet, so nodes with 1.0.0 ignore it and keep the tunnel.
+Experiments showed that it passes a lighthouse without inbound rules, works through a relay, and
+delivers correct replies under load. A lighthouse keeps no state for a phone, and a reply is never
+longer than its request, so nobody can use a lighthouse to flood others. The format of Bok's packets
+does not change.
+
+**Where a lighthouse gets the certificates.** Every node keeps a tunnel to its lighthouses, and
+Nebula has the certificate of each peer in memory. Every 10 seconds the lighthouse takes new ones
+from there and stores them in `/var/lib/bok/names`. Certificates from the administrator are not
+needed. What was stored is removed only when a newer certificate replaces it. A wrong clock or a CA
+that is missing for a while therefore loses nothing: the check against CAs, block list and time
+applies when the list is made. A node that is switched off stays in the list, a dismantled one until
+its certificate is blocked or has been expired for 30 days.
+
+**Several lighthouses** can know different nodes. The phone keeps one list for each and uses all of
+them together. If one does not answer, its last list stays in use. A lighthouse can only be reached
+directly, because Nebula 1.12.0 knows no relays for lighthouses. If one is out of reach, the list of
+another one helps.
+
+**Lookups on the phone.** The app sets the VPN address of the first lighthouse as the DNS server. It
+is routed into the tunnel in any case and cannot collide with the network that the phone is in. The
+library takes the packets to its port 53 out of the stream, so they never reach the lighthouse.
+
+- **Foreign names** go through a socket pair to the app, and it asks the network below. Android's
+  function for this respects encrypted DNS, which a query of the library would not.
+- **Every answer fits into one UDP packet**, up to 8192 bytes, also above the MTU. This is the size
+  of the buffer in Android's resolver. TCP to port 53 and everything to port 853 is refused at once.
+- **An unknown name in the zone** makes the library renew the list, at most every 30 seconds. The
+  query waits for it at most 2 seconds, and after the first round not for lighthouses that have
+  never answered. An unknown bare name also renews the list, but goes to the app at once. A host
+  that is new in the network can therefore be unknown for up to 40 seconds after it has contacted a
+  lighthouse.
+- **No timer runs** while nothing is looked up. The list is renewed at the start, and when it is
+  used and older than an hour.
+- **Without lookups** the list is still fetched, and the app can show it. The library does not
+  depend on the arrival of queries.
+
+**Alternatives for the other choices**
+
+| Choice | Rejected | Reason |
+|---|---|---|
+| Certificates as the list | Names signed by the CA key | A signature for every new host, so the CA key would be in use all the time |
+| Search domain and exact bare name | One of the two | The first serves Android's resolver, the second programs with a resolver of their own |
+| One zone | Several zones, or every ending that is not public | Nobody needs a second one. The list of public endings changes, and a node could then own a name that becomes public later |
+| Unknown bare names go outside | They stay inside | Decision of the owner. Names of devices at home can still be looked up |
+| DNS address of a lighthouse | An address of its own, or that of the phone | The first needs a route and can collide with a network of the user. Linux delivers the second locally |
+| Section `bok_names` | Options in the section `bok` | 1.0.0 refuses unknown options there and would not start |
+| One function for the list of hosts, with or without a node | Only on a running node | The app shows the hosts before it connects |
+
+**What it does not protect against**
+
+- *A foreign network that answers bare names.* A bare name that the phone does not know goes to the
+  DNS server of the network below. This includes `nas` as long as the phone has no list, and while
+  the name is ambiguous. That server learns the name and can answer with an address of its own.
+  `nas.bok` never goes there while the node runs with lookups.
+- *Hacked lighthouse.* It can leave out names, and show a certificate that was blocked later but is
+  still valid, because the block list of a phone comes with its settings. If it leaves out the
+  certificate of the NAS and the administrator has signed the same name for somebody else, the name
+  leads there.
+- *An administrator who signs a wrong name* in spite of the warning. The CA vouches for every name.
+- *A zone that exists on the Internet.* All real names in it are hidden on the phones. A zone of one
+  or two labels causes a warning, except `bok`, `internal` and `home.arpa`. The rule needs no list
+  of public endings, but overlooks a case such as `example.co.uk`. Refused are `local`, `localhost`,
+  `onion`, `invalid` and the rest of `arpa`. The app shows the zone and the fixed names before it
+  joins a network.
+- *Apps on the phone.* Each one that uses the VPN can look up all names, address by address. One
+  that sends floods of queries can disturb the lookups of the others.
+
+**Privacy.** This is confirmed by the owner. The list tells every member of the network the names,
+addresses, groups, public keys and validity of all nodes, also of those that are switched off. An
+upgraded lighthouse does this without being asked to. Groups and keys cannot be left out, because
+the signature covers them. A member can learn the same for each node that is online by contacting
+it. The finder of an unlocked lost phone gets the list without this effort, and keeps the stored one
+after the phone was blocked. A lighthouse with `enabled: false` hands out nothing.
+
+**Limits**
+
+- About 700 nodes for each lighthouse, 128 KiB. More are left out, with an entry in the log.
+- Chrome 124 sends `nas.bok` typed into its address bar to the search engine. `nas.bok/`,
+  `http://nas.bok`, links and other apps work, and so does a zone below `home.arpa`. `.bok` is
+  neither public nor reserved. If it becomes public one day, phones do not see the names in it.
+- New fixed names and another zone need a new reply or invitation for each phone.
+- `printer.local` arrives as a foreign name, and the app asks the network below for it (not tested
+  yet).
+- A DNS server that runs on the first lighthouse cannot be reached from the phone, unless the
+  section `dns` names it.
+- With a route for all traffic through the VPN, foreign names still go to the network below. Whoever
+  does not want this sets the section `dns` with `match_domains: []`.
+- Not part of it: names on computers, names in other scripts, a choice of the hosts or of the
+  recipients, reverse lookups in networks behind a node.
+
+**Together with 1.0.0.** With an old lighthouse only, a new phone knows fixed names and a list
+stored earlier. With both versions it knows all nodes that have contacted a new lighthouse. The
+nodes themselves can keep 1.0.0. For old phones, and for an app that calls the library as before,
+nothing changes. Settings with the section `bok_names` work with 1.0.0, which ignores it.
+
+**Later.** Computers can use the same messages and rules. The messages carry a kind, so that the
+renewal of certificates (section 7.4) can use this way through the tunnel, too.
+
 ## 8. Repository, build and packages
 
 ```
@@ -1216,6 +1415,7 @@ The permanent test suite must contain at least:
 7. **Enrolment** and **invitations**, done, and used by the app in the emulator. The scan with a
    real camera is next.
 8. **Automatic renewal** of certificates, required, not designed yet (section 7.4).
+9. **Names of hosts** on phones, version 1.1.0, designed and in progress (section 7.5).
 
 Nebula's in-memory test network parses packet headers in transit, so it can only run
 with a hook that returns the sockets unchanged.
@@ -1268,6 +1468,13 @@ Taken on 2026-12-29, unless another date is given:
     cases. The request stays available.
 24. **Certificates must be renewed automatically**, on phones and computers. Required by the
     owner on 2026-12-30. The solution is open, see section 7.4.
+25. **Bok provides the names of hosts on phones** (section 7.5). Decided by the owner on 2026-12-30:
+    the phone holds the list and answers the names it knows and those in the zone. Everything else,
+    also an unknown name without a dot, goes to the general resolution of the phone.
+26. **The zone is `.bok`** by default, a network can set another one. Decided by the owner on
+    2026-12-30.
+27. **Every member of a network can read the list** with names, addresses and groups of all nodes.
+    Confirmed by the owner on 2026-12-30.
 
 ## 12. Remaining exposure
 
