@@ -140,6 +140,7 @@ build/libbok-settings: FORCE
 
 build/libbok/libbok.so: $(sources) $(vendor_stamp) build/libbok-settings
 	$(call build_library,$(@D),$(CC),GOOS= GOARCH=)
+	@rm $(@D)/libbok.h
 
 build/libbok/bok.h: cmd/libbok/bok.h
 	@mkdir -p $(@D)
@@ -148,6 +149,7 @@ build/libbok/bok.h: cmd/libbok/bok.h
 android: $(android_libraries) build/android/bok.h build/android/LICENCES.txt
 
 android-start:
+	rm -rf build/android
 	@if [ ! -d $(call quote,$(NDK)) ]; then \
 		echo "android: set NDK to the directory of the Android NDK" >&2; exit 1; fi
 	@if [ -n $(call quote,$(unknown_abi)) ]; then \
@@ -163,6 +165,7 @@ endif
 # Devices with pages of 16 KB refuse 64-bit libraries that are not aligned for them.
 $(abis:%=build/android/%/libbok.so): build/android/%/libbok.so: android-start $(vendor_stamp)
 	$(call build_library,$(@D),$(call ndk_compiler,$*),GOOS=android $(wordlist 2,3,$(android_$*)))
+	@rm $(@D)/libbok.h
 	$(if $(filter arm64-v8a x86_64,$*),build-tools/check-alignment $(call quote,$(ndk_bin)/llvm-readelf) $@)
 
 build/android/bok.h: android-start
