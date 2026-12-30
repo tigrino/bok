@@ -360,7 +360,8 @@ such as `desk.lab`, work as before but cannot be found by name.
 
 **A lighthouse collects the names itself.** It takes them from the certificates of the nodes that
 contact it and stores them in `/var/lib/bok/names`, so a node that is switched off stays in the
-list. This command shows them, and why a node has no name:
+list. This command shows them, and why a node has no name. It knows only the list of this lighthouse,
+so call it on each one if you have several:
 
 ```
 sudo bok ctl bok-names
@@ -375,11 +376,20 @@ bok_names:
   enabled: false
 ```
 
-**Two nodes with the same name.** Neither of them is answered, because a phone could otherwise send
-the password of one to the other. This also happens when a node gets a new certificate with another
-address. Put the fingerprint of the old certificate, which `bok ctl bok-names` shows, into
-`pki.blocklist` on every lighthouse and reload. `bok invite` and `bok enroll` warn before they sign
-a name that is taken.
+**Ambiguous names.** If two certificates have the same name and different addresses, neither is
+answered, because a phone could otherwise send the password of one computer to another one.
+`bok ctl bok-names` shows both with their fingerprints, the newest first. What to do depends on the
+reason:
+
+- *A computer got a new address:* put the fingerprint of its **old** certificate into `pki.blocklist`
+  on every lighthouse and reload. If it was called just `nas` before, look again afterwards. A still
+  older certificate can appear, which has to be blocked as well.
+- *Two computers have the same name:* sign a new certificate with another name for one of them and
+  install it. Only then block its old one. A computer whose certificate is blocked is cut off.
+
+`bok invite` and `bok enroll` warn before they sign a name that is taken, or an address that belongs
+to another computer. They compare with the certificates in the current directory and in `phones`, and
+on a lighthouse, as root, with its list.
 
 **Devices without Bok,** such as a printer behind a node, get a fixed name in the settings for phones.
 In this example, the printer 192.0.2.10 is in a network behind the node `nas.bok`, 10.20.30.5. Three
@@ -420,7 +430,8 @@ together with the usual settings. All options are described in bok-config(5).
   their settings names it.
 - If all traffic goes through the VPN, lookups of other names still use the network below it. The
   section `dns` with `match_domains: []` changes that.
-- One lighthouse can hand out the names of about 700 nodes.
+- One lighthouse can hand out the names of about 700 nodes. With more, some are missing, and a name
+  that was signed twice can lead to the wrong computer.
 
 ### Changing the network key
 

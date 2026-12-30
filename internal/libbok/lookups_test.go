@@ -195,6 +195,7 @@ func (n *testNode) query(name string) {
 func (n *testNode) answer() *dnsmessage.Message {
 	n.t.Helper()
 	b := make([]byte, 65535)
+	must(n.t, unix.SetsockoptTimeval(int(n.other.Fd()), unix.SOL_SOCKET, unix.SO_RCVTIMEO, &unix.Timeval{Sec: 20}))
 	count, err := n.other.Read(b)
 	must(n.t, err)
 	var m dnsmessage.Message
@@ -278,6 +279,11 @@ func TestStartNames(t *testing.T) {
 	}
 	restart(map[string]string{"bok_names": "{zone: lab}"}, true)
 	if m := n.lookup("nas.lab."); m.RCode != dnsmessage.RCodeNameError {
+		t.Errorf("%+v", m)
+	}
+	// Android makes such names from the search domains. Nobody else should see them.
+	restart(map[string]string{"dns": "{enabled: true, nameservers: [10.20.30.1], search_domains: [example.org], match_domains: [other.example]}"}, true)
+	if m := n.lookup("nas.bok.example.org."); m.RCode != dnsmessage.RCodeNameError {
 		t.Errorf("%+v", m)
 	}
 	restart(map[string]string{"bok_names": "{enabled: false}"}, true)

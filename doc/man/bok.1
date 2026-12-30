@@ -340,8 +340,9 @@ Packets that were received before.
 .El
 .Ss Names of hosts
 .Cm bok-names
-prints the names of all hosts, as a phone with the zone and the fixed names of this node would see
-them.
+prints the names of all hosts in the list of this lighthouse, with the zone and the fixed names of
+this node.
+Phones use the lists of all lighthouses together, so call it on each one.
 The first line describes the list that the lighthouse hands out:
 .Bd -literal -offset 2n
 list: 14 certificates, 2604 bytes, stored in /var/lib/bok/names
@@ -369,10 +370,15 @@ Programs ask for this name without being told to, for example
 .It Sy dots
 The name contains a dot, but does not consist of one part and the zone.
 .It Sy ambiguous
-Several hosts have this name.
-Put the fingerprint of the old certificate into
+Several certificates have the same name and different addresses.
+They stand together, the newest one first, with the beginning of the certificate and the name in
+question, also an expired one.
+If a host got a new address, put the fingerprint of its old certificate into
 .Va pki.blocklist
 on every lighthouse.
+If two hosts have the same name, sign a new certificate with another name for one of them, install
+it, and then block its old one.
+A host whose certificate is blocked is cut off.
 .El
 .Sh SERVICE
 On Debian, the service

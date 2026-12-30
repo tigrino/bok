@@ -135,6 +135,12 @@ func appendEntry(data []byte, c cert.Certificate) []byte {
 	return append(data, b...)
 }
 
+// isTooLarge reports whether a certificate does not fit into an entry.
+func isTooLarge(c cert.Certificate) bool {
+	b, err := c.Marshal()
+	return err == nil && len(b) > MaxCertificate
+}
+
 // parseCertificate returns nil if Nebula cannot read the certificate, if it is that of a CA, or if
 // binary is not the form that Nebula itself would write.
 func parseCertificate(version cert.Version, binary []byte) cert.Certificate {
@@ -162,7 +168,7 @@ func parseCertificate(version cert.Version, binary []byte) cert.Certificate {
 }
 
 // isNewer reports whether a is newer than b. Of two different certificates, exactly one is.
-func isNewer(a, b known) bool {
+func isNewer(a, b signed) bool {
 	return cmp.Or(
 		a.crt.NotBefore().Compare(b.crt.NotBefore()),
 		cmp.Compare(a.crt.Version(), b.crt.Version()),
@@ -170,8 +176,8 @@ func isNewer(a, b known) bool {
 	) > 0
 }
 
-// known is a certificate with its fingerprint, which takes time to calculate.
-type known struct {
+// signed is a certificate with its fingerprint, which takes time to calculate.
+type signed struct {
 	crt         cert.Certificate
 	fingerprint string
 }

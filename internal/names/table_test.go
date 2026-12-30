@@ -184,6 +184,12 @@ func TestTableCases(t *testing.T) {
 				map[string]string{"nas.Z": "known 10.20.30.6"},
 				[]string{"nas.Z/nas/ 10.20.30.6", "-/nas/address"},
 			},
+			"expired and outside": {
+				nil,
+				[]cert.Certificate{ca.sign("far", "10.20.31.5/24", -10, -1)},
+				map[string]string{"far.Z": "unknown retry"},
+				[]string{"-/far/expired"},
+			},
 			"fixed name": {
 				[]Host{fixedHost(zone, "10.20.30.1"), fixedHost("nas."+zone, "192.0.2.10 2001:db8::10"), fixedHost("x.y."+zone, "192.0.2.10")},
 				[]cert.Certificate{ca.sign("nas", "10.20.30.5/24", -1, 1), ca.sign("nas", "10.20.30.7/24", -1, 1), ca.sign("b", "10.20.30.8/24", -1, 1)},
@@ -259,7 +265,7 @@ func TestTableTime(t *testing.T) {
 		known bool
 		hosts int
 	}{
-		{c.NotBefore().Add(-time.Second), false, 0}, {c.NotBefore(), true, 1}, {c.NotAfter(), true, 1}, {c.NotAfter().Add(time.Second), false, 1},
+		{c.NotBefore().Add(-2*time.Minute - time.Second), false, 0}, {c.NotBefore().Add(-2 * time.Minute), true, 1}, {c.NotBefore(), true, 1}, {c.NotAfter(), true, 1}, {c.NotAfter().Add(time.Second), false, 1},
 		{c.NotAfter().Add(Grace), false, 1}, {c.NotAfter().Add(Grace + time.Second), false, 0},
 	} {
 		if r, hosts := table.Lookup("nas.bok", step.at), table.Hosts(step.at); (r.Kind == Known) != step.known || len(hosts) != step.hosts {
@@ -310,6 +316,84 @@ func TestReverse(t *testing.T) {
 	} {
 		if got := table.Lookup(name, start); got.short() != want || got.Zone != "" {
 			t.Errorf("%s: %s, want %s", name, got.short(), want)
+		}
+	}
+}
+
+func TestAmbiguousEntries(t *testing.T) {
+	ca := newCA(t)
+	list := listOf(t,
+		ca.sign("nas", "10.20.30.5/24", -100, -1), ca.sign("NAS.bok", "10.20.30.7/24 10.20.31.7/24", -1, 9), // ambiguous
+		ca.sign("nas", "10.20.30.8/24", -100, -31), ca.sign("nas", "10.20.31.9/24", -1, 9), // do not take part
+		ca.sign("cam", "10.20.30.9/24", -1, 9), ca.sign("desk.lab", "10.20.30.10/24", -1, 9),
+	)
+	table := NewTable(Default(), phone, nil, ca.pool(), Lists{addrsOf("10.20.30.1")[0]: list})
+	var got []string
+	for _, e := range table.Hosts(start) {
+		got = append(got, fmt.Sprint(e.Certificate, " ", e.Problem, " ", e.Answered, " ", e.Ambiguous, " ", e.Every, " ", e.Begins.Equal(start.Add(-day))))
+	}
+	want := []string{
+		"cam  cam.bok false [10.20.30.9] true", "NAS.bok ambiguous nas.bok true [10.20.30.7 10.20.31.7] true",
+		"desk.lab dots  false [10.20.30.10] true", "nas expired nas.bok true [10.20.30.5] false", "nas address nas.bok false [10.20.31.9] true",
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+
+	// The next changes are the ends and the last days of all of them.
+	at, steps := start, 0
+	for next, ok := table.NextChange(at); ok; next, ok = table.NextChange(at) {
+		if !next.After(at) {
+			t.Fatal("no progress")
+		}
+		at, steps = next, steps+1
+	}
+	if steps != 3 || !at.Equal(start.Add(9*day+Grace+time.Second)) {
+		t.Errorf("%d steps, the last one at %v", steps, at)
+	}
+}
+
+// TestHostsTime: only the CA can make such a list, but a mistake must not cost seconds.
+func TestHostsTime(t *testing.T) {
+	ca := newCA(t)
+	var all []cert.Certificate
+	for i := range 680 {
+		all = append(all, ca.sign("nas", fmt.Sprintf("10.20.30.5/16 10.20.%d.%d/16", 40+i/250, i%250+1), -100, -1))
+	}
+	networks := []netip.Prefix{netip.MustParsePrefix("10.20.30.200/16")}
+	table := NewTable(Default(), networks, nil, ca.pool(), Lists{addrsOf("10.20.30.1")[0]: listOf(t, all...)})
+	begin := time.Now()
+	hosts := table.Hosts(start)
+	if d := time.Since(begin); d > 400*time.Millisecond || len(hosts) != len(all) {
+		t.Errorf("%d hosts after %v", len(hosts), d)
+	} else {
+		t.Logf("took %v", d)
+	}
+}
+
+func TestDisplaced(t *testing.T) {
+	ca := newCA(t)
+	nas := ca.sign("nas", "10.20.30.5/24", -10, 1)
+	for name, c := range map[string]struct {
+		known          []cert.Certificate
+		name, networks string
+		want           string
+	}{
+		"another host":              {[]cert.Certificate{nas}, "guest", "10.20.30.5/24", "nas"},
+		"a name that is none":       {[]cert.Certificate{nas}, "desk.lab", "10.20.30.5/24", "nas"},
+		"renewal":                   {[]cert.Certificate{nas}, "NAS", "10.20.30.5/24", ""},
+		"renewal, complete name":    {[]cert.Certificate{nas}, "nas.bok", "10.20.30.5/24", ""},
+		"another address":           {[]cert.Certificate{nas}, "guest", "10.20.30.6/24", ""},
+		"only once":                 {[]cert.Certificate{nas, nas, ca.sign("nas.bok", "10.20.30.5/24", -1, 1)}, "guest", "10.20.30.5/24", "nas.bok"},
+		"guest is renewed":          {[]cert.Certificate{nas, ca.sign("guest", "10.20.30.5/24", -1, 1)}, "guest", "10.20.30.5/24", ""},
+		"nas has moved":             {[]cert.Certificate{nas, ca.sign("nas", "10.20.30.6/24", -1, 1)}, "guest", "10.20.30.5/24", ""},
+		"long expired":              {[]cert.Certificate{ca.sign("nas", "10.20.30.5/24", -100, -31)}, "guest", "10.20.30.5/24", ""},
+		"nobody can be found there": {[]cert.Certificate{ca.sign("desk.lab", "10.20.30.5/24", -1, 1), ca.crt}, "guest", "10.20.30.5/24", ""},
+	} {
+		if got := namesIn(Displaced(c.name, []netip.Prefix{netip.MustParsePrefix(c.networks)}, c.known, "bok", start)); got != c.want {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
 		}
 	}
 }

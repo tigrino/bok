@@ -216,7 +216,7 @@ func tableWith(t testing.TB, hasList bool, members ...member) *names.Table {
 		for _, n := range strings.Fields(m.networks) {
 			tbs.Networks = append(tbs.Networks, netip.MustParsePrefix(n))
 		}
-		store.Add(must[cert.Certificate](t)(tbs.Sign(ca, cert.Curve_CURVE25519, key)))
+		store.Add(must[cert.Certificate](t)(tbs.Sign(ca, cert.Curve_CURVE25519, key)), pool)
 	}
 	list, _ := store.List(pool, now)
 	lists := names.Lists{}

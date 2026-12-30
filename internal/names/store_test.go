@@ -21,11 +21,13 @@ func namesIn(certificates []cert.Certificate) string {
 }
 
 func TestStoreAdd(t *testing.T) {
-	ca := newCA(t)
+	ca, other := newCA(t), newCA(t)
+	pool := ca.pool()
+	must[struct{}](t)(struct{}{}, pool.AddCA(other.crt))
 	s := &Store{}
 	add := func(what string, c cert.Certificate, want bool, all string) {
 		t.Helper()
-		if changed, removed := s.Add(c); changed != want || len(removed) != 0 {
+		if changed, removed := s.Add(c, pool); changed != want || len(removed) != 0 {
 			t.Errorf("%s: changed %v, %d removed", what, changed, len(removed))
 		}
 		if got := namesIn(s.Certificates()); got != all {
@@ -46,11 +48,13 @@ func TestStoreAdd(t *testing.T) {
 	// The new one contains only one of the two addresses.
 	add("one of two addresses", ca.sign("Nas", "10.20.30.5/24", -4, 1), true, "Nas guest nas")
 	add("both addresses", ca.sign("NAS", "10.20.30.5/24 10.20.30.6/24", -3, 1), true, "NAS guest")
-	// Signature, CA, block list and clock do not matter here.
-	add("another CA", newCA(t).sign("nas", "10.20.30.7/24", -900, -800), true, "NAS guest nas")
-	add("too large", ca.sign("big", "10.20.30.8/24", -1, 1, func(tbs *cert.TBSCertificate) {
-		tbs.Groups = []string{strings.Repeat("x", 4096)}
-	}), false, "NAS guest nas")
+	// The clock does not matter here.
+	add("another CA", other.sign("nas", "10.20.30.7/24", -900, -800), true, "NAS guest nas")
+	large := ca.sign("big", "10.20.30.8/24", -1, 1, func(tbs *cert.TBSCertificate) { tbs.Groups = []string{strings.Repeat("x", 4096)} })
+	if changed, removed := s.Add(large, pool); changed || namesIn(removed) != "big" {
+		t.Errorf("too large: %v, %s", changed, namesIn(removed))
+	}
+	add("too large again", large, false, "NAS guest nas")
 
 	again, skipped, err := ParseStore(s.Bytes())
 	if err != nil || skipped != 0 || !bytes.Equal(again.Bytes(), s.Bytes()) || again.size != s.size {
@@ -80,29 +84,29 @@ func big(tbs *cert.TBSCertificate) { tbs.Groups = []string{strings.Repeat("x", 3
 
 func TestStoreIsFull(t *testing.T) {
 	ca := newCA(t)
-	s := &Store{}
+	s, pool := &Store{}, ca.pool()
 	number := 0
 	for ; ; number++ {
 		c := ca.sign(fmt.Sprintf("n%03d", number), fmt.Sprintf("10.20.%d.%d/16", number/250, number%250+1), -1, float64(100+number), big)
 		if s.size+len(entryOf(t, c)) > MaxStore {
 			break
 		}
-		if changed, removed := s.Add(c); !changed || len(removed) != 0 {
+		if changed, removed := s.Add(c, pool); !changed || len(removed) != 0 {
 			t.Fatal(number, changed, removed)
 		}
 	}
 	before := s.Bytes()
 
-	// The new one ends first, so it has to go itself, with every collection again.
-	for range 2 {
-		c := ca.sign("early", "10.20.99.1/16", -1, 50, big)
-		if changed, removed := s.Add(c); changed || namesIn(removed) != "early" || !bytes.Equal(s.Bytes(), before) {
+	// The new one ends first, so it has to go itself, and is not tried again.
+	early := ca.sign("early", "10.20.99.1/16", -1, 50, big)
+	for _, want := range []string{"early", "", ""} {
+		if changed, removed := s.Add(early, pool); changed || namesIn(removed) != want || !bytes.Equal(s.Bytes(), before) {
 			t.Errorf("early: %v, %s", changed, namesIn(removed))
 		}
 	}
 	// It ends later than the first two.
 	c := ca.sign("late", "10.20.99.2/16", -1, 101.5, big)
-	if changed, removed := s.Add(c); !changed || namesIn(removed) != "n000" {
+	if changed, removed := s.Add(c, pool); !changed || namesIn(removed) != "n000" {
 		t.Errorf("late: %v, %s", changed, namesIn(removed))
 	}
 	if s.size > MaxStore || s.size != len(s.Bytes()) {
@@ -110,25 +114,34 @@ func TestStoreIsFull(t *testing.T) {
 	}
 	// A renewal makes room itself.
 	c = ca.sign("n001", "10.20.0.2/16", 0, 101, big)
-	if changed, removed := s.Add(c); !changed || len(removed) != 0 {
+	if changed, removed := s.Add(c, pool); !changed || len(removed) != 0 {
 		t.Errorf("renewal: %v, %s", changed, namesIn(removed))
+	}
+
+	// The node of one that had to go is still connected, but this is reported only once.
+	_, removed := s.Add(ca.sign("later", "10.20.99.5/16", -1, 103.5, big), pool)
+	if len(removed) != 1 {
+		t.Fatalf("later: %s", namesIn(removed))
+	}
+	if changed, again := s.Add(removed[0], pool); changed || len(again) != 0 {
+		t.Errorf("%s again: %v, %s", namesIn(removed), changed, namesIn(again))
 	}
 
 	// Two small ones must not take turns with a large one.
 	small, large := ca.sign("small", "10.20.99.3/16", -1, 40), ca.sign("large", "10.20.99.4/16", -1, 60, big)
-	s.Add(large)
-	s.Add(small)
+	s.Add(large, pool)
+	s.Add(small, pool)
 	rest := s.Bytes()
 	for range 3 {
-		s.Add(large)
-		s.Add(small)
+		s.Add(large, pool)
+		s.Add(small, pool)
 	}
 	if !bytes.Equal(s.Bytes(), rest) {
 		t.Error("the store does not come to rest")
 	}
 
 	// Only half of it fits into the list, those that end last.
-	l, left := s.List(ca.pool(), start)
+	l, left := s.List(pool, start)
 	if len(l.Bytes()) > MaxList || len(l.Bytes()) < MaxList-4096 || l.Len()+len(left) != len(s.entries) {
 		t.Errorf("%d bytes, %d certificates, %d left out", len(l.Bytes()), l.Len(), len(left))
 	}
@@ -158,7 +171,7 @@ func TestStoreList(t *testing.T) {
 	for i := range len(all) {
 		s := &Store{}
 		for n := range all {
-			s.Add(all[(i+n)%len(all)])
+			s.Add(all[(i+n)%len(all)], pool)
 		}
 		l, left := s.List(pool, start)
 		if got := namesIn(l.Certificates()); got != "expired29 later one valid" || len(left) != 0 {
@@ -189,7 +202,7 @@ func TestStoreSurvives(t *testing.T) {
 	s := &Store{}
 	nas := ca.sign("nas", "10.20.30.5/24", -1, 1)
 	for _, c := range []cert.Certificate{nas, other.sign("b", "10.20.30.6/24", -1, 1), ca.sign("c", "10.20.30.7/24", -20, -10)} {
-		s.Add(c)
+		s.Add(c, pool)
 	}
 	want, _ := s.List(pool, start)
 	if want.Len() != 3 {
@@ -220,5 +233,116 @@ func TestStoreSurvives(t *testing.T) {
 		if l, _ := s.List(pool, start); l.Hash() != want.Hash() {
 			t.Errorf("%s: the list is not the same afterwards", name)
 		}
+	}
+}
+
+// TestStoreBlockedRenewal: a renewed certificate was stolen and blocked, and the node goes back to
+// the one before. The same with the CA of the renewed one.
+func TestStoreBlockedRenewal(t *testing.T) {
+	ca, other := newCA(t), newCA(t)
+	old := ca.sign("nas", "10.20.30.5/24", -10, 10)
+	stolen, foreign := ca.sign("nas", "10.20.30.5/24", -1, 20), other.sign("nas", "10.20.30.5/24", -1, 20)
+	both := func(blocked ...cert.Certificate) *cert.CAPool {
+		pool := ca.pool()
+		must[struct{}](t)(struct{}{}, pool.AddCA(other.crt))
+		for _, c := range blocked {
+			pool.BlocklistFingerprint(fingerprintOf(t, c))
+		}
+		return pool
+	}
+	for name, c := range map[string]struct {
+		later cert.Certificate
+		pool  *cert.CAPool
+	}{"blocked": {stolen, both(stolen)}, "CA removed": {foreign, ca.pool()}} {
+		s := &Store{}
+		s.Add(old, both())
+		if changed, _ := s.Add(c.later, both()); !changed || len(s.entries) != 1 {
+			t.Fatal(name, len(s.entries))
+		}
+		for _, restart := range []bool{false, true} {
+			if restart {
+				s, _, _ = ParseStore(s.Bytes())
+			}
+			s.Add(old, c.pool)
+			l, _ := s.List(c.pool, start)
+			if all := l.Certificates(); len(all) != 1 || fingerprintOf(t, all[0]) != fingerprintOf(t, old) {
+				t.Errorf("%s: %d certificates", name, len(all))
+			}
+		}
+		// Neither is lost if it was a mistake, and the newest one wins.
+		all := both()
+		l, _ := s.List(all, start)
+		table := NewTable(Default(), phone, nil, all, Lists{phone[0].Addr(): l})
+		if hosts := table.Hosts(start); l.Len() != 2 || len(hosts) != 1 || hosts[0].Fingerprint != fingerprintOf(t, c.later) {
+			t.Errorf("%s: %d certificates, %+v", name, l.Len(), hosts)
+		}
+	}
+	// One that is not accepted must not remove another one either.
+	s := &Store{}
+	s.Add(old, both(stolen))
+	if s.Add(stolen, both(stolen)); len(s.entries) != 2 {
+		t.Errorf("%d certificates", len(s.entries))
+	}
+}
+
+// TestStoreRemovedCA: the certificates of a CA that was removed do not fill the store.
+func TestStoreRemovedCA(t *testing.T) {
+	ca, stolen := newCA(t), newCA(t)
+	before := ca.pool()
+	must[struct{}](t)(struct{}{}, before.AddCA(stolen.crt))
+	s := &Store{}
+	for i := range 80 {
+		s.Add(stolen.sign(fmt.Sprintf("x%d", i), fmt.Sprintf("10.20.40.%d/16", i+1), -1, 1000, big), before)
+	}
+	after := ca.pool()
+	for i := range 50 {
+		if changed, _ := s.Add(ca.sign(fmt.Sprintf("n%d", i), fmt.Sprintf("10.20.30.%d/16", i+1), -1, 10), after); !changed {
+			t.Fatalf("no room for number %d", i)
+		}
+	}
+	if l, _ := s.List(after, start); l.Len() != 50 || s.size > MaxStore {
+		t.Errorf("%d of 50 nodes, %d bytes", l.Len(), s.size)
+	}
+}
+
+// TestStoreRests: a node that uses two certificates in turns does not change a full store with every
+// collection.
+func TestStoreRests(t *testing.T) {
+	ca := newCA(t)
+	pool := ca.pool()
+	var nodes []cert.Certificate
+	size := 0
+	for i := 0; size < MaxStore+5000; i++ {
+		nodes = append(nodes, ca.sign(fmt.Sprintf("n%d", i), fmt.Sprintf("10.20.%d.%d/16", 50+i/250, i%250+1), -1, float64(100+i)))
+		size += len(entryOf(t, nodes[i]))
+	}
+	long, short := ca.sign("turns", "10.20.40.1/16", -2, 900, big), ca.sign("turns", "10.20.40.1/16", -1, 50)
+	s := &Store{}
+	changes := 0
+	for round := range 12 {
+		connected := append(slices.Clone(nodes), []cert.Certificate{long, short}[round%2])
+		for _, c := range connected {
+			if changed, _ := s.Add(c, pool); changed && round >= 4 {
+				changes++
+			}
+		}
+	}
+	if changes != 0 {
+		t.Errorf("%d changes", changes)
+	}
+	// New CAs or another block list can make room.
+	refused := len(s.refused)
+	if refused == 0 {
+		t.Fatal("nothing was refused")
+	}
+	empty := cert.NewCAPool()
+	if _, removed := s.Add(nodes[0], empty); len(s.refused) >= refused && len(removed) == 0 {
+		t.Error("the refused ones are not tried again")
+	}
+	for range maxRefused + 10 {
+		s.refuse(fmt.Sprint(len(s.refused)))
+	}
+	if len(s.refused) > maxRefused {
+		t.Error("no limit")
 	}
 }

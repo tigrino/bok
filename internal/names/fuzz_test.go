@@ -92,7 +92,7 @@ func FuzzParseStore(f *testing.F) {
 			t.Fatal(skipped, err)
 		}
 		for _, c := range s.Certificates() {
-			if changed, _ := s.Add(c); changed {
+			if changed, _ := s.Add(c, pool); changed {
 				t.Fatal("the same certificate again")
 			}
 		}

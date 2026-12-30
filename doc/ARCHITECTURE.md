@@ -1066,7 +1066,11 @@ not hand them out, because the phone could not check them. DESIGN 15.13 has a co
 - **Way out for a host with a new address:** put the fingerprint of the old certificate into
   `pki.blocklist` of every lighthouse and reload. `bok ctl bok-names` shows it. The old certificate
   should be blocked in any case, since its key would still be accepted. Until then a fixed name
-  helps.
+  helps. A host that was first renewed from `nas` to `nas.bok` and then got a new address can need
+  this twice: once its certificate `nas.bok` is blocked, the older one `nas` appears.
+- **Way out for two hosts with the same name:** sign a new certificate with another name for one of
+  them and install it. Only then block its old one. A lighthouse closes the tunnel of a blocked
+  certificate, so the other order takes a computer off the network.
 - `bok invite` and `bok enroll` warn before they sign a name that would collide with a known one,
   comparing the answered names. So `NAS` and `nas` count as `nas.bok`.
 
@@ -1091,10 +1095,13 @@ does not change.
 **Where a lighthouse gets the certificates.** Every node keeps a tunnel to its lighthouses, and
 Nebula has the certificate of each peer in memory. Every 10 seconds the lighthouse takes new ones
 from there and stores them in `/var/lib/bok/names`. Certificates from the administrator are not
-needed. What was stored is removed only when a newer certificate replaces it. A wrong clock or a CA
-that is missing for a while therefore loses nothing: the check against CAs, block list and time
-applies when the list is made. A node that is switched off stays in the list, a dismantled one until
-its certificate is blocked or has been expired for 30 days.
+needed. What was stored is removed only when a newer certificate replaces it that the CAs and the
+block list accept, or if there is no room. A wrong clock or a CA that is missing for a while
+therefore removes nothing: the check against CAs, block list and time applies when the list is made.
+If a renewed certificate was stolen and blocked, the node can go back to the one before. If there is
+no room, certificates that are not accepted go first. In a full store, one that is missing for a while
+can therefore be lost until the node contacts the lighthouse again. A node that is switched off stays
+in the list, a dismantled one until its certificate is blocked or has been expired for 30 days.
 
 **Several lighthouses** can know different nodes. The phone keeps one list for each and uses all of
 them together. If one does not answer, its last list stays in use. A lighthouse can only be reached
@@ -1158,7 +1165,11 @@ after the phone was blocked. A lighthouse with `enabled: false` hands out nothin
 
 **Limits**
 
-- About 700 nodes for each lighthouse, 128 KiB. More are left out, with an entry in the log.
+- About 700 nodes for each lighthouse, 128 KiB. More are left out, with an entry in the log. **An
+  ambiguous name can become a normal one this way:** if the certificate of the NAS is left out and
+  the same name was also signed for a phone, the name leads to the phone.
+- `bok ctl bok-names` shows the list of one lighthouse. Phones use those of all lighthouses, so equal
+  names in two lists are only noticed by the phone.
 - Chrome 124 sends `nas.bok` typed into its address bar to the search engine. `nas.bok/`,
   `http://nas.bok`, links and other apps work, and so does a zone below `home.arpa`. `.bok` is
   neither public nor reserved. If it becomes public one day, phones do not see the names in it.

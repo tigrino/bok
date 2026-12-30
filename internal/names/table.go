@@ -27,7 +27,7 @@ type Table struct {
 
 // member is a certificate that the pool accepts.
 type member struct {
-	known
+	signed
 	addrs   []netip.Addr // those in the networks of the phone
 	name    string       // under which it can be answered
 	problem string       // why there is no name
@@ -61,6 +61,13 @@ type Entry struct {
 	Addrs       []netip.Addr
 	Expires     time.Time
 	Problem     string // why there is no name, or ""
+
+	Begins   time.Time
+	Every    []netip.Addr // all addresses in the certificate, also those outside of the networks
+	Answered string       // the name under which the certificate would be answered, or ""
+	// Ambiguous: several hosts have this name. Problem says so only if nothing else comes first,
+	// such as the end of the certificate.
+	Ambiguous bool
 }
 
 // NewTable makes a table from the lists. networks are those of the phone, search its search
@@ -93,12 +100,12 @@ func NewTable(s *Settings, networks []netip.Prefix, search []string, pool *cert.
 			}
 			seen[fingerprint] = true
 			if accepts(pool, c) {
-				t.members = append(t.members, t.newMember(known{c, fingerprint}))
+				t.members = append(t.members, t.newMember(signed{c, fingerprint}))
 			}
 		}
 	}
 	slices.SortFunc(t.members, func(a, b *member) int {
-		if isNewer(a.known, b.known) {
+		if isNewer(a.signed, b.signed) {
 			return -1
 		}
 		return 1 // no two are the same
@@ -114,8 +121,8 @@ func NewTable(s *Settings, networks []netip.Prefix, search []string, pool *cert.
 	return t
 }
 
-func (t *Table) newMember(k known) *member {
-	m := &member{known: k}
+func (t *Table) newMember(k signed) *member {
+	m := &member{signed: k}
 	m.name, m.problem = answeredName(k.crt.Name(), t.zone)
 	for _, network := range k.crt.Networks() {
 		addr := network.Addr()
@@ -136,28 +143,51 @@ func (t *Table) isInside(p netip.Prefix) bool {
 // normal is the form in which names are compared.
 func normal(name string) string { return lower(strings.TrimSuffix(name, ".")) }
 
-func (m *member) isValid(now time.Time) bool { return !m.crt.Expired(now) }
+func (m *member) isValid(now time.Time) bool {
+	return !m.crt.NotBefore().After(now.Add(clockTolerance)) && !m.crt.NotAfter().Before(now)
+}
 
 // isPast is true for the time after its end in which a certificate still counts.
 func (m *member) isPast(now time.Time) bool {
 	return m.crt.NotAfter().Before(now) && !isForgotten(m.crt, now)
 }
 
+// moment is the table at a certain time. It keeps what it has found out if the maps are there,
+// which is worth it for a question about all certificates.
+type moment struct {
+	*Table
+	now    time.Time
+	owners map[netip.Addr]*member
+	finds  map[string]finding
+}
+
+// finding is the result of find.
+type finding struct {
+	found     *member
+	addrs     []netip.Addr
+	ambiguous bool
+}
+
 // owner returns the certificate to which an address belongs, the newest valid one, or nil.
-func (t *Table) owner(addr netip.Addr, now time.Time) *member {
-	for _, m := range t.byAddr[addr] {
-		if m.isValid(now) {
-			return m
-		}
+func (t *moment) owner(addr netip.Addr) *member {
+	if owner, ok := t.owners[addr]; ok {
+		return owner
 	}
-	return nil
+	var owner *member
+	if i := slices.IndexFunc(t.byAddr[addr], func(m *member) bool { return m.isValid(t.now) }); i >= 0 {
+		owner = t.byAddr[addr][i]
+	}
+	if t.owners != nil {
+		t.owners[addr] = owner
+	}
+	return owner
 }
 
 // left returns the addresses of m that do not belong to another certificate.
-func (t *Table) left(m *member, now time.Time) []netip.Addr {
+func (t *moment) left(m *member) []netip.Addr {
 	var addrs []netip.Addr
 	for _, addr := range m.addrs {
-		if owner := t.owner(addr, now); owner == nil || owner == m {
+		if owner := t.owner(addr); owner == nil || owner == m {
 			addrs = append(addrs, addr)
 		}
 	}
@@ -166,29 +196,37 @@ func (t *Table) left(m *member, now time.Time) []netip.Addr {
 
 // find returns the certificate to which a name leads, and its addresses. If ambiguous is true,
 // several hosts have the name, and it must not be answered. Fixed names are not looked at.
-func (t *Table) find(name string, now time.Time) (found *member, addrs []netip.Addr, ambiguous bool) {
+func (t *moment) find(name string) finding {
+	f, ok := t.finds[name]
+	if !ok {
+		f = t.look(name)
+		if t.finds != nil {
+			t.finds[name] = f
+		}
+	}
+	return f
+}
+
+func (t *moment) look(name string) (f finding) {
 	var others []*member
 	for _, m := range t.byName[name] {
-		valid := m.isValid(now)
-		if !valid && !m.isPast(now) {
+		valid := m.isValid(t.now)
+		if !valid && !m.isPast(t.now) {
 			continue
 		}
-		left := t.left(m, now)
+		left := t.left(m)
 		switch {
 		case len(left) == 0: // replaced
-		case valid && found == nil:
-			found, addrs = m, left
+		case valid && f.found == nil:
+			f.found, f.addrs = m, left
 		default:
 			others = append(others, m)
 		}
 	}
-	if found == nil {
-		return nil, nil, false
+	if f.found != nil && slices.ContainsFunc(others, func(m *member) bool { return !shareAddr(f.found.crt, m.crt.Networks()) }) {
+		return finding{ambiguous: true}
 	}
-	if slices.ContainsFunc(others, func(m *member) bool { return !shareAddr(found.crt, m.crt.Networks()) }) {
-		return nil, nil, true
-	}
-	return found, addrs, false
+	return f
 }
 
 func shareAddr(c cert.Certificate, networks []netip.Prefix) bool {
@@ -204,17 +242,20 @@ func (t *Table) fixed(name string) *Host {
 }
 
 // leadsTo reports whether the name of the certificate leads to it.
-func (t *Table) leadsTo(m *member, now time.Time) (yes, ambiguous bool) {
+func (t *moment) leadsTo(m *member) (yes, ambiguous bool) {
 	if m.problem != "" || t.fixed(m.name) != nil {
 		return false, false
 	}
-	found, _, ambiguous := t.find(m.name, now)
-	return found == m, ambiguous
+	f := t.find(m.name)
+	return f.found == m, f.ambiguous
 }
 
 // Lookup answers a question. The name may end with a dot.
 func (t *Table) Lookup(name string, now time.Time) Result {
-	name = normal(name)
+	return (&moment{Table: t, now: now}).lookup(normal(name))
+}
+
+func (t *moment) lookup(name string) Result {
 	if name == "" {
 		return Result{Kind: Foreign, Empty: t.empty}
 	}
@@ -224,7 +265,7 @@ func (t *Table) Lookup(name string, now time.Time) Result {
 	}
 	if beginning, complete, ok := parseReverse(name); ok {
 		if complete {
-			r.Name = t.nameOf(beginning.Addr(), now)
+			r.Name = t.nameOf(beginning.Addr())
 		}
 		if r.Name != "" {
 			r.Kind = Known
@@ -240,8 +281,8 @@ func (t *Table) Lookup(name string, now time.Time) Result {
 		r.Kind, r.Addrs = Known, slices.Clone(host.Addrs)
 		return r
 	}
-	if _, addrs, _ := t.find(name, now); len(addrs) > 0 {
-		r.Kind, r.Addrs = Known, addrs
+	if f := t.find(name); f.found != nil {
+		r.Kind, r.Addrs = Known, f.addrs
 		return r
 	}
 	if r.Zone != "" || t.isSearched(name) {
@@ -270,14 +311,14 @@ func (t *Table) isSearched(name string) bool {
 }
 
 // nameOf returns the name for a reverse lookup, or "".
-func (t *Table) nameOf(addr netip.Addr, now time.Time) string {
+func (t *moment) nameOf(addr netip.Addr) string {
 	for _, host := range t.hosts {
 		if slices.Contains(host.Addrs, addr) {
 			return host.Name
 		}
 	}
-	if owner := t.owner(addr, now); owner != nil {
-		if yes, _ := t.leadsTo(owner, now); yes {
+	if owner := t.owner(addr); owner != nil {
+		if yes, _ := t.leadsTo(owner); yes {
 			return owner.name
 		}
 	}
@@ -343,13 +384,14 @@ func parseNumber(label string, base int) (value byte, ok bool) {
 
 // Hosts returns the fixed names and all hosts of the lists, each sorted by name.
 func (t *Table) Hosts(now time.Time) []Entry {
+	at := &moment{Table: t, now: now, owners: make(map[netip.Addr]*member), finds: make(map[string]finding)}
 	var fixed, hosts []Entry
 	for _, host := range t.hosts {
 		fixed = append(fixed, Entry{Names: []string{host.Name}, Addrs: slices.Clone(host.Addrs)})
 	}
 	for _, m := range t.members {
 		if m.isValid(now) || m.isPast(now) {
-			if e, ok := t.describe(m, now); ok {
+			if e, ok := at.describe(m); ok {
 				hosts = append(hosts, e)
 			}
 		}
@@ -371,9 +413,9 @@ func (m *member) isSameHost(other *member) bool {
 }
 
 // describe returns ok false for a certificate that was renewed.
-func (t *Table) describe(m *member, now time.Time) (e Entry, ok bool) {
+func (t *moment) describe(m *member) (e Entry, ok bool) {
 	for _, addr := range m.addrs {
-		owner := t.owner(addr, now)
+		owner := t.owner(addr)
 		if owner != nil && owner != m && owner.isSameHost(m) {
 			return e, false
 		}
@@ -383,14 +425,21 @@ func (t *Table) describe(m *member, now time.Time) (e Entry, ok bool) {
 		Fingerprint: m.fingerprint,
 		Addrs:       slices.Clone(m.addrs),
 		Expires:     m.crt.NotAfter(),
+		Begins:      m.crt.NotBefore(),
+		Answered:    m.name,
 	}
-	named, ambiguous := t.leadsTo(m, now)
+	for _, network := range m.crt.Networks() {
+		e.Every = append(e.Every, network.Addr())
+	}
+	left := len(t.left(m)) > 0
+	named, ambiguous := t.leadsTo(m)
+	e.Ambiguous = ambiguous && left
 	switch {
-	case m.isPast(now):
+	case m.isPast(t.now):
 		e.Problem = ProblemExpired
 	case len(m.addrs) == 0:
 		e.Problem = ProblemAddress
-	case len(t.left(m, now)) == 0:
+	case !left:
 		e.Problem = ProblemReplaced
 	case m.problem != "":
 		e.Problem = m.problem
@@ -404,17 +453,82 @@ func (t *Table) describe(m *member, now time.Time) (e Entry, ok bool) {
 	return e, true
 }
 
+// NextChange returns the next time at which a certificate begins, ends or is forgotten, so that
+// the answers can change. ok is false if there is none.
+func (t *Table) NextChange(now time.Time) (next time.Time, ok bool) {
+	for _, m := range t.members {
+		for _, at := range []time.Time{
+			m.crt.NotBefore().Add(-clockTolerance), m.crt.NotAfter().Add(time.Second), m.crt.NotAfter().Add(Grace + time.Second),
+		} {
+			if at.After(now) && (!ok || at.Before(next)) {
+				next, ok = at, true
+			}
+		}
+	}
+	return next, ok
+}
+
 // Collisions returns the known certificates that would make a new one ambiguous, each one once.
 func Collisions(name string, networks []netip.Prefix, known []cert.Certificate, zone string, now time.Time) []cert.Certificate {
 	answered, problem := answeredName(name, zone)
 	if problem != "" {
 		return nil
 	}
+	return selectKnown(known, zone, now, func(c cert.Certificate, other string) bool {
+		return other == answered && !shareAddr(c, networks)
+	})
+}
+
+// Displaced returns the known certificates of other hosts whose name would lose an address to a new
+// certificate, one for each name. A host that has lost the address already does not count, nor one
+// that has a newer certificate with other addresses.
+func Displaced(name string, networks []netip.Prefix, known []cert.Certificate, zone string, now time.Time) []cert.Certificate {
+	answered, _ := answeredName(name, zone)
+	byName := make(map[string]entryOfHost)
+	byAddr := make(map[netip.Addr]entryOfHost)
+	selectKnown(known, zone, now, func(c cert.Certificate, other string) bool {
+		fingerprint, err := c.Fingerprint()
+		if err != nil {
+			return false
+		}
+		e := entryOfHost{signed{c, fingerprint}, other}
+		if old, ok := byName[other]; !ok || isNewer(e.signed, old.signed) {
+			byName[other] = e
+		}
+		for _, n := range c.Networks() {
+			if old, ok := byAddr[n.Addr()]; !ok || isNewer(e.signed, old.signed) {
+				byAddr[n.Addr()] = e
+			}
+		}
+		return false
+	})
+	var found []cert.Certificate
+	seen := map[string]bool{answered: true}
+	for _, n := range networks {
+		owner, ok := byAddr[n.Addr()]
+		if !ok || seen[owner.answered] {
+			continue
+		}
+		seen[owner.answered] = true
+		if latest := byName[owner.answered]; shareAddr(latest.crt, networks) {
+			found = append(found, latest.crt)
+		}
+	}
+	return found
+}
+
+type entryOfHost struct {
+	signed
+	answered string
+}
+
+// selectKnown returns certificates that have a name and still count, each one once.
+func selectKnown(known []cert.Certificate, zone string, now time.Time, condition func(c cert.Certificate, answered string) bool) []cert.Certificate {
 	var found []cert.Certificate
 	seen := make(map[string]bool)
 	for _, c := range known {
-		other, problem := answeredName(c.Name(), zone)
-		if problem != "" || other != answered || c.IsCA() || isForgotten(c, now) || shareAddr(c, networks) {
+		answered, problem := answeredName(c.Name(), zone)
+		if problem != "" || c.IsCA() || isForgotten(c, now) || !condition(c, answered) {
 			continue
 		}
 		if fingerprint, err := c.Fingerprint(); err == nil && !seen[fingerprint] {

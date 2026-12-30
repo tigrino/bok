@@ -20,6 +20,10 @@ const (
 	// its name to somebody else.
 	Grace = 30 * 24 * time.Hour
 
+	// clockTolerance is how far the clocks of two nodes may differ. The table of a phone whose
+	// clock is slow must know a renewed certificate as soon as the old one is gone from the list.
+	clockTolerance = 2 * time.Minute
+
 	maxName  = 253
 	maxLabel = 63
 )

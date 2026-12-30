@@ -201,7 +201,7 @@ func runNode(path string, test bool) int {
 		awaitStopped(control.State)
 	}()
 	notifyReady(l)
-	return finish(l, func() error { return awaitEnd(control.Wait, stopped) }, local)
+	return finish(l, func() error { return awaitEnd(control.Wait, stopped) }, local, n.Finish)
 }
 
 // prepare changes the configuration as it comes from the files, after each time that Nebula
@@ -257,9 +257,11 @@ func awaitEnd(wait func() error, stopped <-chan struct{}) error {
 
 // finish waits for the end of the node and returns the exit code. Nebula also removes the
 // sockets when it stops, but only in the background, and the process could end first.
-func finish(l *slog.Logger, wait func() error, local *localapi.Endpoints) int {
+// names stores what a lighthouse has collected last.
+func finish(l *slog.Logger, wait func() error, local *localapi.Endpoints, names func()) int {
 	err := wait()
 	local.Stop()
+	names()
 	if err != nil {
 		l.Error("Stopped because of a fatal error", "error", err)
 		return 2

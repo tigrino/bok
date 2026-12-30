@@ -9,8 +9,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/slackhq/nebula"
 	"github.com/slackhq/nebula/commands"
 
+	bokconfig "github.com/tigrino/bok/internal/config"
 	"github.com/tigrino/bok/internal/names"
 )
 
@@ -26,7 +28,7 @@ type NameEntry struct {
 }
 
 // NameEntries prepares entries for JSON. connected is nil if there is no node.
-func NameEntries(entries []names.Entry, connected func(addrs []netip.Addr) bool) []NameEntry {
+func NameEntries(entries []names.Entry, connected func(names.Entry) bool) []NameEntry {
 	result := make([]NameEntry, 0, len(entries))
 	for _, e := range entries {
 		// An empty list, because a nil one would become null.
@@ -35,7 +37,7 @@ func NameEntries(entries []names.Entry, connected func(addrs []netip.Addr) bool)
 			expires := until(e)
 			n.Certificate, n.Fingerprint, n.Expires = &e.Certificate, &e.Fingerprint, &expires
 			if connected != nil {
-				yes := connected(e.Addrs)
+				yes := connected(e)
 				n.Connected = &yes
 			}
 		}
@@ -47,13 +49,40 @@ func NameEntries(entries []names.Entry, connected func(addrs []netip.Addr) bool)
 	return result
 }
 
-func until(e names.Entry) string { return e.Expires.UTC().Format(time.RFC3339) }
+func until(e names.Entry) string { return utc(e.Expires) }
+
+func utc(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+
+// Connected returns a function that reports whether there is a tunnel to a host now. The node itself
+// counts as connected.
+func (n *Node) Connected() func(names.Entry) bool {
+	own := ""
+	if len(n.networks) > 0 {
+		if c := n.control.GetCertByVpnIp(n.networks[0].Addr()); c != nil {
+			own, _ = c.Fingerprint()
+		}
+	}
+	return connectedTo(n.control.ListHostmapHosts(false), own)
+}
+
+func connectedTo(hosts []nebula.ControlHostInfo, own string) func(names.Entry) bool {
+	tunnels := make(map[netip.Addr]bool)
+	for _, host := range hosts {
+		for _, addr := range host.VpnAddrs {
+			tunnels[addr] = true
+		}
+	}
+	return func(e names.Entry) bool {
+		return own != "" && e.Fingerprint == own || slices.ContainsFunc(e.Every, func(a netip.Addr) bool { return tunnels[a] })
+	}
+}
 
 // namesStatus is the result of bok-names. Only the hosts are part of the JSON output.
 type namesStatus struct {
 	Hosts []NameEntry `json:"hosts"`
 
 	reason  string // why there is no list, or ""
+	failed  bool   // the list is not renewed any more
 	number  int    // of certificates
 	size    int
 	file    string // empty if the list is not stored
@@ -79,26 +108,33 @@ func (n *Node) namesStatus() namesStatus {
 		return status
 	}
 	present := n.service.present.Load()
-	if present == nil || !n.names.Load().Enabled {
+	if !n.names.Load().Enabled {
 		status.reason = "switched off"
 		return status
 	}
-	tunnels := make(map[netip.Addr]bool)
-	for _, host := range n.control.ListHostmapHosts(false) {
-		for _, addr := range host.VpnAddrs {
-			tunnels[addr] = true
-		}
+	status.failed = n.service.failed.Load()
+	if present == nil {
+		status.reason = failedText
+		return status
 	}
 	status.number, status.size = present.list.Len(), len(present.list.Bytes())
 	if n.service.file.stored.Load() {
 		status.file = n.service.file.path
 	}
 	status.entries = present.table.Hosts(n.service.now())
-	status.Hosts = NameEntries(status.entries, func(addrs []netip.Addr) bool {
-		return slices.ContainsFunc(addrs, func(a netip.Addr) bool { return tunnels[a] })
-	})
+	shown := slices.Clone(status.entries)
+	for i := range shown {
+		shown[i].Certificate = clean(shown[i].Certificate)
+	}
+	status.Hosts = NameEntries(shown, n.Connected())
 	return status
 }
+
+const failedText = "not renewed any more because of an error, see the log"
+
+// clean filters each name on its own. Otherwise one that looks like the beginning of a private key
+// would hide everything behind it.
+func clean(name string) string { return string(bokconfig.Clean([]byte(name))) }
 
 func printNames(s namesStatus, w io.Writer) error {
 	if s.reason != "" {
@@ -110,30 +146,56 @@ func printNames(s namesStatus, w io.Writer) error {
 		stored = "stored in " + s.file
 	}
 	out := fmt.Appendf(nil, "list: %d certificates, %d bytes, %s\n", s.number, s.size, stored)
-	ambiguous := false
-	for _, e := range s.entries {
-		addrs := make([]string, len(e.Addrs))
-		for i, addr := range e.Addrs {
-			addrs[i] = addr.String()
-		}
-		fields := []string{orDash(e.Names), orDash(addrs)}
-		if e.Fingerprint == "" {
-			fields = append(fields, "fixed")
-		} else {
-			fields = append(fields, "until "+until(e))
-		}
-		if e.Problem != "" {
-			// The name comes from a certificate and can contain anything.
-			fields = append(fields, "problem: "+e.Problem, strconv.QuoteToASCII(e.Certificate), e.Fingerprint)
-		}
-		ambiguous = ambiguous || e.Problem == names.ProblemAmbiguous
-		out = fmt.Appendln(out, strings.Join(fields, "  "))
+	if s.failed {
+		out = fmt.Appendf(out, "names: %s\n", failedText)
 	}
-	if ambiguous {
-		out = fmt.Appendln(out, `To solve "ambiguous", put the fingerprint of the old certificate into pki.blocklist on every lighthouse.`)
+	groups := ambiguous(s.entries)
+	for _, e := range s.entries {
+		if len(e.Names) > 0 {
+			out = appendEntry(out, e)
+		}
+	}
+	for _, group := range groups {
+		for _, e := range group {
+			out = appendEntry(out, e)
+		}
+	}
+	for _, e := range s.entries {
+		if len(e.Names) == 0 && !e.Ambiguous {
+			out = appendEntry(out, e)
+		}
+	}
+	if len(groups) > 0 {
+		out = fmt.Appendf(out, "Ambiguous names:\n- %s\n- %s\n", adviceAddress, adviceHosts)
 	}
 	_, err := w.Write(out)
 	return err
+}
+
+// appendEntry writes one line. The fields are separated by two spaces.
+func appendEntry(out []byte, e names.Entry) []byte {
+	addrs := make([]string, len(e.Addrs))
+	for i, addr := range e.Addrs {
+		addrs[i] = addr.String()
+	}
+	fields := []string{orDash(e.Names), orDash(addrs)}
+	if e.Fingerprint == "" {
+		fields = append(fields, "fixed")
+	} else {
+		if e.Ambiguous {
+			fields = append(fields, "since "+utc(e.Begins))
+		}
+		fields = append(fields, "until "+until(e))
+	}
+	if e.Problem != "" {
+		fields = append(fields, "problem: "+e.Problem)
+		if e.Ambiguous {
+			fields = append(fields, "name: "+e.Answered)
+		}
+		// The name comes from a certificate and can contain anything.
+		fields = append(fields, clean(strconv.QuoteToASCII(e.Certificate)), e.Fingerprint)
+	}
+	return fmt.Appendln(out, strings.Join(fields, "  "))
 }
 
 func orDash(texts []string) string {

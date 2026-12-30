@@ -113,19 +113,11 @@ func (l *Library) namesOfNode() *knownNames {
 	case s == nil:
 		return nil
 	}
-	tunnels := make(map[netip.Addr]bool)
-	for _, h := range r.control.ListHostmapHosts(false) {
-		for _, addr := range h.VpnAddrs {
-			tunnels[addr] = true
-		}
-	}
-	return s.ofNode(r.node, func(addrs []netip.Addr) bool {
-		return slices.ContainsFunc(addrs, func(a netip.Addr) bool { return tunnels[a] })
-	})
+	return s.ofNode(r.node, r.node.Connected())
 }
 
 // ofNode returns the present state of a node. connected is nil if it has ended.
-func (s *nameSettings) ofNode(n *node.Node, connected func([]netip.Addr) bool) *knownNames {
+func (s *nameSettings) ofNode(n *node.Node, connected func(names.Entry) bool) *knownNames {
 	table := n.Names()
 	if table == nil {
 		return s.withoutHosts()

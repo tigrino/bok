@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/slackhq/nebula"
 	"github.com/slackhq/nebula/cert"
 	"github.com/slackhq/nebula/config"
 	"github.com/slackhq/nebula/overlay"
@@ -109,7 +110,9 @@ func newServiceFixture(t *testing.T, a *authority, directory string) *serviceFix
 		certificates: func() []cert.Certificate { return append(f.present, nil) },
 		pool:         func() *cert.CAPool { return f.cas },
 		now:          func() time.Time { return f.clock },
-		warned:       make(map[string]bool),
+		ended:        make(chan struct{}),
+		tooMany:      make(map[string]bool),
+		equal:        make(map[string]string),
 		file:         newNameFile(directory, log),
 	}
 	return f
@@ -198,6 +201,9 @@ func TestNameService(t *testing.T) {
 			t.Error("a fingerprint is missing in the log")
 		}
 	}
+	if !strings.Contains(text, `advice="If a host got a new address, put the fingerprint of its old certificate into pki.blocklist on every lighthouse. If two hosts have the same name, sign`) {
+		t.Errorf("no advice: %s", text)
+	}
 	// The administrator blocks the old one.
 	f.cas = a.pool()
 	f.cas.BlocklistFingerprint(must[string](t)(nas.Fingerprint()))
@@ -280,12 +286,19 @@ func TestNamesFileProblems(t *testing.T) {
 		"cut":        {namesHeader + string(entry[:50]), "error=damaged", true},
 		"too large":  {namesHeader + strings.Repeat("x", names.MaxStore+1), `error="too large"`, true},
 		"directory":  {"", `error="not a regular file"`, true},
+		"named pipe": {"", `error="not a regular file"`, true},
+		"link":       {namesHeader, `error="not a regular file"`, true},
 		"unreadable": {namesHeader + "\x09\x00\x01\x00", "count=1", false},
 	} {
 		directory := t.TempDir()
 		path := filepath.Join(directory, "names")
 		if name == "directory" {
 			os.Mkdir(path, 0o700)
+		} else if name == "named pipe" {
+			makePipe(t, path)
+		} else if name == "link" {
+			os.WriteFile(path+".target", []byte(c.content), 0o600)
+			os.Symlink(path+".target", path)
 		} else if err := os.WriteFile(path, []byte(c.content), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -412,14 +425,32 @@ nas.bok  10.20.30.5  until 2027-12-01T00:00:00Z
 -  10.20.30.8  until 2027-12-01T00:00:00Z  problem: dots  "desk.lab\x1b[2J"  22
 -  -  until 2027-12-01T00:00:00Z  problem: address  "far"  33
 `
-	ambiguous := names.Entry{Certificate: "x", Fingerprint: "44", Addrs: addr("10.20.30.9"), Expires: expires, Problem: "ambiguous"}
+	cam := func(name, fingerprint, problem string, since int) names.Entry {
+		return names.Entry{
+			Certificate: name, Fingerprint: fingerprint, Addrs: addr("10.20.30.9"), Begins: expires.AddDate(0, 0, -since), Expires: expires,
+			Problem: problem, Answered: "cam.bok", Ambiguous: true,
+		}
+	}
+	key := names.Entry{Certificate: "-----BEGIN PRIVATE KEY", Fingerprint: "77", Addrs: addr("10.20.30.10"), Expires: expires, Problem: "characters"}
+	mixed := []names.Entry{cam("CAM.bok", "44", "ambiguous", 20), key, entries[2], cam("cam", "45", "ambiguous", 10), cam("cam.bok", "46", "expired", 30), entries[1]}
+	const advice = "Ambiguous names:\n" +
+		"- If a host got a new address, put the fingerprint of its old certificate into pki.blocklist on every lighthouse.\n" +
+		"- If two hosts have the same name, sign a new certificate with another name for one of them, install it, and then block its old one in the same way.\n"
 	for want, s := range map[string]namesStatus{
-		"list: 3 certificates, 600 bytes, stored in /x/names\n" + head: {number: 3, size: 600, file: "/x/names", entries: entries},
-		"list: 0 certificates, 0 bytes, not stored\n":                  {},
-		"names: switched off\n":                                        {reason: "switched off"},
+		"list: 3 certificates, 600 bytes, stored in /x/names\n" + head:   {number: 3, size: 600, file: "/x/names", entries: entries},
+		"list: 0 certificates, 0 bytes, not stored\n":                    {},
+		"names: switched off\n":                                          {reason: "switched off"},
+		"names: not renewed any more because of an error, see the log\n": {reason: failedText, failed: true},
 		"list: 1 certificates, 5 bytes, not stored\n" +
-			"-  10.20.30.9  until 2027-12-01T00:00:00Z  problem: ambiguous  \"x\"  44\n" +
-			"To solve \"ambiguous\", put the fingerprint of the old certificate into pki.blocklist on every lighthouse.\n": {number: 1, size: 5, entries: []names.Entry{ambiguous}},
+			"names: not renewed any more because of an error, see the log\n" +
+			"nas.bok  10.20.30.5  until 2027-12-01T00:00:00Z\n": {number: 1, size: 5, failed: true, entries: entries[1:2]},
+		"list: 6 certificates, 5 bytes, not stored\n" +
+			"nas.bok  10.20.30.5  until 2027-12-01T00:00:00Z\n" +
+			"-  10.20.30.9  since 2027-11-21T00:00:00Z  until 2027-12-01T00:00:00Z  problem: ambiguous  name: cam.bok  \"cam\"  45\n" +
+			"-  10.20.30.9  since 2027-11-11T00:00:00Z  until 2027-12-01T00:00:00Z  problem: ambiguous  name: cam.bok  \"CAM.bok\"  44\n" +
+			"-  10.20.30.9  since 2027-11-01T00:00:00Z  until 2027-12-01T00:00:00Z  problem: expired  name: cam.bok  \"cam.bok\"  46\n" +
+			"-  10.20.30.10  until 2027-12-01T00:00:00Z  problem: characters  \"(private key hidden)  77\n" +
+			"-  10.20.30.8  until 2027-12-01T00:00:00Z  problem: dots  \"desk.lab\\x1b[2J\"  22\n" + advice: {number: 6, size: 5, entries: mixed},
 	} {
 		var b strings.Builder
 		if err := printNames(s, &b); err != nil || b.String() != want {
@@ -427,7 +458,7 @@ nas.bok  10.20.30.5  until 2027-12-01T00:00:00Z
 		}
 	}
 
-	text := string(must[[]byte](t)(json.Marshal(NameEntries(entries[:3], func(a []netip.Addr) bool { return a[0].String() == "10.20.30.5" }))))
+	text := string(must[[]byte](t)(json.Marshal(NameEntries(entries[:3], func(e names.Entry) bool { return e.Fingerprint == "11" }))))
 	want := `[{"names":["printer.bok"],"certificate":null,"fingerprint":null,"addrs":["192.0.2.10","2001:db8::10"],"expires":null,"problem":null,"connected":null},` +
 		`{"names":["nas.bok"],"certificate":"nas.bok","fingerprint":"11","addrs":["10.20.30.5"],"expires":"2027-12-01T00:00:00Z","problem":null,"connected":true},` +
 		`{"names":[],"certificate":"desk.lab\u001b[2J","fingerprint":"22","addrs":["10.20.30.8"],"expires":"2027-12-01T00:00:00Z","problem":"dots","connected":false}]`
@@ -495,7 +526,7 @@ func TestNamesInTunnel(t *testing.T) {
 	if s := phone.status(); s.reason != "this node is no lighthouse" {
 		t.Errorf("%+v", s)
 	}
-	if s := lighthouse.status(); s.number != 1 || len(s.Hosts) != 1 || s.Hosts[0].Names[0] != "lighthouse.bok" || *s.Hosts[0].Connected {
+	if s := lighthouse.status(); s.number != 1 || len(s.Hosts) != 1 || s.Hosts[0].Names[0] != "lighthouse.bok" || !*s.Hosts[0].Connected {
 		t.Errorf("%+v", s)
 	}
 
@@ -580,11 +611,134 @@ func TestNamesInTunnel(t *testing.T) {
 	if s := lighthouse.status(); s.reason != "switched off" || s.Hosts == nil {
 		t.Errorf("%+v", s)
 	}
+	// Valid names count although the section bok cannot be used.
+	load := lighthouse.fixture.options.Load
+	lighthouse.Node.options.Load = func(*config.C) (*transport.Settings, error) { return nil, errors.New("intended") }
+	lighthouse.set = &names.Settings{Enabled: true, Zone: "lab"}
+	if !lighthouse.reload("") || lighthouse.status().Hosts[0].Names[0] != "phone.lab" {
+		t.Error("the names do not count, or the reload did not fail")
+	}
+	lighthouse.Node.options.Load = load
+
 	lighthouse.set = names.Default()
 	lighthouse.reload(*s.Hosts[1].Fingerprint) // its own certificate
 	if got := count(ask(5)); got != 1 {
 		t.Errorf("%d certificates after the block", got)
 	}
+
+	// A name like the beginning of a key must not hide the rest of the output.
+	service := lighthouse.service
+	service.mu.Lock()
+	service.store.Add(a.member("-----BEGIN PRIVATE KEY", "10.20.30.77", -1, 5), service.pool())
+	service.dirty = true
+	service.mu.Unlock()
+	service.update()
+	if s := lighthouse.status(); !slices.ContainsFunc(s.Hosts, func(e NameEntry) bool { return e.Certificate != nil && *e.Certificate == "(private key hidden)" }) {
+		t.Errorf("%+v", s.entries)
+	}
+
+	// What was collected last is stored before the node ends.
+	directory := lighthouse.fixture.options.StateDir
+	if s := lighthouse.status(); s.file != filepath.Join(directory, "names") {
+		t.Errorf("file %q", s.file)
+	}
+	lighthouse.Node.Control().Stop()
+	lighthouse.Node.Control().Wait()
+	lighthouse.Finish()
+	if store, _, err := ReadNames(filepath.Join(directory, "names")); err != nil || len(store.Certificates()) != 3 {
+		t.Errorf("after the end: %v", err)
+	}
+
+	// The file is as it should be only if the last attempt has worked.
+	os.Rename(directory, directory+"-away")
+	service.dirty = true
+	service.save()
+	if service.file.stored.Load() || !service.dirty {
+		t.Error("stored in spite of an error")
+	}
+	os.Rename(directory+"-away", directory)
+}
+
+// TestFirstCollectionFails: the node starts, but nothing is collected or handed out any more.
+func TestFirstCollectionFails(t *testing.T) {
+	f := newFixture(t, fmt.Sprintf("listen: {host: 127.0.0.1, port: %d}\nlighthouse: {am_lighthouse: true}", freePort(t)))
+	f.options.LoadNames = func(*config.C) (*names.Settings, error) { return names.Default(), nil }
+	n := must[*Node](t)(New(f.options))
+	if err := n.Create(false); err != nil {
+		t.Fatal(err)
+	}
+	defer f.stop(n)
+	n.service.now = func() time.Time { panic("intended") }
+	if err := n.Start(); err != nil {
+		t.Fatal(err)
+	}
+	n.service.now = time.Now // run would work again
+	select {
+	case <-n.service.ended:
+	default:
+		t.Error("the collection goes on")
+	}
+	n.Finish()
+	if s := n.namesStatus(); s.reason != failedText || !s.failed || !strings.Contains(f.log.take(), `msg="Names are no longer renewed"`) {
+		t.Errorf("%+v", s)
+	}
+}
+
+func TestConnectedTo(t *testing.T) {
+	addrs := func(texts ...string) (all []netip.Addr) {
+		for _, text := range texts {
+			all = append(all, netip.MustParseAddr(text))
+		}
+		return all
+	}
+	connected := connectedTo([]nebula.ControlHostInfo{{VpnAddrs: addrs("10.20.30.5", "2001:db8:1::5")}}, "own")
+	for name, c := range map[string]struct {
+		e    names.Entry
+		want bool
+	}{
+		"first address":            {names.Entry{Every: addrs("10.20.30.5")}, true},
+		"second address":           {names.Entry{Every: addrs("10.20.30.9", "2001:db8:1::5")}, true},
+		"outside of the networks":  {names.Entry{Addrs: addrs("10.20.30.9"), Every: addrs("10.20.30.9", "10.20.30.5")}, true},
+		"another one":              {names.Entry{Every: addrs("10.20.30.6")}, false},
+		"the node itself":          {names.Entry{Fingerprint: "own"}, true},
+		"a fixed name, no address": {names.Entry{}, false},
+	} {
+		if connected(c.e) != c.want {
+			t.Errorf("%s: %v", name, !c.want)
+		}
+	}
+	if connectedTo(nil, "")(names.Entry{}) {
+		t.Error("connected without a certificate")
+	}
+}
+
+// TestAmbiguousLog: the log names all certificates, also expired ones, and again if they change or
+// if only the time does.
+func TestAmbiguousLog(t *testing.T) {
+	a := newAuthority(t)
+	f := newServiceFixture(t, a, "")
+	print := func(c cert.Certificate) string { return must[string](t)(c.Fingerprint()) }
+	expired, present, later := a.member("nas", "10.20.30.5", -50, -10), a.member("nas.bok", "10.20.30.6", -20, 50), a.member("NAS", "10.20.30.7", 5, 50)
+	f.present = []cert.Certificate{expired, present, later}
+	f.load()
+	const text = `"Two certificates have the same name, it is not answered" name=nas.bok fingerprints="[`
+	f.update()
+	f.wantLog("expired", `"Names are handed out" hosts=3`, text+print(present)+" "+print(expired)+`]"`)
+	f.update()
+	if f.wantLog("no change"); !f.compare.Equal(later.NotBefore().Add(-2 * time.Minute)) {
+		t.Errorf("compared again at %v", f.compare)
+	}
+	compared := f.compared
+	f.clock = f.clock.Add(10 * time.Second)
+	if f.update(); f.compared != compared {
+		t.Error("compared without a reason")
+	}
+	f.clock = f.clock.Add(6 * day) // the list stays the same
+	f.update()
+	f.wantLog("later", text+print(later)+" "+print(present)+" "+print(expired)+`]"`)
+	f.clock = f.clock.Add(-6 * day)
+	f.update()
+	f.wantLog("clock set back", text+print(present)+" "+print(expired)+`]"`)
 }
 
 // TestNoNames: without LoadNames, as in the library, a lighthouse has no service.
@@ -597,6 +751,14 @@ func TestNoNames(t *testing.T) {
 	}
 	f = newFixture(t, "")
 	f.options.LoadNames = func(*config.C) (*names.Settings, error) { return nil, errors.New("intended") }
+	if _, err := New(f.options); err == nil || err.Error() != "intended" {
+		t.Error(err)
+	}
+	// It comes before the values of Nebula.
+	f.options.Config.Settings = with(f.options.Config.Settings, values{"lighthouse.interval": -1})
+	if err := CheckValues(f.options.Config); err == nil {
+		t.Fatal("no other error")
+	}
 	if _, err := New(f.options); err == nil || err.Error() != "intended" {
 		t.Error(err)
 	}

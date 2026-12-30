@@ -40,19 +40,23 @@ func newNameFile(directory string, log *slog.Logger) nameFile {
 // ReadNames reads the file of a lighthouse. skipped is the number of certificates in it that
 // cannot be read. Errors do not contain the path.
 func ReadNames(path string) (s *names.Store, skipped int, err error) {
-	// Opening a named pipe would block, so the type is checked first.
-	info, err := os.Lstat(path)
-	if err != nil {
-		return nil, 0, withoutPath(err)
+	// The directory belongs to the service, and "bok invite" runs as root. So the type counts of
+	// what was opened, and neither a link nor a named pipe may do any harm.
+	f, err := os.OpenFile(path, os.O_RDONLY|openFlags, 0)
+	if isLink(err) {
+		return nil, 0, errNotRegular
 	}
-	if !info.Mode().IsRegular() {
-		return nil, 0, errors.New("not a regular file")
-	}
-	f, err := os.Open(path)
 	if err != nil {
 		return nil, 0, withoutPath(err)
 	}
 	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, 0, withoutPath(err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, 0, errNotRegular
+	}
 	const limit = len(namesHeader) + names.MaxStore
 	text, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
 	if err != nil {
@@ -67,6 +71,8 @@ func ReadNames(path string) (s *names.Store, skipped int, err error) {
 	}
 	return names.ParseStore(data)
 }
+
+var errNotRegular = errors.New("not a regular file")
 
 func withoutPath(err error) error {
 	if e, ok := errors.AsType[*fs.PathError](err); ok {

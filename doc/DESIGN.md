@@ -42,7 +42,7 @@ internal/resolver/         DNS queries of a phone (section 15.10)
 | `transport` | `codec` | `udp`, `config`, `logging`, `ratelimit` |
 | `config` | `codec`, `names`, `transport` (only the type `Settings`) | none |
 | `names` | none | `cert` |
-| `node` | `names`, `transport` | `nebula`, `udp`, `config`, `commands`, `logging`, `overlay` |
+| `node` | `config`, `names`, `transport` | `nebula`, `udp`, `config`, `commands`, `logging`, `overlay` |
 | `enroll` | `codec` | `cert` |
 | `cmd/bok` | `codec`, `config`, `enroll`, `libbok`, `node`, `transport` | `nebula`, `cert`, `config`, `localapi`, `commands`, `logging`, `util` |
 | `libbok` | `codec`, `config`, `enroll`, `node`, `transport` | `nebula`, `cert`, `config`, `logging`, `overlay`, `util` |
@@ -334,7 +334,8 @@ with `LoadNames` also `bok-names` and the service of a lighthouse. If Nebula pan
 Nebula itself closes them only when it returns an error. After a panic in `Start`, the caller calls
 `Control().Stop()`, which closes everything.
 
-Stopping needs no function of its own: `Control().Stop()` and `Control().Wait()`.
+Stopping needs no function of its own: `Control().Stop()` and `Control().Wait()`. The program then
+calls `Finish`, which waits at most 5 seconds until a lighthouse has stored its names.
 
 `udp.WrapListener` is a global variable of Nebula. Only one node can be created at a time in
 a process. The callers ensure this.
@@ -1044,9 +1045,9 @@ Steps 2 to 9 use package `node`, except for loading the files and the control so
     for a signal, logs `Caught signal, shutting down` and calls `Control.Stop`, notify systemd.
     `Control.ShutdownBlock` is not used, because it registers the signals only in the background:
     one directly after the notification would end the process and leave the control socket.
-11. `Control.Wait`, then `Endpoints.Stop`. After a signal, the program waits at most 1 second
-    longer than until the state is `StateStopped`, because with `tun.disabled` a reader of Nebula
-    can stay behind for ever.
+11. `Control.Wait`, then `Endpoints.Stop` and `Node.Finish`. After a signal, the program waits at
+    most 1 second longer than until the state is `StateStopped`, because with `tun.disabled` a
+    reader of Nebula can stay behind for ever.
 
 Errors in steps 2 and 3 are printed on stderr as `bok: TEXT`. Errors of Nebula in steps 8
 and 10 go to the log through `util.LogWithContextIfNeeded`, as in Nebula's command.
@@ -3539,7 +3540,7 @@ type Store struct{ /* unexported */ }
 func ParseStore(data []byte) (s *Store, skipped int, err error)
 func (s *Store) Bytes() []byte
 func (s *Store) Certificates() []cert.Certificate
-func (s *Store) Add(c cert.Certificate) (changed bool, removed []cert.Certificate)
+func (s *Store) Add(c cert.Certificate, pool *cert.CAPool) (changed bool, removed []cert.Certificate)
 func (s *Store) List(pool *cert.CAPool, now time.Time) (l *List, left []cert.Certificate)
 
 // Table answers questions. It is never changed.
@@ -3549,6 +3550,8 @@ func NewTable(s *Settings, networks []netip.Prefix, search []string, pool *cert.
 	lists Lists) *Table
 func (t *Table) Lookup(name string, now time.Time) Result
 func (t *Table) Hosts(now time.Time) []Entry
+// NextChange returns when a certificate begins or ends next.
+func (t *Table) NextChange(now time.Time) (next time.Time, ok bool)
 
 type Kind int
 
@@ -3575,6 +3578,11 @@ type Entry struct {
 	Addrs       []netip.Addr
 	Expires     time.Time
 	Problem     string
+
+	Begins    time.Time
+	Every     []netip.Addr // all addresses in the certificate
+	Answered  string       // the name by step 3, "" without one
+	Ambiguous bool         // several hosts have this name, also if Problem is "expired"
 }
 
 // Answered returns the names under which a certificate with this name would be answered.
@@ -3582,6 +3590,10 @@ func Answered(name, zone string) (names []string, problem string)
 
 // Collisions returns the known certificates that would make a new one ambiguous.
 func Collisions(name string, networks []netip.Prefix, known []cert.Certificate, zone string,
+	now time.Time) []cert.Certificate
+
+// Displaced returns the known certificates of other hosts whose name would lose an address.
+func Displaced(name string, networks []netip.Prefix, known []cert.Certificate, zone string,
 	now time.Time) []cert.Certificate
 
 // Answer is the service of a lighthouse. It returns nil for everything that is no request.
@@ -3648,6 +3660,8 @@ func (n *Node) Names() *names.Table // nil unless Fetch is set and the names are
 func (n *Node) Lists() names.Lists
 func (n *Node) Refresh(missing bool) <-chan struct{}
 func (n *Node) Lighthouses() (all []Lighthouse, changed uint64) // address, state, certificates
+func (n *Node) Connected() func(names.Entry) bool // section 15.11
+func (n *Node) Finish()                           // section 15.8
 
 // AskedLighthouses returns the addresses that a round asks.
 func AskedLighthouses(c *config.C, own []netip.Prefix) []netip.Addr
@@ -3753,15 +3767,28 @@ size  content
 **Newer.** A certificate is *newer* than another one if it has a later `NotBefore`, with the same
 one a higher version, and then a greater fingerprint, compared as text.
 
-**Store.** `Add` does nothing for a certificate that is in the store already, has more than 4096
-bytes, or is a CA. It then removes each older certificate with the same name, compared without
-regard to the case of ASCII letters, if the newer one contains all of its addresses. If the new one
-is the older one in this sense, it is not added. If the store exceeds `MaxStore`, those with the
-earliest `NotAfter` are removed first. If the new one would be among them, only this one is left
-out. Otherwise certificates of different sizes could take turns with every collection. `removed`
-contains only the ones that were removed for this reason. `Add` looks at neither CA, block list nor
-clock. `ParseStore` reads the format of a list with the limit `MaxStore`. Entries that it skips are
-not kept.
+**Store.** `Add` applies these rules. *Accepted* means that the pool accepts a certificate at its own
+`NotBefore`. The clock does not matter.
+
+1. It does nothing for a certificate that is in the store already or is a CA. One with more than 4096
+   bytes is not added and returned in `removed`.
+2. A certificate *replaces* an older one with the same name, compared without regard to the case of
+   ASCII letters, if it contains all addresses of the older one. If an accepted one in the store
+   replaces the new one, the new one is not added. If the new one is accepted, those that it replaces
+   are removed.
+3. If the store exceeds `MaxStore`, those that are not accepted are removed first, then those with
+   the earliest `NotAfter`. If the new one would be among them, only this one is left out. Otherwise
+   certificates of different sizes could take turns with every collection. `removed` contains only
+   the ones that were removed for this reason.
+4. The fingerprints of all certificates in `removed` are remembered, at most 10000. `Add` does
+   nothing for them until it gets another pool, which every reload makes, or until the next start.
+
+So a certificate that was blocked, or whose CA was removed, neither keeps out nor removes another
+one. A node can go back to its earlier certificate if the later one was stolen. If the later one is
+accepted again, both are in the store, and the newer one wins in the table.
+
+`ParseStore` reads the format of a list with the limit `MaxStore`. Entries that it skips are not
+kept.
 
 **List of a lighthouse.** `Store.List` takes the certificates that the pool accepts at their own
 `NotBefore`, which covers signature, CA, its limits and the block list, and whose `NotAfter` plus
@@ -3770,7 +3797,10 @@ earliest `NotAfter` are left out and returned. The result of a signature check c
 as the pool is the same.
 
 So a wrong clock, a CA that is missing for a while or a wrong entry in the block list changes the
-list, but not what is stored.
+list, but removes nothing from what is stored, unless there is no room.
+
+`Store.List` leaves out certificates without regard to names. Above `MaxList`, an ambiguous name can
+therefore become one that is answered.
 
 ### 15.4 Stored lists of a phone
 
@@ -3807,8 +3837,10 @@ not in `lighthouse.hosts` are ignored and no longer returned.
 
 `NewTable` takes the certificates of all lists, each one once, and keeps those that the pool accepts
 at their own `NotBefore`. The following rules are applied at the time of the question, so no timer
-is needed. *Valid* means `NotBefore` <= now <= `NotAfter`. *Past* means `NotAfter` < now <=
-`NotAfter` + `Grace`. All others are ignored.
+is needed. *Valid* means `NotBefore` - 2 minutes <= now <= `NotAfter`. The 2 minutes are what clocks
+may differ (section 3.6): a lighthouse drops the old certificate as soon as it has the new one, and
+a phone with a slow clock would have neither. *Past* means `NotAfter` < now <= `NotAfter` + `Grace`.
+All others are ignored.
 
 **Step 1, addresses.** Those networks of the certificate count whose address lies in one of
 `networks`, the networks of the phone. Without one, the certificate has the problem `address` and
@@ -3894,6 +3926,10 @@ answered name. So `nas` disappears once the node was renewed as `nas.bok` with t
 
 **Collisions** returns the certificates in `known` that are not expired longer than `Grace`, share
 an answered name with the new one, and have no address in common with it.
+
+**Displaced** looks for hosts with another answered name that own an address of the new certificate,
+by step 2 among the certificates in `known` that are not expired longer than `Grace`. It returns the
+newest certificate of each such name, unless this one has none of these addresses any more.
 
 ### 15.6 The message in the tunnel
 
@@ -4022,9 +4058,10 @@ A node hands out a list if `lighthouse.am_lighthouse` and `bok_names.enabled` ar
   (`Control.ListHostmapHosts(false)`) and the own one (`Control.GetCertByVpnIp` for the first own
   address). After that, and after each reload, `List` with the present pool and time. If the hash
   has changed, the new list replaces the old one through an `atomic.Pointer`. With `enabled: false`
-  nothing is collected and the file stays as it is. The first list is made before the node starts,
-  and that of a reload before the reload ends. The file is written in the goroutine of the
-  collection, so a slow disk delays neither.
+  nothing is collected and the file stays as it is. Certificates of the same name are looked for
+  only after a new list and when a certificate begins or ends. The first list is made before the
+  node starts, and that of a reload before the reload ends. The file is written in the goroutine of
+  the collection, so a slow disk delays neither.
 - **Handler.** `Answer` with the present list, for every peer.
 - **Versions.** Nebula has only the certificate that a peer used in the handshake, and of its own
   only the default one. Addresses that are only in the certificate of the other version are missing
@@ -4032,9 +4069,11 @@ A node hands out a list if `lighthouse.am_lighthouse` and `bok_names.enabled` ar
 - **File** `names` in `StateDir`, mode 0600: the 10 bytes `boknames1` and a line break, then
   `Store.Bytes`. It is written after a change of the store: `names.new` is removed, created with
   `O_EXCL`, flushed and renamed, and the directory is flushed. If this fails, it is tried again with
-  the next collection. The file is read once at the start, only as a regular file of at most
-  `MaxStore` + 10 bytes. If it cannot be used as a whole, it is renamed to `names.bad` before the
-  first new one is written.
+  the next collection. It is written once more when the node ends, so that nothing is lost that a
+  reload has collected. The file is read once at the start, only as a regular file of at most
+  `MaxStore` + 10 bytes. It is opened with `O_NOFOLLOW` and `O_NONBLOCK`, and its type is checked
+  afterwards, because `bok invite` reads it as root from a directory of the service. If it cannot be
+  used as a whole, it is renamed to `names.bad` before the first new one is written.
 - **StateDir** is the first entry of the environment variable `STATE_DIRECTORY`, which systemd sets,
   if it is an absolute path. Without it the store is only in memory. The library always has an empty
   one.
@@ -4047,26 +4086,33 @@ A node hands out a list if `lighthouse.am_lighthouse` and `bok_names.enabled` ar
   was dropped and is logged once.
 
 `bok ctl bok-names` prints the table that `NewTable` makes from the own list, networks and settings,
-without search domains. Names from certificates are shown with `strconv.QuoteToASCII`. In this
-order:
+without search domains. Names from certificates are shown with `strconv.QuoteToASCII` and pass
+`Clean` one by one. In this order:
 
 ```
 list: 14 certificates, 2604 bytes, stored in /var/lib/bok/names
 printer.bok  192.0.2.10  fixed
 nas.bok  10.20.30.5  until 2027-12-01T00:00:00Z
--  10.20.30.7  until 2027-12-01T00:00:00Z  problem: ambiguous  "cam"  FINGERPRINT
--  10.20.30.9  until 2027-12-01T00:00:00Z  problem: ambiguous  "cam.bok"  FINGERPRINT
+-  10.20.30.9  since 2027-02-01T00:00:00Z  until 2027-12-01T00:00:00Z  problem: ambiguous  name: cam.bok  "cam.bok"  FINGERPRINT
+-  10.20.30.7  since 2026-12-01T00:00:00Z  until 2027-12-01T00:00:00Z  problem: ambiguous  name: cam.bok  "CAM"  FINGERPRINT
 -  10.20.30.8  until 2027-12-01T00:00:00Z  problem: dots  "desk.lab"  FINGERPRINT
-To solve "ambiguous", put the fingerprint of the old certificate into pki.blocklist on every lighthouse.
+Ambiguous names:
+- If a host got a new address, put the fingerprint of its old certificate into pki.blocklist on every lighthouse.
+- If two hosts have the same name, sign a new certificate with another name for one of them, install it, and then block its old one in the same way.
 ```
 
 - One line for each entry of `Hosts`, fields separated by two spaces. Addresses are separated by a
   comma and a space. A hyphen stands for no name and for no address. The complete fingerprint is
-  shown only with a problem. The last line appears only if a name is ambiguous.
+  shown only with a problem. The last three lines appear only if a name is ambiguous.
+- The entries with a name come first, in the order of `Hosts`. Those of ambiguous names follow, the
+  certificates of one name together and the newest first, also an expired one with `problem:
+  expired`. They have `since` and `name` in addition. Then all others follow.
 - `not stored` replaces `stored in ...` without a file, also after an error while it was written.
   `certificates` and bytes are those of the list handed out.
 - With `enabled: false` the only line is `names: switched off`, on a node that is no lighthouse
   `names: this node is no lighthouse`.
+- After a panic in the collection, the second line is `names: not renewed any more because of an
+  error, see the log`. It is the only one if there is no list at all.
 - Nebula's framework offers `-json` for every command. The value is the object `{"hosts": [...]}`
   with the entries of section 15.11, in the two other cases `{"hosts": []}`.
 
@@ -4302,8 +4348,9 @@ The field `certificate` of `bok_check` also gets `fingerprint`, in the form of `
   both versions, it is the one that `bok_check` describes. With it the app can check which network a
   result belongs to.
 - `zones` as in `bok_check`.
-- `connected` is true if there is a tunnel to one of the addresses in the certificate, otherwise
-  false. It is null for every fixed name, and for all while no node is running.
+- `connected` is true if there is a tunnel to one of the addresses in the certificate, also to one
+  outside of the networks of the phone, and for the own certificate. Otherwise it is false. It is
+  null for every fixed name, and for all while no node is running.
 - `certificate` passes `clean`. `names` and `addrs` are never null. `addrs` are those of the
   certificate that lie in the networks of the phone.
 - `lighthouses` has one entry for each address that a round asks, in the order of
@@ -4454,7 +4501,7 @@ of `bok_check`. The log contains them if the node was started with `bok_start_na
 |---|---|---|
 | info | `Names are handed out` | `hosts`, `file` (empty if not stored). At the start of a lighthouse, and when a reload switches it on |
 | info | `List of names changed` | `hosts`, on a phone also `lighthouse` |
-| warn | `Two certificates have the same name, it is not answered` | `name`, `fingerprints`. On a lighthouse, once per name and start |
+| warn | `Two certificates have the same name, it is not answered` | `name`, `fingerprints`, `advice`. On a lighthouse, with all certificates of the name, also expired ones, the newest first. Again if they change. `advice` is the text of the last two lines of `bok-names` |
 | warn | `A certificate does not fit into the list of names` | `name`, `fingerprint`. Once per certificate and start |
 | warn | `Certificates in the list of names cannot be read` | `count`, `lighthouse` or `file` |
 | warn | `The stored names cannot be used` | `error`, on a lighthouse also `file` |
@@ -4489,10 +4536,14 @@ Without a network:
   0xffffffff. No input causes a panic or more than 4 MiB of memory.
 - Clock and CA of a lighthouse: 200 hours behind, 10 years ahead, CA missing, certificate blocked by
   mistake, each with a restart. After the correction the list is the same as before.
+- A node that goes back to its earlier certificate after the later one was blocked or its CA
+  removed. Certificates of a removed CA that fill the store. A node that uses two certificates in
+  turns with a full store: the store comes to rest.
 - Names: every row of the tables in section 15.5, with the lists in all orders. `google.com`,
   `google.com.bok`, `wpad`, `NAS` and `nas`. Certificate of a foreign CA, CA removed by a reload.
-  Search domains equal to, above and below the zone. A fixed name in place of a certificate, and the
-  entry of this certificate in `Hosts`. All of it also with the zone `bok.example.com`.
+  A certificate that begins in 2 minutes. Search domains equal to, above and below the zone. A fixed
+  name in place of a certificate, and the entry of this certificate in `Hosts`. All of it also with
+  the zone `bok.example.com`.
 - Exchange: an implementation of the independent suite as lighthouse against the library, and as
   phone against the program. Lists with 0, 1 and `MaxList` bytes, change during the transfer once
   and four times, lost, repeated and late replies, wrong hash, hash of zeros, part that is one byte

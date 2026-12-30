@@ -222,7 +222,7 @@ func (s *nameSettings) withoutHosts() *knownNames {
 }
 
 // withHosts needs the state of a node, or one that looks the same. connected is nil without a node.
-func (s *nameSettings) withHosts(entries []names.Entry, connected func([]netip.Addr) bool, asked []node.Lighthouse, lists names.Lists) *knownNames {
+func (s *nameSettings) withHosts(entries []names.Entry, connected func(names.Entry) bool, asked []node.Lighthouse, lists names.Lists) *knownNames {
 	known := s.withoutHosts()
 	for i := range entries {
 		entries[i].Certificate = clean(entries[i].Certificate)

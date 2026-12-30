@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/rcrowley/go-metrics"
 	"github.com/slackhq/nebula"
@@ -209,11 +210,28 @@ func (n *Node) Start() error {
 	}
 	if collects {
 		go n.service.run(n.control.Context())
+	} else if n.service != nil {
+		close(n.service.ended)
 	}
 	if n.fetcher != nil {
 		go n.fetcher.run(n.control.Context())
 	}
 	return nil
+}
+
+// storeTime is how long the end of a node may wait for the storage.
+const storeTime = 5 * time.Second
+
+// Finish waits until the names are stored that a lighthouse has collected last. It is to be called
+// after the end of a node that Start has started.
+func (n *Node) Finish() {
+	if n.service == nil {
+		return
+	}
+	select {
+	case <-n.service.ended:
+	case <-time.After(storeTime):
+	}
 }
 
 // Control returns nil before Create and after a test.

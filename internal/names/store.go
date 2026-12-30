@@ -15,12 +15,13 @@ type Store struct {
 	entries []*stored
 	size    int // of all entries together
 
-	// pool is the one for which the results in the entries are valid.
-	pool *cert.CAPool
+	// pool is the one for which the results in the entries are valid, and refused.
+	pool    *cert.CAPool
+	refused map[string]bool // fingerprints of certificates without room
 }
 
 type stored struct {
-	known
+	signed
 	data    []byte // the entry in a list
 	checked bool   // accepts is the result for Store.pool
 	accepts bool
@@ -68,7 +69,7 @@ func newStored(c cert.Certificate) *stored {
 	if err != nil {
 		return nil
 	}
-	return &stored{known: known{c, fingerprint}, data: data}
+	return &stored{signed: signed{c, fingerprint}, data: data}
 }
 
 func sizeOf(entries []*stored) int {
@@ -95,51 +96,104 @@ func joined(entries []*stored) []byte {
 }
 
 // Add adds a certificate, and removes those that it replaces. removed contains the certificates
-// for which there is no room any more, possibly the new one. It looks at neither CA, block list
-// nor clock, because all of them can be wrong for a while.
-func (s *Store) Add(c cert.Certificate) (changed bool, removed []cert.Certificate) {
+// for which there is no room, possibly the new one. pool are the present CAs with the block list.
+// They can be wrong for a while, so nothing is removed because the pool does not accept it. But such
+// a certificate must not keep out or remove another one either: a node that goes back to its earlier
+// certificate, because the later one was stolen and blocked, would be missing for ever.
+func (s *Store) Add(c cert.Certificate, pool *cert.CAPool) (changed bool, removed []cert.Certificate) {
 	if c == nil {
 		return false, nil
 	}
+	s.use(pool)
 	fingerprint, err := c.Fingerprint()
-	if err != nil || slices.ContainsFunc(s.entries, func(e *stored) bool { return e.fingerprint == fingerprint }) {
+	if err != nil || s.refused[fingerprint] ||
+		slices.ContainsFunc(s.entries, func(e *stored) bool { return e.fingerprint == fingerprint }) {
 		return false, nil
 	}
 	added := newStored(c)
 	if added == nil {
-		return false, nil
+		if c.IsCA() || !isTooLarge(c) {
+			return false, nil
+		}
+		s.refuse(fingerprint)
+		return false, []cert.Certificate{c}
 	}
-	if slices.ContainsFunc(s.entries, func(e *stored) bool { return e.replaces(added) }) {
+	if slices.ContainsFunc(s.entries, func(e *stored) bool { return s.isAccepted(e) && e.replaces(added) }) {
 		return false, nil
 	}
 
-	// If the new one would have to go as well, nothing changes. Otherwise it would come back with
-	// the next collection, and the store would never come to rest.
+	replaced := func(e *stored) bool { return s.isAccepted(added) && added.replaces(e) }
 	size := s.size + len(added.data)
 	var out []*stored
 	if size > MaxStore {
-		candidates := slices.DeleteFunc(slices.Clone(s.entries), added.replaces)
+		candidates := slices.DeleteFunc(slices.Clone(s.entries), replaced)
 		candidates = append(candidates, added)
 		size = sizeOf(candidates)
-		slices.SortFunc(candidates, endsEarlier)
+		slices.SortFunc(candidates, func(a, b *stored) int {
+			if x, y := s.isAccepted(a), s.isAccepted(b); x != y {
+				if y {
+					return -1
+				}
+				return 1
+			}
+			return endsEarlier(a, b)
+		})
 		for size > MaxStore {
 			first := candidates[0]
 			if first == added {
+				// If the others went first, certificates of different sizes could take turns.
+				s.refuse(fingerprint)
 				return false, []cert.Certificate{added.crt}
 			}
 			out, candidates = append(out, first), candidates[1:]
 			size -= len(first.data)
 		}
 	}
-	s.entries = slices.DeleteFunc(s.entries, func(e *stored) bool { return added.replaces(e) || slices.Contains(out, e) })
+	s.entries = slices.DeleteFunc(s.entries, func(e *stored) bool { return replaced(e) || slices.Contains(out, e) })
 	s.entries = append(s.entries, added)
 	s.size = sizeOf(s.entries)
+	for _, e := range out {
+		s.refuse(e.fingerprint)
+	}
 	return true, certificatesOf(out)
+}
+
+// maxRefused limits the memory for certificates without room.
+const maxRefused = 10000
+
+// refuse remembers a certificate for which there is no room. Otherwise it would come back with the
+// next collection, which costs time and can drive out others again.
+func (s *Store) refuse(fingerprint string) {
+	if s.refused == nil {
+		s.refused = make(map[string]bool)
+	}
+	if len(s.refused) < maxRefused {
+		s.refused[fingerprint] = true
+	}
+}
+
+// use forgets what depends on another pool.
+func (s *Store) use(pool *cert.CAPool) {
+	if s.pool == pool {
+		return
+	}
+	s.pool, s.refused = pool, nil
+	for _, e := range s.entries {
+		e.checked = false
+	}
+}
+
+// isAccepted needs use before. The check of a signature takes time, so the result is kept.
+func (s *Store) isAccepted(e *stored) bool {
+	if !e.checked {
+		e.checked, e.accepts = true, accepts(s.pool, e.crt)
+	}
+	return e.accepts
 }
 
 // replaces reports whether e is a newer certificate for the same host as old.
 func (e *stored) replaces(old *stored) bool {
-	return isNewer(e.known, old.known) && lower(e.crt.Name()) == lower(old.crt.Name()) &&
+	return isNewer(e.signed, old.signed) && lower(e.crt.Name()) == lower(old.crt.Name()) &&
 		!slices.ContainsFunc(old.crt.Networks(), func(n netip.Prefix) bool { return !hasAddr(e.crt, n.Addr()) })
 }
 
@@ -164,18 +218,10 @@ func certificatesOf(entries []*stored) []cert.Certificate {
 // List returns the certificates to hand out: those that the pool accepts and whose end is not
 // longer ago than Grace. left contains those for which there is no room.
 func (s *Store) List(pool *cert.CAPool, now time.Time) (l *List, left []cert.Certificate) {
-	if s.pool != pool {
-		s.pool = pool
-		for _, e := range s.entries {
-			e.checked = false
-		}
-	}
+	s.use(pool)
 	var usable []*stored
 	for _, e := range s.entries {
-		if !e.checked {
-			e.checked, e.accepts = true, accepts(pool, e.crt)
-		}
-		if e.accepts && !isForgotten(e.crt, now) {
+		if s.isAccepted(e) && !isForgotten(e.crt, now) {
 			usable = append(usable, e)
 		}
 	}

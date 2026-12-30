@@ -483,12 +483,16 @@ func TestFinish(t *testing.T) {
 			t.Fatal(err)
 		}
 		local := localapi.Wire(t.Context(), l, c, commands.New(), http.NotFoundHandler())
+		finished := false
 		got := finish(l, func() error {
 			if _, err := os.Lstat(n.socket); err != nil {
 				t.Error("the control socket is missing:", err)
 			}
 			return end
-		}, local)
+		}, local, func() { finished = true })
+		if !finished {
+			t.Error("the names are not stored")
+		}
 		if got != code {
 			t.Errorf("error %v: exit code %d, want %d", end, got, code)
 		}

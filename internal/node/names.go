@@ -4,7 +4,10 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/netip"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -32,10 +35,16 @@ type nameService struct {
 	// present is what is handed out, nil while the names are switched off.
 	present atomic.Pointer[handout]
 
-	mu     sync.Mutex // protects the fields below, and is not held while a file is used
-	store  *names.Store
-	dirty  bool            // the store has changed since it was written
-	warned map[string]bool // names and fingerprints that are already in the log
+	failed atomic.Bool   // the list is not renewed any more
+	ended  chan struct{} // closed when run has ended
+
+	mu       sync.Mutex // protects the fields below, and is not held while a file is used
+	store    *names.Store
+	dirty    bool              // the store has changed since it was written
+	tooMany  map[string]bool   // fingerprints of certificates without room that are in the log
+	equal    map[string]string // ambiguous names in the log, with their fingerprints
+	compared time.Time         // when names were compared the last time
+	compare  time.Time         // when that is necessary again, zero for never
 
 	file nameFile
 }
@@ -56,7 +65,9 @@ func (n *Node) newNameService() *nameService {
 		certificates: n.certificates,
 		pool:         n.control.CAPool,
 		now:          time.Now,
-		warned:       make(map[string]bool),
+		ended:        make(chan struct{}),
+		tooMany:      make(map[string]bool),
+		equal:        make(map[string]string),
 		file:         newNameFile(n.options.StateDir, n.log),
 	}
 }
@@ -88,6 +99,7 @@ func (s *nameService) answer(message []byte) []byte {
 func (s *nameService) guard(f func()) (ok bool) {
 	defer func() {
 		if p := recover(); p != nil {
+			s.failed.Store(true)
 			s.log.Error("Names are no longer renewed", "error", fmt.Sprint(p))
 		}
 	}()
@@ -105,6 +117,9 @@ func (s *nameService) load() {
 
 // run renews the list until the node ends.
 func (s *nameService) run(ctx context.Context) {
+	defer close(s.ended)
+	// A reload may have collected something just before the end.
+	defer s.guard(s.save)
 	ticker := time.NewTicker(collectInterval)
 	defer ticker.Stop()
 	for s.guard(s.save) {
@@ -132,13 +147,13 @@ func (s *nameService) update() {
 		s.present.Store(nil)
 		return
 	}
+	old, pool, now := s.present.Load(), s.pool(), s.now()
 	for _, c := range s.certificates() {
-		changed, removed := s.store.Add(c)
+		changed, removed := s.store.Add(c, pool)
 		s.dirty = s.dirty || changed
 		s.warnTooMany(removed)
 	}
 
-	old, pool, now := s.present.Load(), s.pool(), s.now()
 	list, left := s.store.List(pool, now)
 	s.warnTooMany(left)
 	present := old
@@ -147,6 +162,7 @@ func (s *nameService) update() {
 		lists := names.Lists{netip.Addr{}: list}
 		present = &handout{list, names.NewTable(settings, s.networks, nil, pool, lists), settings, pool}
 		s.present.Store(present)
+		s.compare = now
 	}
 	switch {
 	case old == nil:
@@ -154,39 +170,64 @@ func (s *nameService) update() {
 	case old.list.Hash() != list.Hash():
 		s.log.Info("List of names changed", "hosts", list.Len())
 	}
-	s.warnAmbiguous(present, now)
+	// Without a new table, the result only changes when a certificate begins or ends, or if
+	// somebody has set the clock back.
+	if !s.compare.IsZero() && !now.Before(s.compare) || now.Before(s.compared) {
+		s.warnAmbiguous(present.table.Hosts(now))
+		s.compared = now
+		s.compare, _ = present.table.NextChange(now)
+	}
 }
 
 func (s *nameService) warnTooMany(certificates []cert.Certificate) {
 	for _, c := range certificates {
-		if fingerprint, err := c.Fingerprint(); err == nil && !s.warned[fingerprint] {
-			s.warned[fingerprint] = true
+		if fingerprint, err := c.Fingerprint(); err == nil && !s.tooMany[fingerprint] {
+			s.tooMany[fingerprint] = true
 			s.log.Warn("A certificate does not fit into the list of names", "name", c.Name(), "fingerprint", fingerprint)
 		}
 	}
 }
 
-func (s *nameService) warnAmbiguous(present *handout, now time.Time) {
-	fingerprints := make(map[string][]string)
-	for _, e := range present.table.Hosts(now) {
-		if e.Problem != names.ProblemAmbiguous {
-			continue
+const (
+	// adviceAddress and adviceHosts are the two ways out if two certificates have the same name.
+	// Blocking the wrong one would take a computer off the network.
+	adviceAddress = "If a host got a new address, put the fingerprint of its old certificate into pki.blocklist on every lighthouse."
+	adviceHosts   = "If two hosts have the same name, sign a new certificate with another name for one of them, install it, and then block its old one in the same way."
+)
+
+// warnAmbiguous reports each ambiguous name with all of its certificates, also expired ones, and
+// again if these have changed.
+func (s *nameService) warnAmbiguous(entries []names.Entry) {
+	equal := make(map[string]string)
+	for _, group := range ambiguous(entries) {
+		fingerprints := make([]string, len(group))
+		for i, e := range group {
+			fingerprints[i] = e.Fingerprint
 		}
-		for _, name := range answered(e, present.settings) {
-			fingerprints[name] = append(fingerprints[name], e.Fingerprint)
+		name := group[0].Answered
+		equal[name] = strings.Join(fingerprints, " ")
+		if s.equal[name] != equal[name] {
+			s.log.Warn("Two certificates have the same name, it is not answered",
+				"name", name, "fingerprints", fingerprints, "advice", adviceAddress+" "+adviceHosts)
 		}
 	}
-	for name, list := range fingerprints {
-		if !s.warned[name] {
-			s.warned[name] = true
-			s.log.Warn("Two certificates have the same name, it is not answered", "name", name, "fingerprints", list)
-		}
-	}
+	s.equal = equal
 }
 
-func answered(e names.Entry, settings *names.Settings) []string {
-	list, _ := names.Answered(e.Certificate, settings.Zone)
-	return list
+// ambiguous returns the certificates of each ambiguous name together, the newest one first.
+func ambiguous(entries []names.Entry) [][]names.Entry {
+	byName := make(map[string][]names.Entry)
+	for _, e := range entries {
+		if e.Ambiguous {
+			byName[e.Answered] = append(byName[e.Answered], e)
+		}
+	}
+	var groups [][]names.Entry
+	for _, name := range slices.Sorted(maps.Keys(byName)) {
+		slices.SortStableFunc(byName[name], func(a, b names.Entry) int { return b.Begins.Compare(a.Begins) })
+		groups = append(groups, byName[name])
+	}
+	return groups
 }
 
 // save writes the store if it has changed. After an error, the next call tries it again.

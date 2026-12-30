@@ -55,7 +55,7 @@ func TestNames(t *testing.T) {
 		}
 	}
 	ask(`list: 1 certificates, \d+ bytes, stored in ` + regexp.QuoteMeta(state) + `/names\nprinter\.bok  192\.0\.2\.10  fixed\nnode\.bok  10\.20\.30\.1` + until)
-	ask(`{"hosts":\[{"names":\["printer.bok"\],"certificate":null,.*,"connected":null},{"names":\["node.bok"\],"certificate":"node",.*,"connected":false}\]}\n`, "-json")
+	ask(`{"hosts":\[{"names":\["printer.bok"\],"certificate":null,.*,"connected":null},{"names":\["node.bok"\],"certificate":"node",.*,"connected":true}\]}\n`, "-json")
 
 	reload("{zone: lab}", 0)
 	p.await(t, "bok_names.zone: names in lab are never looked up on the Internet")
@@ -83,4 +83,13 @@ func TestNames(t *testing.T) {
 	p.await(t, "path="+n.socket)
 	ask(`names: this node is no lighthouse\n`)
 	p.stop(t, syscall.SIGTERM)
+}
+
+func TestStateDirectory(t *testing.T) {
+	for value, want := range map[string]string{"": "", "/var/lib/bok": "/var/lib/bok", "/a:/b": "/a", "relative": "", "relative:/b": "", ":/b": ""} {
+		t.Setenv("STATE_DIRECTORY", value)
+		if got := stateDirectory(); got != want {
+			t.Errorf("%q: %q", value, got)
+		}
+	}
 }
