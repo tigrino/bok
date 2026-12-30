@@ -47,7 +47,14 @@ Restrictions of the service
 ---------------------------
 
 The service cannot read files in home directories and cannot write anywhere except to
-/run/bok. "systemctl edit bok" changes this, see systemd.exec(5).
+/run/bok and /var/lib/bok. "systemctl edit bok" changes this, see systemd.exec(5).
+
+Names of hosts
+--------------
+
+A lighthouse hands out a list with the names, addresses and groups of all nodes to every
+member of the network, and stores it in /var/lib/bok/names. The option bok_names.enabled in
+the configuration switches this off, see bok-config(5).
 
 Upgrades, removal, purge
 ------------------------
@@ -57,8 +64,9 @@ a few seconds. A stopped service stays stopped.
 
 "apt remove bok" stops the service and keeps /etc/bok.
 
-"apt purge bok" removes /etc/bok only if it is empty, because it contains private keys
-that cannot be restored. Remove it yourself if you no longer need them.
+"apt purge bok" removes the names that a lighthouse has stored in /var/lib/bok. It removes
+/etc/bok only if it is empty, because it contains private keys that cannot be restored.
+Remove it yourself if you no longer need them.
 
 The user and group "bok" always remain, so that their numbers are not given to another
 user who could then read files that were left behind.

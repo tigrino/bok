@@ -114,6 +114,8 @@ The most important ones are:
 .Bl -tag -width Ds
 .It Cm bok-status
 Show the state of the disguise, see below.
+.It Cm bok-names
+On a lighthouse, show the names of hosts, see below.
 .It Cm reload
 Read the configuration again.
 Fails if the new configuration cannot be used.
@@ -155,6 +157,14 @@ The command shows this code before the question and again at the end.
 Read it to the user by telephone or in person, never send it in a message.
 .Pp
 The phone will trust every CA that the command lists, not only the one that signs.
+.Pp
+A warning appears if another certificate has the same name and a different address, because phones
+would then find neither of the two by name.
+The command compares the name with the certificates in the current directory, in
+.Pa phones
+and in the list of a lighthouse, if it can read them.
+.Cm invite
+does the same.
 .Pp
 The command works on Linux only.
 The flags stand before
@@ -266,7 +276,9 @@ relays, MTU, cipher and block list, and the options of the section
 except
 .Va key_file
 and
-.Va public_addrs .
+.Va public_addrs ,
+and zone and fixed names from the section
+.Va bok_names .
 The default is the configuration of this computer, which usually only root can read:
 .Pp
 .Dl $ sudo bok invite -settings > phone.yml
@@ -326,6 +338,42 @@ Packets sent to an address that is missing from
 Packets that were received before.
 .El
 .El
+.Ss Names of hosts
+.Cm bok-names
+prints the names of all hosts, as a phone with the zone and the fixed names of this node would see
+them.
+The first line describes the list that the lighthouse hands out:
+.Bd -literal -offset 2n
+list: 14 certificates, 2604 bytes, stored in /var/lib/bok/names
+printer.bok  192.0.2.10  fixed
+nas.bok  10.20.30.5  until 2027-12-01T00:00:00Z
+.Ed
+.Pp
+Each host has one line with its name, its addresses and the end of its certificate, or
+.Sy fixed
+for a name from the configuration of this node.
+If a host has no name, a hyphen stands in its place, and behind it the problem, the name in the
+certificate and the fingerprint follow:
+.Bl -tag -width characters
+.It Sy expired
+The certificate has expired.
+.It Sy address
+It has no address in the network of this node.
+.It Sy replaced
+A newer certificate has its address, or a fixed name has its name.
+.It Sy characters
+The name is not a DNS name.
+.It Sy reserved
+Programs ask for this name without being told to, for example
+.Ql wpad .
+.It Sy dots
+The name contains a dot, but does not consist of one part and the zone.
+.It Sy ambiguous
+Several hosts have this name.
+Put the fingerprint of the old certificate into
+.Va pki.blocklist
+on every lighthouse.
+.El
 .Sh SERVICE
 On Debian, the service
 .Sy bok
@@ -343,6 +391,13 @@ It is not enabled after the installation:
 calls
 .Ql bok ctl reload
 and therefore reports whether the new configuration is in use.
+.Sh ENVIRONMENT
+.Bl -tag -width Ds
+.It Ev STATE_DIRECTORY
+Directory in which a lighthouse stores the certificates of all nodes.
+Systemd sets it for the service.
+Without an absolute path in it, they are only in memory.
+.El
 .Sh SIGNALS
 .Bl -tag -width "SIGTERM, SIGINT"
 .It Dv SIGHUP
@@ -357,6 +412,12 @@ Close all tunnels and end.
 Default configuration.
 .It Pa /run/bok/ctl.sock
 Default control socket.
+.It Pa /var/lib/bok/names
+Certificates of all nodes that a lighthouse has seen.
+The service creates the file.
+If it cannot be used, it is kept as
+.Pa names.bad
+and a new one begins.
 .It Pa /usr/share/doc/bok/examples/
 Example configurations for a lighthouse, a relay and a normal node.
 .El

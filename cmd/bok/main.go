@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -22,6 +23,7 @@ import (
 	"github.com/slackhq/nebula/util"
 	"github.com/tigrino/bok/internal/codec"
 	bokconfig "github.com/tigrino/bok/internal/config"
+	"github.com/tigrino/bok/internal/names"
 	"github.com/tigrino/bok/internal/node"
 	"github.com/tigrino/bok/internal/transport"
 )
@@ -165,6 +167,10 @@ func runNode(path string, test bool) int {
 			return bokconfig.Load(path, node.ListenPort(c))
 		},
 		Prepare: prepare,
+		LoadNames: func(*config.C) (*names.Settings, error) {
+			return bokconfig.LoadNames(path)
+		},
+		StateDir: stateDirectory(),
 	})
 	if err != nil {
 		return fail(err)
@@ -203,6 +209,16 @@ func runNode(path string, test bool) int {
 func prepare(c *config.C) {
 	c.Settings = bokconfig.HideSecrets(c.Settings)
 	setDefaultSocket(c)
+}
+
+// stateDirectory returns the directory that systemd has created for the service, or "". The
+// variable can contain several, separated by colons.
+func stateDirectory() string {
+	first, _, _ := strings.Cut(os.Getenv("STATE_DIRECTORY"), ":")
+	if !filepath.IsAbs(first) {
+		return ""
+	}
+	return first
 }
 
 // stopOn does the same as Control.ShutdownBlock of Nebula, but with signals that the caller

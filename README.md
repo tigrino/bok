@@ -101,8 +101,8 @@ The library contains a complete node for use in an app. Its functions are descri
 [Android app](https://github.com/tigrino/bok-android-client) uses it.
 
 Nebula is not part of this repository. The build downloads a fixed version of it,
-verifies it and applies a small patch, which lets Bok reach the network socket. For
-this reason `go install` does not work.
+verifies it and applies a small patch, which lets Bok reach the network socket and send
+messages of its own inside a tunnel. For this reason `go install` does not work.
 
 ## Installing
 
@@ -128,10 +128,12 @@ Create the certificates and the network key once, on a computer you trust:
 
 ```
 bok-cert ca -name "example-net"
-bok-cert sign -name "lighthouse" -networks "10.20.30.1/24"
-bok-cert sign -name "laptop" -networks "10.20.30.2/24"
+bok-cert sign -name "lighthouse.bok" -networks "10.20.30.1/24" -out-crt lighthouse.crt -out-key lighthouse.key
+bok-cert sign -name "laptop.bok" -networks "10.20.30.2/24" -out-crt laptop.crt -out-key laptop.key
 (umask 077; bok keygen > keys)
 ```
+
+The names end with `.bok`, the zone of the network, see [Names of hosts](#names-of-hosts).
 
 The CA is valid for one year, and the certificates of the nodes end with it. A longer time can
 be set for the CA with `-duration`, for example `-duration 43800h` for five years. Certificates
@@ -142,7 +144,7 @@ To renew the certificate of a computer, sign a new one with the same name, addre
 into other files:
 
 ```
-bok-cert sign -name "laptop" -networks "10.20.30.2/24" -out-crt laptop-2.crt -out-key laptop-2.key
+bok-cert sign -name "laptop.bok" -networks "10.20.30.2/24" -out-crt laptop-2.crt -out-key laptop-2.key
 ```
 
 Replace certificate and key on the node, set the permissions as below, and run
@@ -337,6 +339,68 @@ Keep the file `phone.reply.crt`. If the phone is lost, you need the fingerprint 
 block the phone. If you move it to the directory `phones`, `bok invite` knows this phone as well and
 can renew its certificate. [Section 7.2](doc/ARCHITECTURE.md#72-enrolment-of-phones) of the
 architecture document describes what to do then, and how to change the CA.
+
+### Names of hosts
+
+Phones are going to reach a computer by its name, for example `nas.bok`. **This is not finished:
+phones still need the VPN addresses.** The list of names on the lighthouses and the settings for it
+exist already.
+
+**Give every node its complete name,** `nas.bok`, when you create its certificate. `.bok` is the
+zone of the network. A network can use another one, for example a domain of your own such as
+`bok.example.com`. Exactly one part may stand in front of the zone, with letters, digits and
+hyphens only. A certificate that is just named `nas` counts as `nas.bok`. Nodes with other names,
+such as `desk.lab`, work as before but cannot be found by name.
+
+**A lighthouse collects the names itself.** It takes them from the certificates of the nodes that
+contact it and stores them in `/var/lib/bok/names`, so a node that is switched off stays in the
+list. This command shows them, and why a node has no name:
+
+```
+sudo bok ctl bok-names
+```
+
+**Every member of the network can read the list.** It contains the names, addresses and groups of
+all nodes. A lighthouse hands it out without being told to, also after an upgrade from 1.0.0. Whoever
+does not want this switches it off in the configuration of every lighthouse:
+
+```yaml
+bok_names:
+  enabled: false
+```
+
+**Two nodes with the same name.** Neither of them is answered, because a phone could otherwise send
+the password of one to the other. This also happens when a node gets a new certificate with another
+address. Put the fingerprint of the old certificate, which `bok ctl bok-names` shows, into
+`pki.blocklist` on every lighthouse and reload. `bok invite` and `bok enroll` warn before they sign
+a name that is taken.
+
+**Devices without Bok,** such as a printer behind a node, get a fixed name in the settings for phones.
+In this example, the printer 192.0.2.10 is in a network behind the node `nas.bok`, 10.20.30.5. Three
+things are needed:
+
+```
+# 1. certificate of the node with the network behind it
+bok-cert sign -name nas.bok -networks 10.20.30.5/24 -unsafe-networks 192.0.2.0/24
+
+# 2. config.yml of the node, in the section firewall. Without local_cidr a rule covers only the
+#    node itself. The node also has to forward packets (net.ipv4.ip_forward), and the printer
+#    needs a route back to 10.20.30.0/24 or address translation on the node
+  inbound:
+    - {port: 631, proto: tcp, group: phones, local_cidr: 192.0.2.10/32}
+
+# 3. phone.yml, then a new reply or invitation for each phone
+tun:
+  unsafe_routes:
+    - {route: 192.0.2.10/32, via: 10.20.30.5}
+bok_names:
+  hosts:
+    printer: 192.0.2.10
+```
+
+`bok invite -settings` copies zone and fixed names from the configuration of the node, but no routes.
+In version 1.0.0 it leaves them out without a word. About 64 short fixed names fit into the QR codes
+together with the usual settings. All options are described in bok-config(5).
 
 ### Changing the network key
 

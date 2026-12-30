@@ -3,6 +3,12 @@ set -e
 
 #DEBHELPER#
 
+# What a lighthouse has stored. It collects the certificates of the nodes again.
+if [ "$1" = purge ] && [ -d "$DPKG_ROOT/var/lib/bok" ]; then
+	rm -f "$DPKG_ROOT/var/lib/bok/names" "$DPKG_ROOT/var/lib/bok/names.new" "$DPKG_ROOT/var/lib/bok/names.bad" 2>/dev/null || true
+	rmdir "$DPKG_ROOT/var/lib/bok" 2>/dev/null || true
+fi
+
 # The directory contains only files that the administrator has put there, among them
 # private keys that nobody can restore. It is removed only if it is empty.
 if [ "$1" = purge ] && [ -d "$DPKG_ROOT/etc/bok" ]; then

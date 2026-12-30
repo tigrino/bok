@@ -56,12 +56,13 @@ type process struct {
 }
 
 // start starts a node. On Linux it returns when the node is ready: Nebula has a race
-// between a reload and the last steps of the start. env replaces the notification that
-// this needs.
+// between a reload and the last steps of the start. A NOTIFY_SOCKET in env replaces the
+// notification that this needs.
 func (n *testNode) start(env ...string) *process {
 	n.t.Helper()
 	var ready *net.UnixConn
-	if len(env) == 0 && runtime.GOOS == "linux" {
+	replaced := slices.ContainsFunc(env, func(v string) bool { return strings.HasPrefix(v, "NOTIFY_SOCKET=") })
+	if !replaced && runtime.GOOS == "linux" {
 		path := filepath.Join(n.dir, "ready")
 		var err error
 		if ready, err = net.ListenUnixgram("unixgram", &net.UnixAddr{Name: path, Net: "unixgram"}); err != nil {
@@ -69,7 +70,7 @@ func (n *testNode) start(env ...string) *process {
 		}
 		defer os.Remove(path)
 		defer ready.Close()
-		env = []string{"NOTIFY_SOCKET=" + path}
+		env = append(env, "NOTIFY_SOCKET="+path)
 	}
 	p := &process{testNode: n, log: &log{}, done: make(chan struct{})}
 	p.cmd = command(n.t.Context(), "-config", n.config)

@@ -1,4 +1,4 @@
-.Dd December 29, 2026
+.Dd December 30, 2026
 .Dt BOK-CERT 1
 .Os
 .Sh NAME
@@ -90,7 +90,13 @@ Also write the certificate as a QR code (PNG).
 Create a certificate for a node.
 .Bl -tag -width Ds
 .It Fl name Ar name
-Name of the node, usually its host name.
+Name of the node.
+Use its complete name in the zone of the network, for example
+.Ql nas.bok ,
+see
+.Va bok_names
+in
+.Xr bok-config 5 .
 Required.
 .It Fl networks Ar list
 Addresses of the node in the VPN with the length of the network prefix, for example
@@ -155,14 +161,14 @@ Passphrase of an encrypted private key of the authority.
 Create an authority and the certificates of two nodes:
 .Bd -literal -offset indent
 bok-cert ca -name "example-net"
-bok-cert sign -name "lighthouse" -networks "10.20.30.1/24"
-bok-cert sign -name "laptop" -networks "10.20.30.2/24"
+bok-cert sign -name "lighthouse.bok" -networks "10.20.30.1/24"
+bok-cert sign -name "laptop.bok" -networks "10.20.30.2/24"
 .Ed
 .Pp
 Create the private key on the node and sign the public key elsewhere:
 .Bd -literal -offset indent
 bok-cert keygen -out-key laptop.key -out-pub laptop.pub
-bok-cert sign -name "laptop" -networks "10.20.30.2/24" -in-pub laptop.pub
+bok-cert sign -name "laptop.bok" -networks "10.20.30.2/24" -in-pub laptop.pub
 .Ed
 .Sh SEE ALSO
 .Xr bok 1 ,

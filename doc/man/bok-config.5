@@ -7,8 +7,10 @@
 .Sh DESCRIPTION
 The configuration of
 .Xr bok 1
-is a Nebula configuration in YAML with an additional section
-.Va bok .
+is a Nebula configuration in YAML with the additional sections
+.Va bok
+and
+.Va bok_names .
 The default is the file
 .Pa /etc/bok/config.yml .
 .Pp
@@ -19,7 +21,9 @@ or
 are read in alphabetical order of their paths and merged.
 The section
 .Va bok
-must be in exactly one of them.
+must be in exactly one of them, and
+.Va bok_names
+in at most one.
 .Ss The section bok
 .Bd -literal -offset indent
 bok:
@@ -95,6 +99,81 @@ In a reload, the previous value stays active then, and the reload is reported as
 If a name in
 .Va static_host_map
 has more than 8 addresses, only 8 of them are used.
+.Ss The section bok_names
+Phones are going to find the hosts of the network by names such as
+.Ql nas.bok .
+This is not finished: the lighthouses already hand out the list of names, but no phone uses it yet.
+The section and all of its options are optional:
+.Bd -literal -offset indent
+bok_names:
+  enabled: true
+  zone: bok
+  hosts:
+    printer: 192.0.2.10
+    camera.bok: [10.20.30.91, "2001:db8::10"]
+.Ed
+.Bl -tag -width Ds
+.It Va enabled
+On a lighthouse: whether it collects the certificates of all nodes and hands them out.
+The default is
+.Ql true .
+Every member of the network can then read the names, addresses and groups of all nodes.
+On a phone: whether names are used.
+Other nodes do not need the option.
+.It Va zone
+The ending of all names in the network,
+.Ql bok
+by default.
+It may have several parts, as in
+.Ql bok.example.com ,
+and at most 189 characters.
+Phones never look up names in this zone on the Internet, so choose one that does not exist there or
+belongs to you.
+A warning appears for a zone with one or two parts, except
+.Ql bok ,
+.Ql internal
+and
+.Ql home.arpa .
+.Ql local ,
+.Ql localhost ,
+.Ql onion ,
+.Ql invalid
+and the rest of
+.Ql arpa
+are refused.
+.It Va hosts
+Fixed names for devices without Bok, at most 64, each with 1 to 8 addresses.
+A name without a dot belongs into the zone, so
+.Ql printer
+and
+.Ql printer.bok
+are the same.
+All others must end with the zone.
+A fixed name takes precedence over a certificate with this name.
+A lighthouse does not hand out its fixed names.
+They belong into the configuration for phones, to which
+.Ql bok invite -settings
+copies them.
+.El
+.Pp
+The name of a node is the one in its certificate.
+It should consist of one part and the zone, as in
+.Ql nas.bok .
+A name without a dot counts as if the zone followed.
+Nodes with other names have none on phones.
+.Pp
+If two certificates with the same name have no address in common, neither is answered.
+A certificate counts for this rule until it has been expired for 30 days, or until its fingerprint is
+in
+.Va pki.blocklist
+of the lighthouse.
+.Ql bok ctl bok-names
+shows the state of all names, see
+.Xr bok 1 .
+.Pp
+All options take effect with a reload.
+If the section is wrong, Bok does not start, and a reload fails and leaves the previous settings of
+the section in force.
 .Ss The key file
 The key file contains one to four network keys, one on each line, as printed by
 .Ql bok keygen :
@@ -117,8 +196,10 @@ The owner should be root, the group
 .Sy bok ,
 and the mode 0640.
 .Ss Nebula's sections
-Everything outside the section
+Everything outside the sections
 .Va bok
+and
+.Va bok_names
 is described in the Nebula documentation.
 A node needs at least these sections:
 .Bl -tag -width Ds
@@ -231,8 +312,10 @@ Files in home directories are not accessible.
 Sockets of
 .Va local_api
 belong into
-.Pa /run/bok ,
-the only directory the service can write to.
+.Pa /run/bok .
+The service can write only to this directory and to
+.Pa /var/lib/bok ,
+where a lighthouse stores the names of all nodes.
 .It
 .Va local_api.control.group
 only works with a group to which the service belongs.

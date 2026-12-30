@@ -27,6 +27,12 @@ firewall:
   inbound:
     - {proto: icmp, host: any}
 
+# A lighthouse collects the certificates of all nodes and hands them out, so that phones can find
+# them by name. Every member of the network can therefore read the names, addresses and groups of
+# all nodes. Remove the marks to switch it off.
+#bok_names:
+#  enabled: false
+
 bok:
   key_file: /etc/bok/keys
   # All addresses under which other nodes reach this one, also private ones and the

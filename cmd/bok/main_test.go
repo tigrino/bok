@@ -434,6 +434,7 @@ func TestWarnings(t *testing.T) {
 		send   = `listen.send_recv_error is not \"always\", recovery after a crash takes longer`
 		accept = `listen.accept_recv_error is not \"always\", recovery after a crash takes longer`
 		names  = "static_host_map contains host names, their DNS queries are not disguised"
+		zone   = "bok_names.zone: names in lab are never looked up on the Internet"
 	)
 	n := newTestNode(t)
 	n.writeKeys(1)
@@ -452,6 +453,8 @@ func TestWarnings(t *testing.T) {
 		"false":                     {listen: "port: 1, send_recv_error: false, accept_recv_error: 'no'", want: []string{send, accept}},
 		"static addresses":          {listen: "port: 1", others: `static_host_map: {10.20.30.2: ["203.0.113.10:4000", "[2001:db8::10]:4000"], 10.20.30.3: "203.0.113.11:4000"}`},
 		"static name":               {listen: "port: 1", others: `static_host_map: {10.20.30.2: ["203.0.113.10:4000", "localhost:4000"]}`, want: []string{names}},
+		"zone":                      {listen: "port: 4242", others: "bok_names: {zone: lab, enabled: false}", want: []string{port, zone}},
+		"own zone":                  {listen: "port: 1", others: "bok_names: {zone: bok.example.com, hosts: {printer: 192.0.2.10}}"},
 		"like always":               {listen: "port: 1, send_recv_error: true, accept_recv_error: other"},
 	} {
 		t.Run(name, func(t *testing.T) {
