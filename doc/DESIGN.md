@@ -3432,7 +3432,7 @@ type Result struct {
 	Name  string       // Known, for a reverse name
 	Zone  string       // for the SOA record, "" means the root
 	IsZone bool        // the name is the zone itself
-	Retry bool         // Unknown or Foreign, but a newer list could contain the name
+	Retry bool         // Unknown, but a newer list could contain the name
 	Empty bool         // no list at all, so Unknown is not certain
 }
 
@@ -3678,8 +3678,8 @@ first row that fits applies:
 |---|---|---|
 | is no DNS name | none | `characters` |
 | its first label is `localhost`, `wpad` or `isatap` | none | `reserved` |
-| has one label | N.S and N | |
-| ends in `.S`, with one label in front of it | N, and this label alone | |
+| ends in `.S`, with one label in front of it | N | |
+| has one label | N.S | |
 | everything else | none | `dots` |
 
 N.S never has more than 253 characters, because a zone has at most 189. A certificate named
@@ -3687,8 +3687,7 @@ N.S never has more than 253 characters, because a zone has at most 189. A certif
 
 **Step 4, result for a name**
 
-1. A fixed name counts alone. If it has exactly one label in front of the zone, this label alone is
-   a fixed name as well.
+1. A fixed name counts alone.
 2. Otherwise take the newest *valid* certificate with this name. Without one, the name does not
    exist.
 3. If another certificate with this name, valid or past, has no address in common with it, the name
@@ -3700,7 +3699,7 @@ N.S never has more than 253 characters, because a zone has at most 189. A certif
 |---|---|
 | renewal with the same address, both valid | the new one, the old one is replaced |
 | `backup` was dismantled, its address now belongs to the newer `guest` | `backup.bok` does not exist, the reverse lookup returns `guest.bok` |
-| NAS 10.20.30.5, and a phone 10.20.30.7 with the same name | ambiguous, whichever is newer. `nas.bok` is `Unknown`, `nas` is `Foreign` |
+| NAS 10.20.30.5, and a phone 10.20.30.7 with the same name | ambiguous, whichever is newer. `nas.bok` is `Unknown` |
 | the same, the certificate of the NAS expired 29 days ago | ambiguous |
 | the same, 31 days ago | the phone |
 | `nas` got a new certificate for another address | ambiguous, until the old one is blocked or has been expired for 30 days |
@@ -3717,14 +3716,13 @@ its end. The first row that fits applies:
 | exists by step 4 | `Known` |
 | is the zone or lies below it | `Unknown` |
 | is X.D, where D is one of `search` and X is the zone or lies below it | `Unknown` |
-| everything else, also an unknown bare name | `Foreign` |
+| everything else, also every name without a dot, known or not | `Foreign` |
 
 - `Zone` is the zone if the name is the zone or lies below it, otherwise "". This applies to `Known`
   as well.
 - `search` are the search domains of section 15.11 without the zone.
-- `Retry` is true if the result is not `Known` and `Answered` could return this name for some
-  certificate: exactly one label in front of the zone, or one label alone that is not the zone. The
-  label must be a valid one and none of the reserved ones.
+- `Retry` is true if the result is `Unknown` and `Answered` could return this name for some
+  certificate: exactly one label in front of the zone, a valid one and none of the reserved ones.
 - `Empty` is true if the phone has not even an old list of a lighthouse. An empty list counts as a
   list.
 
@@ -3739,12 +3737,11 @@ owns it by step 2. The result is the first name of this entry.
 
 **Hosts** returns the fixed names, then the certificates, each sorted by the first name, those
 without a name last by the name in the certificate and the fingerprint. `Names` contains only names
-that lead to this entry by step 4, first the one in the zone, then the bare one. `Addrs` are those
-of step 1. Left out are certificates that are neither valid nor past, and those with an address that
-belongs by step 2 to another certificate with the same name in the certificate (case ignored).
-`Problem` is the first that applies: `expired` for a past one, `address`, `replaced`, that of step
-3, `ambiguous`, `replaced` once more if its names lead to another entry, for example a fixed name,
-or "".
+that lead to this entry by step 4, so it has at most one element. `Addrs` are those of step 1. Left
+out are certificates that are neither valid nor past, and those with an address that belongs by step
+2 to another certificate with the same name in the certificate (case ignored). `Problem` is the
+first that applies: `expired` for a past one, `address`, `replaced`, that of step 3, `ambiguous`,
+`replaced` once more if its names lead to another entry, for example a fixed name, or "".
 
 **Collisions** returns the certificates in `known` that are not expired longer than `Grace`, share
 an answered name with the new one, and have no address in common with it.
@@ -4029,9 +4026,7 @@ answer section.
 | `Foreign`, otherwise | to the app |
 
 - **Refresh.** The first four rows of the table call nothing. After them, every `Known` and every
-  `Unknown` without `Retry` calls `Refresh(false)`, and a `Foreign` with `Retry`, an unknown bare
-  name, calls `Refresh(true)`. None of these waits: the channel is ignored, and the query takes its
-  way at once. `Foreign` without `Retry` calls nothing.
+  `Unknown` without `Retry` calls `Refresh(false)` and does not wait. `Foreign` calls nothing.
 - **Unknown with `Retry`.** Call `Refresh(true)`. If it returns a channel, wait for it and ask the
   table again, and repeat this until the name is `Known` or the result is nil. At most 32 queries
   wait, a further one does not.
@@ -4108,7 +4103,7 @@ starts the node again.
 
 ```json
 "names": {"zones": ["bok"], "servers": ["10.20.30.1"], "search_domains": ["bok"],
-          "hosts": [{"names": ["printer.bok", "printer"], "addrs": ["192.0.2.10"]}]}
+          "hosts": [{"names": ["printer.bok"], "addrs": ["192.0.2.10"]}]}
 ```
 
 - `zones` always has exactly one entry, the zone. It is the ending of the network for texts.
@@ -4132,8 +4127,8 @@ The field `certificate` of `bok_check` also gets `fingerprint`, in the form of `
   "node": "77aa...",
   "zones": ["bok"],
   "hosts": [
-    {"names": ["printer.bok", "printer"], "certificate": null, "fingerprint": null, "addrs": ["192.0.2.10"], "expires": null, "problem": null, "connected": null},
-    {"names": ["nas.bok", "nas"], "certificate": "nas", "fingerprint": "1cd9...", "addrs": ["10.20.30.5"], "expires": "2027-12-01T00:00:00Z", "problem": null, "connected": true},
+    {"names": ["printer.bok"], "certificate": null, "fingerprint": null, "addrs": ["192.0.2.10"], "expires": null, "problem": null, "connected": null},
+    {"names": ["nas.bok"], "certificate": "nas.bok", "fingerprint": "1cd9...", "addrs": ["10.20.30.5"], "expires": "2027-12-01T00:00:00Z", "problem": null, "connected": true},
     {"names": [], "certificate": "desk.lab", "fingerprint": "5f0e...", "addrs": ["10.20.30.8"], "expires": "2027-12-01T00:00:00Z", "problem": "dots", "connected": false}
   ],
   "lighthouses": [{"addr": "10.20.30.1", "state": "current", "certificates": 2}],
@@ -4221,14 +4216,14 @@ its end, the node continues, and foreign names get SERVFAIL.
   with nothing after an error or 10 seconds
 - *Android 10 and newer:* `DnsResolver.rawQuery`. *Android 8 and 9:* `Network.getAllByName`, which
   knows only A and AAAA. Other types get an answer without content there
-- an unknown bare name such as `printer`, and names below `.local`: `Network.getAllByName` of the
+- a name without a dot such as `printer`, and names below `.local`: `Network.getAllByName` of the
   network below on all versions, because `rawQuery` does not try its search domains. A and AAAA
   only, as above (not tested yet). The question in the answer must be the one of the query in any
   case
 - with a fixed provider for Private DNS: set no DNS server and no search domain, start with -1, and
   say that names do not work
 - **open a host from the list only while the node runs with lookups, only if the browser that would
-  open it uses the VPN, and always by its name in the zone,** never by the bare one. The user can
+  open it uses the VPN, and always by its complete name in the zone.** The user can
   leave apps out of the VPN. Otherwise show the list without links and say why. `nas.bok` would go
   to a foreign DNS server, and its answer could lead to a forged page
 - for a new start, create the new tun device before the old one is closed
@@ -4260,7 +4255,7 @@ first.
 
 ```
 # 1. certificate of the node with the network behind it
-bok-cert sign -name nas -networks 10.20.30.5/24 -unsafe-networks 192.0.2.0/24
+bok-cert sign -name nas.bok -networks 10.20.30.5/24 -unsafe-networks 192.0.2.0/24
 
 # 2. config.yml of the node, in the section firewall. Without local_cidr a rule covers only the
 #    node itself. The node also has to forward packets (net.ipv4.ip_forward), and the printer
@@ -4355,13 +4350,13 @@ In isolated networks, with real programs:
   with the options of the package.
 - Lighthouse 1.0.0, phone 1.1.0 and the reverse, one lighthouse of each version, settings with
   `bok_names` for program and library 1.0.0.
-- Phone with a real tun device: `getaddrinfo` for known, unknown and foreign names, and for known
-  and unknown bare ones, reverse lookup, 8192 bytes with MTU 1300, both IP versions, port 853 and
-  TCP 53. The capture on the lighthouse contains no query.
-- No name in the zone, no known bare name and no reverse name of the VPN appears on the socket to
-  the app, also without a list, with silent lighthouses, and with names such as `x.BOK.`. An unknown
-  bare name, an ambiguous one, `nas` without a list, and `desk.lab` with a certificate of this name
-  appear there at once, without a wait.
+- Phone with a real tun device: `getaddrinfo` for known, unknown and foreign names, and for names
+  without a dot with the zone as search domain, reverse lookup, 8192 bytes with MTU 1300, both IP
+  versions, port 853 and TCP 53. The capture on the lighthouse contains no query.
+- No name in the zone and no reverse name of the VPN appears on the socket to the app, also without
+  a list, with silent lighthouses, and with names such as `x.BOK.`. `nas` with a certificate `nas`
+  or `nas.bok`, and `desk.lab` with a certificate of this name, appear there at once, without a
+  wait.
 - Times: with one silent lighthouse that never answered, an unknown name after the first round gets
   its answer within 0.5 seconds. With one that has answered before, `x.bok` and its repetitions take
   at most 2.5 seconds together, and `x` reaches the app without a wait. A new host is known at the

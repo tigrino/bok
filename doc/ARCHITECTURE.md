@@ -981,13 +981,14 @@ key is replaced. Both directions can also be combined.
 
 ### 7.5 Names of hosts
 
-**Goal.** The user of a phone types `nas` or `nas.bok` and reaches the host `nas` of the VPN. The
-phone holds the list of known names itself. It fetches the list from the lighthouses and keeps it,
-so names also work when no lighthouse answers. The administrator needs no setting for this, and
-nodes with 1.0.0 can stay in the network.
+**Goal.** The user of a phone types `nas.bok` and reaches this host of the VPN. The phone holds the
+list of known names itself. It fetches the list from the lighthouses and keeps it, so names also
+work when no lighthouse answers. The administrator needs no setting for this, and nodes with 1.0.0
+can stay in the network.
 
-**The rule.** Bok resolves the names it knows and the names in its zone, `.bok` by default.
-Everything else goes to the general resolution of the phone.
+**The rule.** Bok resolves the names in its zone, `.bok` by default. Everything else, also every
+name without a dot, goes to the general resolution of the phone. Nodes are registered with their
+complete name, `nas.bok`, in the certificate.
 
 **Decided by the owner on 2026-12-30:** this rule, one zone for each network with the default
 `.bok`, the list on the phone, fetched from the lighthouses, fixed names for devices without Bok, no
@@ -1005,9 +1006,9 @@ all nodes, enabled by default.
    |      firewall                            |            Private DNS setting of the user
 ```
 
-**When names stay inside.** Names in the zone, known bare names and addresses of the VPN do not
-leave the phone, names in the zone also not if they are unknown, *while the node runs with lookups*
-and the program asks Android's resolver. They can go outside
+**When names stay inside.** Names in the zone, also unknown ones, and addresses of the VPN do not
+leave the phone *while the node runs with lookups* and the program asks Android's resolver. They can
+go outside
 
 - while the VPN is off, starts or starts again
 - all the time if the user has set a fixed provider for Private DNS. Android can then resolve no
@@ -1032,23 +1033,23 @@ not hand them out, because the phone could not check them. DESIGN 15.13 has a co
 
 | Name in the certificate | Answered as |
 |---|---|
-| `nas` | `nas.bok` and `nas` |
-| `nas.bok` | the same |
+| `nas.bok` | `nas.bok` |
+| `nas`, for networks that already use such names | `nas.bok` |
 | `desk.lab`, `google.com`, `google.com.bok` | not at all, the app shows the host without a name |
 | `Living room`, names with letters outside ASCII | the same |
 
 - **The zone belongs to Bok completely.** Everything inside of it is answered by the phone. Outside
-  of it only known bare names and addresses of the VPN are. So no certificate can take over a public
-  name with a dot, and `desk.lab` goes to the general resolution. The zone is a setting and may have
-  several labels, such as `bok.example.com`. It comes from the administrator and is signed.
-- **Why `google.com.bok` is refused.** Bare names need a search domain. Android then also tries
+  of it only addresses of the VPN are. So no certificate can take over a public name, and `desk.lab`
+  goes to the general resolution. The zone is a setting and may have several labels, such as
+  `bok.example.com`. It comes from the administrator and is signed.
+- **Why `google.com.bok` is refused.** The zone is set as search domain. Android then also tries
   `google.com.bok` when the lookup of `google.com` fails. An attacker who disturbs DNS in a WLAN and
-  has a node with this name would get the visitors of the real site. The zone is the search domain.
-  A name from a certificate therefore has exactly one label in front of it.
-- **Bare names.** `nas` is answered from the list if it is known. An unknown one such as `printer`
-  is asked as `printer.bok` first, which does not exist, and then goes to the general resolution. So
-  a device at home can still be found by its name, if the app looks it up as Android would without
-  the VPN.
+  has a node with this name would get the visitors of the real site. A name from a certificate
+  therefore has exactly one label in front of it.
+- **Names without a dot** are not registered and not answered. Because of the search domain, Android
+  itself asks for `nas.bok` when somebody types `nas`. For `printer` it learns that `printer.bok`
+  does not exist, and then asks for `printer`, which goes to the general resolution. So a device at
+  home can still be found by its name, if the app looks it up as Android would without the VPN.
 
 **Two certificates for the same thing**
 
@@ -1065,7 +1066,7 @@ not hand them out, because the phone could not check them. DESIGN 15.13 has a co
   should be blocked in any case, since its key would still be accepted. Until then a fixed name
   helps.
 - `bok invite` and `bok enroll` warn before they sign a name that would collide with a known one,
-  comparing the answered names. So `NAS` and `nas.bok` count as `nas`.
+  comparing the answered names. So `NAS` and `nas` count as `nas.bok`.
 
 **How a phone asks a lighthouse.** Nebula's firewall drops a packet of another node before it
 reaches the tun device. These ways were compared:
@@ -1108,9 +1109,8 @@ library takes the packets to its port 53 out of the stream, so they never reach 
   of the buffer in Android's resolver. TCP to port 53 and everything to port 853 is refused at once.
 - **An unknown name in the zone** makes the library renew the list, at most every 30 seconds. The
   query waits for it at most 2 seconds, and after the first round not for lighthouses that have
-  never answered. An unknown bare name also renews the list, but goes to the app at once. A host
-  that is new in the network can therefore be unknown for up to 40 seconds after it has contacted a
-  lighthouse.
+  never answered. A host that is new in the network can therefore be unknown for up to 40 seconds
+  after it has contacted a lighthouse.
 - **No timer runs** while nothing is looked up. The list is renewed at the start, and when it is
   used and older than an hour.
 - **Without lookups** the list is still fetched, and the app can show it. The library does not
@@ -1121,19 +1121,19 @@ library takes the packets to its port 53 out of the stream, so they never reach 
 | Choice | Rejected | Reason |
 |---|---|---|
 | Certificates as the list | Names signed by the CA key | A signature for every new host, so the CA key would be in use all the time |
-| Search domain and exact bare name | One of the two | The first serves Android's resolver, the second programs with a resolver of their own |
+| Zone as search domain | No search domain | Android would ask for `nas` outside at once |
 | One zone | Several zones, or every ending that is not public | Nobody needs a second one. The list of public endings changes, and a node could then own a name that becomes public later |
-| Unknown bare names go outside | They stay inside | Decision of the owner. Names of devices at home can still be looked up |
+| Names without a dot are left to the general resolution | Answered from the list, or kept inside if unknown | Decision of the owner. Names of devices at home can still be looked up |
 | DNS address of a lighthouse | An address of its own, or that of the phone | The first needs a route and can collide with a network of the user. Linux delivers the second locally |
 | Section `bok_names` | Options in the section `bok` | 1.0.0 refuses unknown options there and would not start |
 | One function for the list of hosts, with or without a node | Only on a running node | The app shows the hosts before it connects |
 
 **What it does not protect against**
 
-- *A foreign network that answers bare names.* A bare name that the phone does not know goes to the
-  DNS server of the network below. This includes `nas` as long as the phone has no list, and while
-  the name is ambiguous. That server learns the name and can answer with an address of its own.
-  `nas.bok` never goes there while the node runs with lookups.
+- *A foreign network that answers names without a dot.* If `nas.bok` is not known, because the phone
+  has no list yet or the name is ambiguous, Android goes on with `nas`, and this goes to the DNS
+  server of the network below. That server learns the name and can answer with an address of its
+  own. `nas.bok` never goes there while the node runs with lookups.
 - *Hacked lighthouse.* It can leave out names, and show a certificate that was blocked later but is
   still valid, because the block list of a phone comes with its settings. If it leaves out the
   certificate of the NAS and the administrator has signed the same name for somebody else, the name
@@ -1469,8 +1469,9 @@ Taken on 2026-12-29, unless another date is given:
 24. **Certificates must be renewed automatically**, on phones and computers. Required by the
     owner on 2026-12-30. The solution is open, see section 7.4.
 25. **Bok provides the names of hosts on phones** (section 7.5). Decided by the owner on 2026-12-30:
-    the phone holds the list and answers the names it knows and those in the zone. Everything else,
-    also an unknown name without a dot, goes to the general resolution of the phone.
+    the phone holds the list and answers the names in the zone. Everything else, also every name
+    without a dot, goes to the general resolution of the phone. Nodes are registered with their
+    complete name, such as `nas.bok`.
 26. **The zone is `.bok`** by default, a network can set another one. Decided by the owner on
     2026-12-30.
 27. **Every member of a network can read the list** with names, addresses and groups of all nodes.
