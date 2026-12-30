@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -12,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	mathrand "math/rand/v2"
 	"net/netip"
 	"os"
@@ -22,6 +24,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -773,7 +776,8 @@ func TestEnrollMarkedPaste(t *testing.T) {
 	if code := s.wait(); code != 0 || !o.exists("reply") {
 		t.Errorf("exit code %d", code)
 	}
-	if text := s.text.String(); !strings.HasSuffix(text, "\x1b[?2004l") || strings.Contains(text, passphrase) {
+	s.await(pasteOff)
+	if text := s.text.String(); !strings.HasSuffix(text, pasteOff) || strings.Contains(text, passphrase) {
 		t.Error("the mode is still switched on, or the passphrase is visible")
 	}
 
@@ -794,6 +798,259 @@ func TestEnrollMarkedPaste(t *testing.T) {
 	if code := s.wait(); code != 1 || strings.Contains(s.text.String(), secret) {
 		t.Errorf("exit code %d, or the code was accepted", code)
 	}
+}
+
+// TestEnrollHiddenMark: pasted text can contain characters that delete others, and text that
+// looks like the second mark.
+func TestEnrollHiddenMark(t *testing.T) {
+	t.Parallel()
+	o := newOffice(t, nil)
+	const passphrase = "a passphrase of the test"
+	o.write("ca.key", string(must[[]byte](t)(cert.EncryptAndMarshalSigningPrivateKey(cert.Curve_CURVE25519, o.caKey,
+		[]byte(passphrase), cert.NewArgon2Parameters(64, 1, 1)))))
+	const question, secret, refused = "Code on the phone: ", "Passphrase of the CA key: ", "There was more input behind this line"
+	for name, start := range map[string]string{
+		"DEL":            pasteBegins + strings.Repeat("\x7f", 6),
+		"backspace":      pasteBegins + strings.Repeat("\b", 6),
+		"Ctrl-U":         pasteBegins + "\x15",
+		"Ctrl-W":         pasteBegins + "\x17",
+		"Ctrl-V":         "\x16" + pasteBegins,
+		"false end":      pasteBegins + "x" + pasteEnd + "\x7f\x7f",
+		"false end, DEL": pasteBegins + pasteEnd + strings.Repeat("\x7f", 12),
+		"only the end":   pasteEnd,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := o.onTerminal("", "-networks", "10.99.0.7/24", "-template", "phone.yml", "-out", strings.ReplaceAll(name, " ", "-"), "request.txt")
+			s.await(question)
+			s.write(start + o.phone.Check + "\n")
+			s.await(refused)
+			if strings.Contains(s.text.String(), o.phone.Check) {
+				t.Error("the pasted text is shown")
+			}
+			s.answer(question, o.phone.Check)
+			s.await(secret)
+			s.write(start + passphrase + "\n")
+			s.await(refused)
+			s.answer(secret, "")
+			s.answer(secret, "")
+			if code := s.wait(); code != 1 {
+				t.Errorf("exit code %d", code)
+			}
+			if files := must[[]string](t)(filepath.Glob(filepath.Join(o.dir, strings.ReplaceAll(name, " ", "-")+"*"))); len(files) > 0 {
+				t.Errorf("files %v", files)
+			}
+		})
+	}
+	// The false second mark ends the line, and the code follows after a pause.
+	s := o.onTerminal("", with("request.txt")...)
+	s.await(question)
+	s.write(pasteBegins + "x" + pasteEnd + "\n")
+	time.Sleep(700 * time.Millisecond)
+	s.write(o.phone.Check + "\n")
+	time.Sleep(700 * time.Millisecond)
+	s.write(pasteEnd)
+	s.await(refused)
+	s.answer(question, "")
+	if code := s.wait(); code != 1 || strings.Contains(s.text.String(), secret) {
+		t.Errorf("exit code %d, or the code was accepted", code)
+	}
+}
+
+// TestEnrollCorrections: somebody at the telephone makes mistakes.
+func TestEnrollCorrections(t *testing.T) {
+	t.Parallel()
+	o := newOffice(t, nil)
+	const passphrase = "p\u00e4ss \u96fb\tx"
+	o.write("ca.key", string(must[[]byte](t)(cert.EncryptAndMarshalSigningPrivateKey(cert.Curve_CURVE25519, o.caKey,
+		[]byte(passphrase), cert.NewArgon2Parameters(64, 1, 1)))))
+	s := o.onTerminal("", with("request.txt")...)
+	s.await("Code on the phone: ")
+	code := o.phone.Check
+	for _, keys := range []string{"\x7f", "ab\u00e9", "\x15", code[:9], "xy", "\x7f", "\b", "\u96fb", "\x7f", "\x01", code[9:], "\n"} {
+		s.write(keys)
+		time.Sleep(10 * time.Millisecond)
+	}
+	s.await("ab?\b \b\b \b\b \b" + code[:9] + "xy\b \b\b \b?\b \b" + code[9:] + "\r\n")
+	s.await("Passphrase of the CA key: ")
+	for _, keys := range []string{"abc\x15", "p\u00e4", "ss \u96fb\u96fb", "\x7f", "\tx", "\r"} {
+		s.write(keys)
+		time.Sleep(10 * time.Millisecond)
+	}
+	if code := s.wait(); code != 0 || !o.exists("reply") {
+		t.Errorf("exit code %d", code)
+	}
+	s.await(pasteOff)
+	if _, shown, _ := strings.Cut(s.text.String(), "Passphrase of the CA key: "); shown != "\r\n"+pasteOff {
+		t.Errorf("shown %q", shown)
+	}
+}
+
+// TestEnrollMarkedInterrupt: Ctrl-C inside of a marked paste, and a long pause behind it.
+func TestEnrollMarkedInterrupt(t *testing.T) {
+	t.Parallel()
+	o := newOffice(t, nil)
+	for name, c := range map[string]struct {
+		text string
+		send syscall.Signal
+	}{
+		"Ctrl-C":          {pasteBegins + "\x03\n", 0},
+		"Ctrl-C at first": {pasteBegins + "x\x03", 0},
+		"signal":          {pasteBegins + "x\n", syscall.SIGTERM},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := o.onTerminal("", with("request.txt")...)
+			s.await("Code on the phone: ")
+			s.write(c.text)
+			if c.send != 0 {
+				time.Sleep(200 * time.Millisecond)
+				s.cmd.Process.Signal(c.send)
+			}
+			time.Sleep(1200 * time.Millisecond)
+			s.write("touch marker\n")
+			time.Sleep(1200 * time.Millisecond)
+			select {
+			case <-s.done:
+				t.Error("the program has ended before the end of the paste")
+			default:
+			}
+			s.write("touch marker\n" + pasteEnd)
+			if code := s.wait(); code != 1 || o.exists("reply") {
+				t.Errorf("exit code %d", code)
+			}
+		})
+	}
+}
+
+// TestEnrollSignals: at any time, a signal leaves no files and exit code 1, or both files
+// and exit code 0.
+func TestEnrollSignals(t *testing.T) {
+	t.Parallel()
+	o := newOffice(t, nil)
+	const passphrase = "a passphrase of the test"
+	o.write("open.key", o.read("ca.key"))
+	// Some 20 ms, as long as the rest of the work.
+	o.write("ca.key", string(must[[]byte](t)(cert.EncryptAndMarshalSigningPrivateKey(cert.Curve_CURVE25519, o.caKey,
+		[]byte(passphrase), cert.NewArgon2Parameters(16<<10, 1, 1)))))
+	var mu sync.Mutex
+	outcomes := map[string]int{}
+	check := func(t *testing.T, kind, name string, code int) {
+		t.Helper()
+		files := must[[]string](t)(filepath.Glob(filepath.Join(o.dir, name+"*")))
+		mu.Lock()
+		outcomes[fmt.Sprintf("%s, exit code %d", kind, code)]++
+		mu.Unlock()
+		switch {
+		case code == 1 && len(files) == 0:
+		case code == 0 && len(files) == 2:
+			var library libbok.Library
+			if result := library.EnrollOpen(o.phone.State, o.read(name), pemOf(t, o.ca)); strings.HasPrefix(result, `{"code"`) {
+				t.Errorf("the reply is not complete: %s", result)
+			}
+			o.certificate(o.read(name + ".crt"))
+		default:
+			t.Errorf("%s: exit code %d, files %v", kind, code, files)
+		}
+		for _, file := range files {
+			os.Remove(file)
+		}
+	}
+	random := func(limit time.Duration) time.Duration { return time.Duration(mathrand.Int64N(int64(limit))) }
+	kinds := []syscall.Signal{syscall.SIGTERM, syscall.SIGINT, syscall.SIGQUIT}
+
+	var wg sync.WaitGroup
+	for worker := range 8 {
+		wg.Go(func() {
+			// Without a terminal, from the summary on.
+			for i := range 25 {
+				name := fmt.Sprintf("out-%d-%d", worker, i)
+				cmd := o.command("-networks", "10.99.0.7/24", "-template", "phone.yml", "-out", name, "-ca-key", "open.key",
+					"-name", "phone", "-check", o.phone.Check, "request.txt")
+				output := must[io.ReadCloser](t)(cmd.StderrPipe())
+				if err := cmd.Start(); err != nil {
+					t.Error(err)
+					return
+				}
+				lines := bufio.NewReader(output)
+				lines.ReadString('\n')
+				go io.Copy(io.Discard, lines)
+				time.Sleep(random(12 * time.Millisecond))
+				cmd.Process.Signal(kinds[i%len(kinds)])
+				if i%2 == 0 {
+					cmd.Process.Signal(kinds[(i+1)%len(kinds)])
+				}
+				cmd.Wait()
+				check(t, "no terminal", name, cmd.ProcessState.ExitCode())
+			}
+			// Around the passphrase, also with the key Ctrl-C.
+			for i := range 4 {
+				name := fmt.Sprintf("tty-%d-%d", worker, i)
+				s := o.onTerminal("", "-networks", "10.99.0.7/24", "-template", "phone.yml", "-out", name, "request.txt")
+				s.answer("Code on the phone: ", o.phone.Check)
+				s.answer("Passphrase of the CA key: ", passphrase)
+				// The program first waits for more input, 100 ms.
+				time.Sleep(80*time.Millisecond + random(80*time.Millisecond))
+				if i%2 == 0 {
+					s.write("\x03")
+				} else {
+					s.cmd.Process.Signal(syscall.SIGTERM)
+				}
+				check(t, "terminal", name, s.wait())
+			}
+		})
+	}
+	wg.Wait()
+	t.Logf("%v", outcomes)
+	for _, kind := range []string{"no terminal, exit code 0", "no terminal, exit code 1", "terminal, exit code 0", "terminal, exit code 1"} {
+		if outcomes[kind] == 0 {
+			t.Logf("never: %s", kind)
+		}
+	}
+}
+
+func TestBeginWriting(t *testing.T) {
+	s := &signals{}
+	s.check()
+	s.beginWriting()
+	if s.end() {
+		t.Error("a signal ends the program while it writes")
+	}
+	s.check()
+
+	// The other way round, neither function returns.
+	s = &signals{}
+	if !s.end() {
+		t.Error("a signal does not end the program")
+	}
+	returned := make(chan string, 2)
+	go func() { s.check(); returned <- "check" }()
+	go func() { s.beginWriting(); returned <- "beginWriting" }()
+	select {
+	case name := <-returned:
+		t.Errorf("%s has returned", name)
+	case <-time.After(50 * time.Millisecond):
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.writing {
+		t.Error("writing after a signal")
+	}
+}
+
+// TestEnrollBrokenPipe: the reply is written although nobody reads the output.
+func TestEnrollBrokenPipe(t *testing.T) {
+	o := newOffice(t, nil)
+	cmd := o.command(with("-name", "phone", "-check", o.phone.Check, "request.txt")...)
+	output := must[io.ReadCloser](t)(cmd.StdoutPipe())
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	output.Close()
+	if err := cmd.Wait(); err != nil {
+		t.Error(err)
+	}
+	o.open("")
 }
 
 func TestEnrollRestoresTerminal(t *testing.T) {
@@ -817,11 +1074,25 @@ func TestEnrollRestoresTerminal(t *testing.T) {
 			t.Errorf("%s: other settings", name)
 		}
 	}
+	// A terminal that does not turn the key Enter into a line feed.
+	master, slave := openPty(t)
+	unusual := *must[*unix.Termios](t)(unix.IoctlGetTermios(int(slave.Fd()), unix.TCGETS))
+	unusual.Iflag &^= unix.ICRNL
+	if err := unix.IoctlSetTermios(int(slave.Fd()), unix.TCSETS, &unusual); err != nil {
+		t.Fatal(err)
+	}
+	s := startOnTerminal(t, master, slave, o.command(with("request.txt")...))
+	s.await("Code on the phone: ")
+	s.write("\r")
+	if code := s.wait(); code != 1 || s.stderr.String() != "bok: no code, nothing was signed\n" {
+		t.Errorf("exit code %d", code)
+	}
+
 	// A terminal that knows no sequences.
 	cmd := o.command(with("request.txt")...)
 	cmd.Env = append(cmd.Env, "TERM=dumb")
-	master, slave := openPty(t)
-	s := startOnTerminal(t, master, slave, cmd)
+	master, slave = openPty(t)
+	s = startOnTerminal(t, master, slave, cmd)
 	s.answer("Code on the phone: ", "")
 	s.wait()
 	if strings.Contains(s.text.String(), "\x1b") {

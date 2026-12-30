@@ -185,7 +185,7 @@ func (e *enrolment) decryptCAKey() ([]byte, error) {
 		if attempt > 0 {
 			e.terminal.print(problem)
 		}
-		passphrase, pasted, err := e.terminal.askSecret("Passphrase of the CA key: ")
+		passphrase, pasted, err := e.terminal.ask("Passphrase of the CA key: ", true)
 		if err != nil {
 			return nil, err
 		}

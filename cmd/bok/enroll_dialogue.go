@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -227,7 +228,7 @@ func (e *enrolment) compareCode() error {
 		return err
 	}
 	for range maxAttempts {
-		answer, pasted, err := e.terminal.ask("Code on the phone: ")
+		answer, pasted, err := e.terminal.ask("Code on the phone: ", false)
 		if err != nil {
 			return err
 		}
@@ -235,9 +236,9 @@ func (e *enrolment) compareCode() error {
 		case pasted:
 			// A pasted message could begin with the code of an attacker.
 			e.terminal.print(pastedText + "Type the code.\n")
-		case strings.TrimSpace(answer) == "":
+		case len(bytes.TrimSpace(answer)) == 0:
 			return errors.New("no code, nothing was signed")
-		case enroll.SameCheck(expected, answer):
+		case enroll.SameCheck(expected, string(answer)):
 			return nil
 		default:
 			e.terminal.print("This is not the code of the request.\n")

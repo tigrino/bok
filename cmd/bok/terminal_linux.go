@@ -6,10 +6,9 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/signal"
-	"strings"
-	"sync/atomic"
+	"sync"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
@@ -23,11 +22,17 @@ type terminal struct {
 	fd    int
 	file  *os.File
 	state unix.Termios // as it was at the beginning
-	ended atomic.Bool  // a signal ends the program
+
+	// Only one goroutine at a time reads from the terminal. After a signal, the one that
+	// waits for input gives up, and the one for signals takes over with all that is known
+	// about the input.
+	mu     sync.Mutex
+	wake   int  // becomes readable after a signal
+	ending bool // the goroutine for signals has taken over
 
 	// Pasted text is between two marks, if the terminal supports it.
-	pasting bool   // the second mark has not arrived yet
-	tail    []byte // the end of the last input, because a mark can arrive in two parts
+	marked bool   // there was a mark since the last silence
+	tail   []byte // the end of the last input, because a mark can arrive in two parts
 }
 
 const (
@@ -37,13 +42,17 @@ const (
 
 // Pauses in the input after which nothing more is expected.
 const (
+	forever     = -1
 	answerPause = 100 * time.Millisecond // behind an answer, where a person waits
 	silence     = 500 * time.Millisecond // before a question, and before the shell reads again
-	pastePause  = 2 * time.Second        // before the second mark
+	pastePause  = 2 * time.Second        // after a mark, also the second one, which pasted text can imitate
 )
 
 // maxDiscard is how long input may arrive until the user is told what the program waits for.
 const maxDiscard = 5 * time.Second
+
+// errSignal means that a signal ends the program.
+var errSignal = errors.New("interrupted by a signal")
 
 // openTerminal returns nil if the process has no terminal.
 func openTerminal() *terminal {
@@ -56,21 +65,27 @@ func openTerminal() *terminal {
 		unix.Close(fd)
 		return nil
 	}
-	t := &terminal{fd: fd, file: os.NewFile(uintptr(fd), "terminal"), state: *state}
+	wake, err := unix.Eventfd(0, unix.EFD_CLOEXEC)
+	if err != nil {
+		unix.Close(fd)
+		return nil
+	}
+	return &terminal{fd: fd, file: os.NewFile(uintptr(fd), "terminal"), state: *state, wake: wake}
+}
 
-	// These keys would end or stop the program in the middle of a pasted text, and the rest
-	// would go to the shell.
-	signal.Ignore(unix.SIGTSTP)
-	ended := make(chan os.Signal, 1)
-	signal.Notify(ended, unix.SIGINT, unix.SIGQUIT, unix.SIGTERM, unix.SIGHUP)
-	go func() {
-		<-ended
-		t.ended.Store(true)
-		t.close()
-		os.Exit(1)
-	}()
-	t.markPasted(pasteOn)
-	return t
+// takeOver switches off line mode, in which some characters delete others before the program
+// has seen them, for example the mark of a pasted text. It must not come before the request
+// was read, because a program at the other end of the pipe may be asking for a password.
+func (t *terminal) takeOver() {
+	// Changing the settings in the background would stop the process.
+	if !t.inForeground() {
+		return
+	}
+	s := t.state
+	s.Lflag &^= unix.ICANON | unix.ECHO | unix.ECHONL
+	s.Lflag |= unix.NOFLSH // otherwise Ctrl-C would throw away the mark in front of it
+	s.Cc[unix.VMIN], s.Cc[unix.VTIME] = 1, 0
+	unix.IoctlSetTermios(t.fd, unix.TCSETS, &s)
 }
 
 // markPasted switches the marks around pasted text on or off.
@@ -88,9 +103,43 @@ func (t *terminal) inForeground() bool {
 
 // close throws away waiting input and restores the settings. It accepts nil.
 func (t *terminal) close() {
-	if t != nil {
-		t.discard(silence)
-		t.markPasted(pasteOff)
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	err := t.release()
+	t.mu.Unlock()
+	awaitExit(err)
+}
+
+// interrupt does the same in the goroutine for signals.
+func (t *terminal) interrupt() {
+	if t == nil {
+		return
+	}
+	unix.Write(t.wake, []byte{1, 1, 1, 1, 1, 1, 1, 1}) // any number except 0
+	t.mu.Lock()                                        // until the other goroutine has given up
+	defer t.mu.Unlock()
+	t.ending = true
+	t.release()
+}
+
+func (t *terminal) release() error {
+	if _, err := t.discard(silence); err == errSignal {
+		return err
+	}
+	t.markPasted(pasteOff)
+	if t.inForeground() {
+		// This also throws away waiting input.
+		unix.IoctlSetTermios(t.fd, unix.TCSETSF, &t.state)
+	}
+	return nil
+}
+
+// awaitExit does not return after errSignal. The goroutine for signals ends the program.
+func awaitExit(err error) {
+	if err == errSignal {
+		select {}
 	}
 }
 
@@ -123,109 +172,150 @@ func (t *terminal) size() (width, height int) {
 	return width, height
 }
 
-// ask returns one line. pasted is true if the terminal says so, or if there was more input
-// directly behind the line, which nobody can type so fast.
-func (t *terminal) ask(question string) (answer string, pasted bool, err error) {
-	t.discard(silence)
-	if err := t.print(question); err != nil {
-		return "", false, err
-	}
-	// The terminal returns one line for each call, and no line is longer than this.
-	b := make([]byte, 4096)
-	n, err := t.read(b)
-	if err != nil {
-		return "", false, terminalError(err)
-	}
-	marked := t.observe(b[:n])
-	more := t.discard(answerPause)
-	return strings.TrimRight(string(b[:n]), "\r\n"), marked || more, nil
+// ask returns one line, which is not shown if it is secret. pasted is true if the terminal
+// says so, or if there was more input directly behind the line, which nobody can type so fast.
+func (t *terminal) ask(question string, secret bool) (answer []byte, pasted bool, err error) {
+	t.mu.Lock()
+	answer, pasted, err = t.askLocked(question, secret)
+	t.mu.Unlock()
+	awaitExit(err)
+	return answer, pasted, err
 }
 
-// askSecret does not show what is typed.
-func (t *terminal) askSecret(question string) (secret []byte, pasted bool, err error) {
-	t.discard(silence)
+func (t *terminal) askLocked(question string, secret bool) (answer []byte, pasted bool, err error) {
+	t.markPasted(pasteOn)
+	if _, err := t.discard(silence); err != nil {
+		return nil, false, err
+	}
 	if err := t.print(question); err != nil {
 		return nil, false, err
 	}
-	secret, err = term.ReadPassword(t.fd)
-	t.awaitEnd()
-	t.print("\n")
-	if err != nil && !errors.Is(err, io.EOF) {
-		return nil, false, terminalError(err)
+	answer, pasted, err = t.readLine(secret)
+	if err != nil || pasted {
+		return nil, pasted, err
 	}
-	return secret, t.observe(secret), nil
+	pasted, err = t.discard(answerPause)
+	return answer, pasted, err
 }
 
-// observe looks for the marks around pasted text and reports whether there was one.
-func (t *terminal) observe(input []byte) bool {
-	input = append(t.tail, input...)
-	begin, end := bytes.LastIndex(input, []byte(pasteBegins)), bytes.LastIndex(input, []byte(pasteEnd))
-	if begin != end {
-		t.pasting = begin > end
+// readLine replaces the line mode of the terminal. Backspace and Ctrl-U correct the line,
+// but they cannot undo that there was a mark.
+func (t *terminal) readLine(secret bool) (line []byte, pasted bool, err error) {
+	const (
+		endOfInput = 0x04
+		backspace  = 0x08
+		deleteLine = 0x15
+		del        = 0x7f
+	)
+	remove := func() (erase string) {
+		_, size := utf8.DecodeLastRune(line)
+		line = line[:len(line)-size]
+		return "\b \b"
 	}
-	t.tail = bytes.Clone(input[max(0, len(input)-len(pasteBegins)+1):])
-	return begin != end
-}
-
-func (t *terminal) read(b []byte) (int, error) {
 	for {
-		n, err := unix.Read(t.fd, b)
-		t.awaitEnd()
-		if !errors.Is(err, unix.EINTR) {
-			return max(n, 0), err
+		if _, err := t.wait(forever); err != nil {
+			return nil, false, err
 		}
+		input := t.read()
+		if len(input) == 0 {
+			return nil, false, nil // the terminal is gone
+		}
+		var echo string
+		for i, c := range input {
+			switch {
+			case c == '\n' || c == '\r' || c == endOfInput:
+				t.show(echo, secret)
+				t.file.WriteString("\n")
+				return line, t.marked || i < len(input)-1, nil
+			case c == backspace || c == del:
+				if len(line) > 0 {
+					echo += remove()
+				}
+			case c == deleteLine:
+				for len(line) > 0 {
+					echo += remove()
+				}
+			case len(line) == 4096 || c < ' ' && !secret:
+				// Control characters have no meaning in a code.
+			default:
+				line = append(line, c)
+				if c >= ' ' && c < del {
+					echo += string(rune(c))
+				} else if utf8.RuneStart(c) {
+					echo += "?" // it could be a control character
+				}
+			}
+		}
+		t.show(echo, secret)
 	}
 }
 
-// awaitEnd does not return if a signal has ended the program. What was read then is not an
-// answer.
-func (t *terminal) awaitEnd() {
-	if t.ended.Load() {
-		select {}
+func (t *terminal) show(echo string, secret bool) {
+	if !secret && !t.marked {
+		t.file.WriteString(echo)
 	}
+}
+
+// wait returns true if there is input, and false after a pause without any.
+func (t *terminal) wait(pause time.Duration) (bool, error) {
+	sources := []unix.PollFd{{Fd: int32(t.fd), Events: unix.POLLIN}, {Fd: int32(t.wake), Events: unix.POLLIN}}
+	if t.ending {
+		sources = sources[:1]
+	}
+	for end := time.Now().Add(pause); ; {
+		timeout := forever
+		if pause != forever {
+			timeout = int(max(0, time.Until(end)).Milliseconds())
+		}
+		n, err := unix.Poll(sources, timeout)
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+		if err != nil {
+			return false, terminalError(err)
+		}
+		if !t.ending && sources[1].Revents != 0 {
+			return false, errSignal
+		}
+		return n > 0, nil
+	}
+}
+
+// read returns nothing if the terminal is gone. It looks for the marks around pasted text.
+func (t *terminal) read() []byte {
+	b := make([]byte, 4096)
+	n, err := unix.Read(t.fd, b)
+	for errors.Is(err, unix.EINTR) {
+		n, err = unix.Read(t.fd, b)
+	}
+	b = b[:max(n, 0)]
+	recent := append(t.tail, b...)
+	if bytes.Contains(recent, []byte(pasteBegins)) || bytes.Contains(recent, []byte(pasteEnd)) {
+		t.marked = true
+	}
+	t.tail = bytes.Clone(recent[max(0, len(recent)-len(pasteBegins)+1):])
+	return b
 }
 
 // discard throws away what is waiting and what arrives until there is a pause, because a
 // pasted text comes in several parts. It reports whether there was anything.
-func (t *terminal) discard(pause time.Duration) bool {
-	// Changing the settings in the background would stop the process.
+func (t *terminal) discard(pause time.Duration) (found bool, err error) {
 	if !t.inForeground() {
-		return false
+		return false, nil
 	}
-	// Without line mode, because an incomplete line would stay invisible otherwise.
-	silent := t.state
-	silent.Lflag &^= unix.ICANON | unix.ECHO | unix.ECHONL | unix.ISIG
-	silent.Cc[unix.VMIN], silent.Cc[unix.VTIME] = 1, 0
-	if err := unix.IoctlSetTermios(t.fd, unix.TCSETS, &silent); err != nil {
-		return false
-	}
-	// This also throws away waiting input.
-	defer unix.IoctlSetTermios(t.fd, unix.TCSETSF, &t.state)
-
-	// A signal has interrupted another read. The next one would wait for it, and the marks
-	// belong to the other goroutine.
-	interrupted := t.ended.Load()
-	found, told := false, false
-	b := make([]byte, 4096)
+	// Again each time, because a shell changes the settings when it moves the program between
+	// background and foreground.
+	t.takeOver()
+	told := false
 	for begin := time.Now(); ; {
-		wait := pause
-		if !interrupted && t.pasting {
-			wait = max(pause, pastePause)
+		if t.marked {
+			pause = pastePause
 		}
-		waiting := []unix.PollFd{{Fd: int32(t.fd), Events: unix.POLLIN}}
-		n, err := unix.Poll(waiting, int(wait.Milliseconds()))
-		if errors.Is(err, unix.EINTR) {
-			continue
+		ready, err := t.wait(pause)
+		if err != nil {
+			return found, err
 		}
-		if n == 0 || err != nil || waiting[0].Revents&unix.POLLIN == 0 {
-			break
-		}
-		if interrupted {
-			err = unix.IoctlSetInt(t.fd, unix.TCFLSH, unix.TCIFLUSH)
-		} else if n, err = t.read(b); err == nil {
-			t.observe(b[:n])
-		}
-		if err != nil || n == 0 {
+		if !ready || len(t.read()) == 0 {
 			break
 		}
 		found = true
@@ -234,9 +324,6 @@ func (t *terminal) discard(pause time.Duration) bool {
 			t.print("\nInput is still arriving on the terminal and is thrown away. The program continues when it stops.\n")
 		}
 	}
-	if !interrupted {
-		t.awaitEnd() // the other goroutine restores the settings
-		t.pasting, t.tail = false, nil
-	}
-	return found
+	t.marked, t.tail = false, nil
+	return found, nil
 }

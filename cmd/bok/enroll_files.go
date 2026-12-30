@@ -181,15 +181,16 @@ func (e *enrolment) checkOutput() error {
 // write writes the certificate first. If the reply fails, it stays, because it exists from
 // now on and its fingerprint could be needed.
 func (e *enrolment) write(crt cert.Certificate, reply string) error {
+	text, err := crt.MarshalPEM()
+	if err != nil {
+		return fmt.Errorf("certificate: %w", err)
+	}
+	fingerprint, err := crt.Fingerprint()
+	if err != nil {
+		return fmt.Errorf("certificate: %w", err)
+	}
+	e.signals.beginWriting()
 	if e.existing == nil {
-		text, err := crt.MarshalPEM()
-		if err != nil {
-			return fmt.Errorf("certificate: %w", err)
-		}
-		fingerprint, err := crt.Fingerprint()
-		if err != nil {
-			return fmt.Errorf("certificate: %w", err)
-		}
 		if err := createFile(e.certificateFile(), text); err != nil {
 			return err
 		}

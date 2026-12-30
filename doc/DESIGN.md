@@ -2515,20 +2515,29 @@ bok enroll -template FILE -out FILE (-networks LIST | -cert FILE) [flags] REQUES
   shell executes after the program has ended.
 - File or pipe are read to the end. Only white space may precede or follow the request. All
   other text is an error, because it damages the prefix or the length.
-- Input on the terminal is discarded before each question and before the program ends, until
-  nothing has arrived for 0.5 seconds, because a pasted text comes in several parts. This also finds
-  an incomplete line. After 5 seconds, the program says that input is still arriving, and goes on
-  discarding until there is silence.
-- The program switches on bracketed paste (`ESC[?2004h`) and switches it off at the end, also after
-  a signal, but not if `TERM` is `dumb`. The terminal then puts pasted text between `ESC[200~` and
-  `ESC[201~`. An answer with one of these marks counts as wrong, also for the passphrase. As long
-  as the second mark is missing, the program waits for 2 seconds of silence.
-- Without these marks, an answer counts as pasted if more input follows within 0.1 seconds. A
-  message could begin with the code of the attacker. If the terminal has no marks and the paste
-  pauses for longer directly behind the code, it is not recognised. Its rest reaches the shell only
-  after a pause of more than 0.5 seconds.
-- `SIGINT`, `SIGQUIT`, `SIGTERM` and `SIGHUP` end the program in the same way, and `SIGTSTP` is
-  ignored. The characters for them can be part of a pasted text.
+- From the end of reading the files on, the program switches off the line mode of the terminal and
+  reads each character itself. In line mode, characters such as Backspace or Ctrl-U in a pasted text
+  could delete what came before them, and with it the mark of the paste. Backspace, Ctrl-U, Enter
+  and Ctrl-D work as usual. Other control characters are ignored in the code. Characters outside
+  ASCII are shown as `?`.
+- Input is discarded before each question and before the program ends, until nothing has arrived for
+  0.5 seconds, because a pasted text comes in several parts. After 5 seconds, the program says that
+  input is still arriving, and goes on discarding until there is silence.
+- The program switches on bracketed paste (`ESC[?2004h`) before each question and switches it off at
+  the end, also after a signal, but not if `TERM` is `dumb`. The terminal then puts pasted text
+  between `ESC[200~` and `ESC[201~`. An answer with one of these marks counts as wrong, whatever
+  follows, also for the passphrase. After a mark, the program waits for 2 seconds of silence instead
+  of 0.5, even after the second one, because pasted text can contain a false one.
+- An answer also counts as pasted if more input follows within 0.1 seconds. A message could begin
+  with the code of the attacker. If the terminal has no marks and the paste pauses for longer
+  directly behind the code, it is not recognised. The rest of a paste reaches the shell only after a
+  pause of more than 0.5 seconds, or 2 seconds with marks.
+- `SIGINT`, `SIGQUIT`, `SIGTERM` and `SIGHUP` end the program with exit code 1, after the same wait
+  for silence, and nothing is signed or written. This is checked before step 8 and, together with
+  the change to writing, directly before the first file is created. From then on, signals have no
+  effect: both files are completed, and the program ends as usual. `SIGHUP` stays ignored if it was
+  so at the start (`nohup`). `SIGTSTP`, `SIGPIPE` and `SIGXFSZ` are ignored. The first comes from a
+  character that can be part of a pasted text, the others could end the program between the files.
 
 The command works on Linux only, because the check of the template is part of the library. On
 other systems it ends with `enroll works on Linux only`.
@@ -2608,7 +2617,7 @@ Keep the certificate. Its fingerprint is needed to block the phone if it is lost
 - Questions and answers use the terminal of the process, `/dev/tty`. So they work while the
   request comes from a pipe. Without a terminal, the program needs `-check` and a CA key
   without a passphrase.
-- The passphrase is read with `term.ReadPassword`. There is no flag and no environment
+- The passphrase is not shown while it is typed. There is no flag and no environment
   variable for it.
 - The summary goes to the terminal, or to stderr if there is none, so that it is always visible
   next to the question. The result and the QR code go to stdout. Everything except the QR

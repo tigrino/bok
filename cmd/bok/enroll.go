@@ -56,6 +56,7 @@ type enrolment struct {
 	enrollOptions
 	now      time.Time // whole seconds, like the times in a certificate
 	terminal *terminal // nil if there is none
+	signals  *signals
 
 	request     *enroll.Request
 	cas         []cert.Certificate // the first one signs
@@ -81,6 +82,7 @@ func enrollPhone(args []string) int {
 		return code
 	}
 	e := &enrolment{enrollOptions: *o, now: time.Now().Truncate(time.Second), terminal: openTerminal()}
+	e.signals = watchSignals(e.terminal)
 	// Also after an error, because a pasted message can contain commands for the shell.
 	defer e.terminal.close()
 	if err := e.run(); err != nil {
@@ -142,6 +144,9 @@ func (e *enrolment) run() error {
 	if err := e.readFiles(); err != nil {
 		return err
 	}
+	if e.terminal != nil {
+		e.terminal.takeOver()
+	}
 	if err := e.checkOutput(); err != nil {
 		return err
 	}
@@ -166,6 +171,7 @@ func (e *enrolment) run() error {
 		return err
 	}
 
+	e.signals.check()
 	crt := e.existing
 	if crt == nil {
 		if crt, err = e.content.Sign(e.cas[0], cert.Curve_CURVE25519, caKey); err != nil {
