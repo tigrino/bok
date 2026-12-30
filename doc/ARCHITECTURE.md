@@ -972,8 +972,10 @@ renewal is a requirement (decision 24). There is no design yet.
 | Sign all certificates in advance with one command, and let the nodes fetch them from a node inside the VPN | The CA key stays offline. The node that hands them out needs no secret | One action of the administrator in each period remains. The node keys stay the same for longer |
 | A service inside the VPN that signs on request, with a second CA of its own, limited to the networks and groups that it may renew | Nothing to do by hand, short validity possible, so that block lists stay short | A CA key that is always online. Whoever takes over the service can issue certificates within these limits, with any name |
 
-Both can be combined, for example the first for computers and the second for phones. The second one
-needs a new look at decision 21, no enrolment server.
+The owner favours the second direction (2026-12-30), and the work on it is postponed. It needs a
+new look at decision 21, no enrolment server. Its design has to answer above all how the key of the
+second CA is protected, how the names in its certificates are kept under control, and how a stolen
+key is replaced. Both directions can also be combined.
 
 ## 8. Repository, build and packages
 
