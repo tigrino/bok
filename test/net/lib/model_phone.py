@@ -522,6 +522,7 @@ class Phone(libhost.Host):
             r["state"] = self.state
         if n:
             table = n.table.hosts(time.time()) if n.setup.enabled else []
+            r["peers"] = [{"vpn_addrs": [x.vpn], "pending": False} for x in list(n.peer.tunnels.values())]
             r.update(restart_required=self.restart, names={"hosts": sum(bool(e.names) for e in table), "changed": n.fetching.changed})
         return r
 

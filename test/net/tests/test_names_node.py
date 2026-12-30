@@ -88,7 +88,7 @@ def judge_own(t, what, q, a, code, answers=(), zone=None):
     if t.check([r.kind for r in a.authority] == [SOA], f"{what}: one SOA record"):
         r = a.authority[0]
         first, second, numbers = lookup.read_soa(a.raw, r)
-        t.equal((r.name.lower(), r.cls, r.ttl, first == second, numbers), (zone, 1, 10, True, (1, 3600, 3600, 3600, 10)), f"{what}: SOA record")
+        t.equal((r.name.lower(), r.cls, r.ttl, first.lower(), second.lower(), numbers), (zone, 1, 10, zone, zone, (1, 3600, 3600, 3600, 10)), f"{what}: SOA record")
 
 
 # Name, type, code, records, owner of the SOA record. In the zone, all types of an unknown name have the same answer.
@@ -180,7 +180,7 @@ def lookups(t):
     a = p.ask("nas.bok")
     t.check(a and a.addrs == ["10.20.30.5"], "a lookup after 4000 damaged queries")
     log = p.node.log()
-    t.check("A lookup has failed" not in log, "no panic")
+    t.check("A lookup has failed" not in log and "A message about names cannot be handled" not in log, "no panic")
     t.equal([n for n in ("unknown.bok", "www.example.com", "google.com.bok") if n in log], [], "names that were looked up in the log")
     t.equal([x.ports for b in p.beacons for x in b.packets()], [], "packets that reached the lighthouse")
 
@@ -632,6 +632,7 @@ def hostile_lighthouses(t):
     known = set(p.known())
     t.equal({n for n in known if n.startswith(("old", "fresh"))}, {f"old{10 + i}.bok" for i in range(13)} | {"fresh13.bok"}, "names from the old lists and the new one")
     t.check(p.host.status()["names"]["changed"] == 1 and p.ask("old10.bok").addrs, "the node works")
+    t.equal(p.node.grep("A message about names cannot be handled|Names are no longer renewed"), [], "log lines about a panic")
     p.stop()
     # A certificate of a foreign CA and one that a lighthouse has changed are ignored, the rest of its list counts.
     one, nas = beacons[0], make("nas.bok", 5)
@@ -1139,6 +1140,32 @@ def resolver(t):
     p.app.policy = lambda raw: filled(raw, 8192)
     a = p.ask("www.example.com")
     t.check(a and len(a.raw) == 8192, "8192 bytes with an MTU of 1300")
+
+
+@test(secs=50, library=True)
+def first_list(t):
+    """20 starts of a phone with a real lighthouse: the time until the tunnel and until the first list, as measured values"""
+    net = Net(t, "LA", library="A")
+    lab, rng = net.lab, random.Random(5)
+    lab.L.start()
+    p = Phone(t, net)
+    p.node.config.update(static_host_map={lab.L.vpn: [f"{lab.L.addr}:23817"]}, lighthouse={"hosts": [lab.L.vpn], "interval": 5})
+    fetches = "names" in p.host.json("bok_version")
+    times = {"tunnel": [], **({"list": []} if fetches else {})}
+    for i in range(20):
+        time.sleep(rng.random())  # what counts is where in a second the start is
+        call, _ = p.begin(log=False, app=False, function="bok_start_names" if fetches else "bok_start")
+        begun = time.monotonic()
+        t.need(call.get() is None, f"start {i + 1}")
+        for what, ready in (("tunnel", lambda: any(not x["pending"] for x in p.node.peers())), ("list", lambda: p.states() == ["current"])):
+            if what in times:
+                t.need(t.wait(ready, 5, f"start {i + 1}: {what}", 0.005), f"start {i + 1}: {what}")
+                times[what].append(time.monotonic() - begun)
+        p.host.call("bok_stop")
+    for what, x in times.items():
+        x.sort()
+        t.note(**{f"{what}_seconds": f"median {x[10]:.2f}, {x[0]:.2f} to {x[-1]:.2f}, above 1 s: {sum(y > 1 for y in x)} of 20"})
+    supported(t, p.host)
 
 
 @test(secs=55, library=True)

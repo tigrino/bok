@@ -203,20 +203,15 @@ def BROKEN_TEXTS(good):
             ("count too high", to_text(count)), ("address of 5 bytes", to_text(b"\1\5" + bytes(9))), ("address of 0 bytes", to_text(b"\1\0" + bytes(4))),
             ("damaged list", to_text(pack_lists([("10.20.30.10", good[:-1])]))), ("length 0xffffffff", to_text(b"\1\4" + bytes(4) + b"\xff" * 4)),
             ("length 0x80000000", to_text(b"\1\4" + bytes(4) + b"\x80\0\0\0")), ("length 0x7fffffff", to_text(b"\1\4" + bytes(4) + b"\x7f\xff\xff\xff")),
-            ("list too long", to_text(b"\1\4" + bytes(4) + struct.pack("!I", MAX_LIST + 1) + bytes(MAX_LIST + 1))), ("one character too long", to_text(bytes(names.MAX_STORED)) + "A"), ("other text", "hello")]
+            ("IPv4 address in 16 bytes", to_text(pack_lists([("::ffff:10.20.30.10", good)]))), ("list too long", to_text(b"\1\4" + bytes(4) + struct.pack("!I", MAX_LIST + 1) + bytes(MAX_LIST + 1))), ("one character too long", to_text(bytes(names.MAX_STORED)) + "A"), ("other text", "hello")]
 
 
 # The table of cases in section 15.5. Each function makes certificates for one row, with random days, and
 # says what must come out: addresses of names, names of addresses, and the problem of each certificate.
 # form writes a name with or without the zone.
-def lost(old, new):
-    """An entry that has lost its address is left out if the certificates have the same name, "nas" and "nas.bok" differ."""
-    return "gone" if names.lower(old.name) == names.lower(new.name) else "replaced"
-
-
 def case_renewal(rng, form):
     old, new = make(form("nas"), 5, (-rng.uniform(100, 300), rng.uniform(1, 90))), make(form("nas"), 5, (-rng.uniform(1, 90), 200))
-    return [old, new], {"nas": [5]}, {5: "nas"}, {old.raw: lost(old, new), new.raw: None}
+    return [old, new], {"nas": [5]}, {5: "nas"}, {old.raw: "gone", new.raw: None}
 
 
 def case_dismantled(rng, form):
@@ -247,7 +242,7 @@ def case_moved(rng, form):
 def case_versions(rng, form):
     start = -rng.uniform(1, 90)
     one, two = make(form("nas"), 5, (start, 200), version=1), make(form("nas"), ["10.20.30.5/24", "10.20.30.15/24"], (start, 200))
-    return [one, two], {"nas": [5, 15]}, {5: "nas", 15: "nas"}, {one.raw: lost(one, two), two.raw: None}
+    return [one, two], {"nas": [5, 15]}, {5: "nas", 15: "nas"}, {one.raw: "gone", two.raw: None}
 
 
 def case_not_answered(rng, form):
@@ -444,6 +439,7 @@ def previous_version(t):
 
 LONG = ".".join(["a" * 63, "b" * 63, "c" * 61])  # 189 characters
 HOSTS = "bok_names:\n  hosts:\n"
+LIKE_KEY = "aB3" + "x" * 40  # 43 characters that the filter for the output hides
 # What, section, text of the error behind "bok_names", line of the error counted from the name of the section.
 SETTINGS_ERRORS = [
     *[(f"section: {v or 'nothing'}", f"bok_names: {v}\n", ": must be a mapping", 0) for v in ("", "null", "[bok]", "bok", "5", "false", '""')],
@@ -468,7 +464,8 @@ SETTINGS_ERRORS = [
       for v in ("", "null", "[]", "5", "true", "{a: 192.0.2.1}", "[" + ", ".join(f"192.0.2.{i}" for i in range(1, 10)) + "]")],
     *[(f"address {v}", f"{HOSTS}    printer: {v}\n", ".hosts: not a usable address", 2)
       for v in ("printer.lab", '""', "192.0.2", "192.0.2.01", "192.0.2.10/32", "192.0.2.10:631", '"[2001:db8::1]"', "0.0.0.0", '"::"', "127.0.0.1", "127.1.2.3", '"::1"', "224.0.0.1", "239.1.2.3", '"ff02::1"',
-                "255.255.255.255", '"fe80::1%eth0"', '"::ffff:127.0.0.1"', '"::ffff:0.0.0.0"', "[192.0.2.1, 0.0.0.0]", "[192.0.2.1, 192.0.2.1]", '[192.0.2.1, "::ffff:192.0.2.1"]', '["2001:db8::1", "2001:DB8:0::1"]')],
+                "255.255.255.255", '"fe80::1%eth0"', '"::ffff:127.0.0.1"', '"::ffff:0.0.0.0"', "[192.0.2.1, 0.0.0.0]", "[5]", "[null]", "[[192.0.2.1]]", "[192.0.2.1, true]", "[192.0.2.1, 192.0.2.1]", '[192.0.2.1, "::ffff:192.0.2.1"]', '["2001:db8::1", "2001:DB8:0::1"]')],
+    ("a zone like a network key without prefix", f"bok_names:\n  zone: {LIKE_KEY}\n", ".zone: not a DNS name", 1), ("a name like a network key", f"{HOSTS}    {LIKE_KEY}: 192.0.2.10\n", ".hosts: not a DNS name", 2),
     ("enabled before zone", "bok_names:\n  hosts: 5\n  zone: 5\n  enabled: 5\n", ".enabled: must be true or false", 3), ("zone before hosts", "bok_names:\n  hosts: 5\n  zone: 5\n", ".zone: not a DNS name", 2),
     ("hosts in the order of their names", f"{HOSTS}    c: x\n    b: []\n    a: 192.0.2.1\n", ".hosts: must have 1 to 8 addresses", 3),
     ("an error although it is switched off", "bok_names:\n  enabled: false\n  zone: local\n", ".zone: reserved", 2),
@@ -478,6 +475,7 @@ SETTINGS_VALID = [
     ("empty mapping", "bok_names: {}\n", None), ("defaults written out", "bok_names: {enabled: true, zone: bok, hosts: {}}\n", None), ("switched off", "bok_names: {enabled: false}\n", None),
     *[(f"zone {z}", f"bok_names: {{zone: {z}}}\n", None) for z in ("BOK", "internal", "Internal", "home.arpa", "vpn.home.arpa", "bok.example.com", LONG)],
     *[(f"zone {z}", f"bok_names: {{zone: {z}}}\n", names.lower(z)) for z in ("lab", "LAB", "example.com", "bok.internal", "nas.bok", "notlocal", "arpa.example")],
+    ("a zone that is too long for a key", f"bok_names: {{zone: {LIKE_KEY}x}}\n", names.lower(LIKE_KEY) + "x"), ("a name in lower case, as long as a key", f"{HOSTS}    {LIKE_KEY.lower()}: 192.0.2.1\n", None),
     ("a warning although it is switched off", "bok_names: {enabled: false, zone: lab}\n", "lab"),
     ("the example", 'bok_names:\n  enabled: true\n  zone: bok\n  hosts:\n    printer: 192.0.2.10\n    camera.bok: [10.20.30.91, "2001:db8::10"]\n', None),
     ("the zone itself, several labels, upper case", f"{HOSTS}    bok: 192.0.2.1\n    A.b.c.bok: 192.0.2.1\n    Printer: '::ffff:192.0.2.1'\n    localhost: 192.0.2.2\n", None),
@@ -486,8 +484,6 @@ SETTINGS_VALID = [
     ("aliases and a merge key", "x: &z lab\ny: &h {printer: &a 192.0.2.10}\nbok_names:\n  zone: *z\n  hosts:\n    <<: *h\n    camera: [*a]\n", "lab"),
     ("private, link-local and shared addresses", f"{HOSTS}    a: [10.0.0.1, 169.254.1.1, 100.64.0.1, 'fe80::1', 'fd00::1', 8.8.8.8]\n", None),
 ]
-# An element of another type in a list of addresses fits two rows of the table, "also a wrong type" and "not a usable address".
-UNCLEAR_ELEMENTS = ("[5]", "[null]", "[[192.0.2.1]]", "[192.0.2.1, true]")
 
 
 @test(secs=4, namespace=False)
@@ -497,10 +493,6 @@ def settings_program(t):
     for what, text, error, line in SETTINGS_ERRORS:
         c.section(KEYED + text)
         c.invalid(what, f"FILE:LINE: bok_names{error}", line="ANY" if line is None else BOK_LINE + 2 + line)
-    for v in UNCLEAR_ELEMENTS:
-        c.section(f"{KEYED}{HOSTS}    printer: {v}\n")
-        r = c.run()
-        t.check(r.returncode == 1 and re.search(r"bok_names\.hosts: (must have 1 to 8 addresses|not a usable address)$", r.err.strip()), f"addresses {v}: {r.err!r}")
     for what, text, zone in SETTINGS_VALID:
         c.section(KEYED + text)
         out = c.valid(what).out
@@ -783,7 +775,7 @@ def exchange(t):
     t.check(p.alive(p.tunnel, 10), "the lighthouse works after 6000 random messages")
     t.check(h.n.memory() - before < 40, f"memory grew by {h.n.memory() - before:.0f} MiB")
     h.handed_out(p, "the same list afterwards", 0)
-    t.equal(h.n.grep("level=(ERROR|WARN).*(request|message)"), [], "no log entry for nonsense")
+    t.equal(h.n.grep("level=(ERROR|WARN).*(request|message|names)"), [], "no log entry for nonsense")
     # Two phones at the same time, one with small requests.
     other = h.visit(h.net.issue("other", 91, ca=CA))
     h.known.append(other.cert)
@@ -1179,13 +1171,13 @@ def until(c):
 def command(t):
     """bok ctl bok-names: every line and field, as text and as JSON"""
     c = [make("nas.bok", 5), make("nas.bok", 7), make("web", 8), make("desk.lab", 9), make("gr\u00f6\u00dfe", 11), make("Living room", 12), make("wpad", 13), make("past.bok", 14, (-100, -5)),
-         make("backup.bok", 15, (-100, 50)), make("guest.bok", 15), make("printer.bok", 16)]
+         make("backup.bok", 15, (-100, 50)), make("guest.bok", 15), make("printer.bok", 16), make("far.bok", ["10.20.31.5/24"])]
     h = House(t, c, options={"bok_names": {"hosts": {"printer": "192.0.2.10", "a.b.bok": ["10.20.30.91", "2001:db8::10"], "bok": "192.0.2.1"}}}).start()
     data, table_ = pack_list(h.expected()), Table(Settings("bok", h.n.config["bok_names"]["hosts"]), ["10.20.30.10/24"], h.expected())
     want = [f"list: {len(h.known)} certificates, {len(data)} bytes, stored in {STATE}/names"]
     entries = table_.hosts(time.time())
     for e in entries:
-        fields = [", ".join(e.names) or "-", ", ".join(map(str, e.addrs))]
+        fields = [", ".join(e.names) or "-", ", ".join(map(str, e.addrs)) or "-"]
         if e.cert:
             fields.append(f"until {until(e.cert)}")
             fields += [f"problem: {e.problem}", quoted(e.cert.name), e.cert.fingerprint.hex()] if e.problem else []
@@ -1198,7 +1190,7 @@ def command(t):
     t.equal((r.returncode, r.err), (0, ""), "exit code and errors")
     for got, line in itertools.zip_longest(r.out.splitlines(), want):
         t.equal(got, line, "line")
-    t.check("web.bok  10.20.30.8  until " in r.out and "printer.bok  192.0.2.10  fixed" in r.out and "problem: replaced" in r.out and "gr\\u00f6\\u00dfe" in r.out, "literal parts of the output")
+    t.check("web.bok  10.20.30.8  until " in r.out and "printer.bok  192.0.2.10  fixed" in r.out and "problem: replaced" in r.out and "\n-  -  until " in r.out and "gr\\u00f6\\u00dfe" in r.out, "literal parts of the output")
     raw = json.loads(h.n.ctl("bok-names", "-json").out)
     t.equal(list(raw), ["hosts"], "fields of the JSON form")
     got = [{k: v for k, v in e.items() if k != "connected"} for e in raw["hosts"]]
@@ -1421,7 +1413,7 @@ def check(t):
     hosts = {"printer": "192.0.2.10", "camera": ["10.20.30.91", "203.0.113.5"], "inside": "10.20.30.92", "nowhere": "198.51.100.1"}
     r = result("fixed names outside", {**base, "bok_names": {"hosts": hosts}, "tun": {"unsafe_routes": routes}})
     found = [w for w in r["warnings"] if w.startswith("bok_names")]
-    t.check(sorted(found) in ([outside.format(n) for n in ("camera.bok", "nowhere.bok")], [outside.format(n) for n in ("camera", "nowhere")]), f"addresses outside: {found}")
+    t.equal(sorted(found), [outside.format(n) for n in ("camera.bok", "nowhere.bok")], "addresses outside")
     for route in ("0.0.0.0/0", "::/0"):
         c = put(base, "tun.unsafe_routes", [{"route": route, "via": "10.20.30.1"}])
         r = result(route, c)
@@ -1520,7 +1512,7 @@ def hosts_calls(t):
     unusable = b"".join(raw for _, raw in SKIPPED(c)) + names.entry(c)
     a.same({"10.20.30.10": unusable}, "entries that cannot be read stay in the stored text")
     empty = a.expected({})
-    # The document does not say what stored is without any list. The suite reads it as the text for no lighthouses.
+    # Without a text, stored is the text for no lighthouses. It is null only if a text was given that cannot be used.
     for text in (None, ""):
         t.equal(host.json("bok_names", a.config, a.pki, text), {**empty, "stored": "boknames1:AA"}, f"names is {text!r}")
     for what, text in BROKEN_TEXTS(names.entry(c)):

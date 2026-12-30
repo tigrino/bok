@@ -220,7 +220,7 @@ A is `doc/ARCHITECTURE.md`, D is `doc/DESIGN.md`.
 | Names on a phone: ports 53 and 853, fragments, forged answers (D 15.10) | `names.other_packets`, `names.without_socket` |
 | `bok_names` and `bok_status` in all states, reload, `restart_required` (D 15.11) | `names.calls`, `names.reloads`, `names.without_socket` |
 | `names_fd`, stops, floods (D 15.12) | `names.descriptors`, `names.stopping`, `names.flood` |
-| Names with real program and library together | `names.together` |
+| Names with real program and library together | `names.together`, `names.first_list` |
 | No C compiler for program and package (D 6.2) | `build.no_compiler` |
 | Throughput and latency (A 2.2) | `perf.direct`, `perf.offloads`, `perf.relayed` |
 | Throughput with names compared with 1.0.0 (D 15.14) | `perf.names_lighthouse`, `perf.names_library` |
@@ -243,7 +243,8 @@ A is `doc/ARCHITECTURE.md`, D is `doc/DESIGN.md`.
 - A computer that really sleeps. The tests simulate it, but `CLOCK_MONOTONIC` does not stop.
 - Names of hosts: panics in fetching and lookups, 32-bit lengths with `GOARCH=386`, segmented packets
   of the tun device, the limit of 1 hour for a list, storage under systemd itself, and that no
-  system call at all is made while nothing is looked up. The tests only see that nothing is sent.
+  system call at all is made while nothing is looked up. The tests only see that nothing is sent. Also a second
+  reply with the same hash and another length, which the documents leave open.
 - Android, the real NDK, 32-bit libraries, and the use through JNI.
 - That the library itself makes the tun descriptor non-blocking. Nebula does it too on Linux.
 - A log line after the end of a node. The tests look for one, but cannot provoke it.

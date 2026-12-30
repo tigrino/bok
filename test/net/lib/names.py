@@ -249,6 +249,8 @@ def parse_text(text):
             raise FormatError("address")
         address, size = ipaddress.ip_address(raw[at + 1:at + 1 + n]), int.from_bytes(raw[at + 1 + n:at + 5 + n], "big")
         at += 5 + n
+        if getattr(address, "ipv4_mapped", None):
+            raise FormatError("IPv4 address in 16 bytes")
         if address in out or size > MAX_LIST or at + size > len(raw):
             raise FormatError("address twice, or length")
         parse_list(raw[at:at + size])
@@ -390,9 +392,10 @@ class Table:
         rows = []
         for c in seen:
             inside = self.inside(c)
-            if any((o := owner.get(a, c)) is not c and lower(o.name) == lower(c.name) for a in inside):
-                continue
             names, problem = answered(c.name, self.zone, self.faults)
+            # Renewed under the same name, or as "nas.bok" where it was "nas" before.
+            if any((o := owner.get(a, c)) is not c and (lower(o.name) == lower(c.name) or set(names) & set(answered(o.name, self.zone, self.faults)[0])) for a in inside):
+                continue
             found = [(n, self.resolve(n, now)) for n in names]
             mine = [n for n, r in found if r and r != "ambiguous" and r[0] is c]
             if now > c.not_after:
