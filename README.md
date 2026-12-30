@@ -85,7 +85,13 @@ make            # the program
 make deb        # a Debian package, needs the packages in debian/control
 make test       # unit tests
 make test-net   # tests with real nodes in isolated networks, see test/README.md
+make libbok     # the library for apps on Linux, needs a C compiler
+make android NDK=/path/to/ndk   # the library for Android, needs the Android NDK
 ```
+
+The library contains a complete node for use in an app. Its functions are described in
+`cmd/libbok/bok.h`. We test it on Linux only. An
+[Android app](https://github.com/tigrino/bok-android-client) that uses it is in development.
 
 Nebula is not part of this repository. The build downloads a fixed version of it,
 verifies it and applies a small patch, which lets Bok reach the network socket. For

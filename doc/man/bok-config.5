@@ -82,6 +82,15 @@ limit the size of all decoys, including those that keep a connection through NAT
 Bok refuses to start if the section is missing, contains an unknown option or an invalid
 value, or if the key file cannot be used.
 There is no option to run without the disguise.
+.Pp
+It also refuses some values in Nebula's sections with which Nebula would crash or use up the
+memory, for example
+.Ql lighthouse.interval: -1 .
+In a reload, the previous value stays active then.
+.Pp
+If a name in
+.Va static_host_map
+has more than 8 addresses, only 8 of them are used.
 .Ss The key file
 The key file contains one to four network keys, one on each line, as printed by
 .Ql bok keygen :
@@ -116,9 +125,8 @@ the certificate of the node
 .Pq Va cert
 and its private key
 .Pq Va key .
-Do not write the private key directly into the configuration, because
-.Ql bok -test
-prints it.
+Keep the private key in a file of its own that other users cannot read.
+Bok hides keys in its output, but the configuration is often readable for more users.
 .It Va static_host_map
 Maps the VPN addresses of the lighthouses to their public addresses and ports.
 .It Va lighthouse
