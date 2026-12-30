@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/slackhq/nebula/cert"
 	"github.com/tigrino/bok/internal/codec"
 	bokconfig "github.com/tigrino/bok/internal/config"
 	"github.com/tigrino/bok/internal/enroll"
@@ -99,25 +100,8 @@ func (e *enrolment) summary(warnings []string) ([]string, error) {
 		fingerprints[i] = key.Fingerprint()
 	}
 	s.add("Keys:", strings.Join(fingerprints, ", "))
-
-	// The phone will trust all of them.
-	role := "signs"
-	for _, ca := range e.cas {
-		code := enroll.CACheck(ca)
-		if code == "" {
-			return nil, errNoCode
-		}
-		name := enroll.DisplayName(ca.Name())
-		shown := strconv.Quote(name)
-		if !displayable(name) {
-			// Without quotes, so that no name can look like this.
-			name, shown = "", "name cannot be shown"
-		}
-		s.add("CA:", shown+", code "+code+", "+role)
-		if numbers := strconv.QuoteToASCII(name); name != "" && numbers != shown {
-			s.add("", numbers)
-		}
-		role = "also trusted"
+	if err := s.addCAs(e.cas); err != nil {
+		return nil, err
 	}
 	if !s.complete {
 		return nil, errNotShown
@@ -127,6 +111,39 @@ func (e *enrolment) summary(warnings []string) ([]string, error) {
 	}
 	return s.lines, nil
 }
+
+// addCAs shows all CAs, because the phone will trust all of them. The user of a new phone
+// types the code of the first one, which the app calls the code of the network.
+func (s *summary) addCAs(cas []cert.Certificate) error {
+	var first string
+	role := "signs"
+	for i, ca := range cas {
+		code := enroll.CACheck(ca)
+		if code == "" {
+			return errNoCode
+		}
+		name := enroll.DisplayName(ca.Name())
+		shown := strconv.Quote(name)
+		if !displayable(name) {
+			// Without quotes, so that no name can look like this.
+			name, shown = "", "name cannot be shown"
+		}
+		if i == 0 {
+			first = networkCodeLabel + code
+		} else {
+			role = "code " + code + ", also trusted"
+		}
+		s.add("CA:", shown+", "+role)
+		if numbers := strconv.QuoteToASCII(name); name != "" && numbers != shown {
+			s.add("", numbers)
+		}
+	}
+	s.lines = append(s.lines, first)
+	return nil
+}
+
+// networkCodeLabel uses the name that the user of the phone sees in the app.
+const networkCodeLabel = "Code of the network: "
 
 var (
 	errNoCode   = errors.New("the codes cannot be calculated")
@@ -166,8 +183,13 @@ func (e *enrolment) showSummary(warnings []string) error {
 			return err
 		}
 	}
-	// The question and the text in front of it follow.
-	if needed := len(rows) + strings.Count(instructions, "\n") + 1; height > 0 && needed > height {
+	// The text in front of the question follows, and the question itself.
+	needed := len(rows) + 1
+	for line := range strings.Lines(instructions) {
+		// The terminal breaks these lines.
+		needed += 1 + max(0, len(line)-2)/max(1, width)
+	}
+	if height > 0 && needed > height {
 		return e.terminal.print(fmt.Sprintf("\nThe window has %d lines, but this needs %d. Scroll up and read all of it.\n", height, needed))
 	}
 	return nil
@@ -202,9 +224,15 @@ func wrap(line string, width int) []string {
 func minutes(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 UTC") }
 
 const instructions = `
-Ask the user for the code on the phone, by telephone or in person, not the way the
-request came. If the phone does not know this network yet, read the code of the CA to
-the user.
+Ask the user for the code on the phone, by telephone or in person, not the way
+the request came. If the phone does not know this network yet, read the code of
+the network to the user in the same call.
+`
+
+// networkCodeText stands at the end, because the app asks for the code when the reply has
+// arrived.
+const networkCodeText = `If the phone does not know this network yet, the app asks for this code. Read
+it to the user by telephone or in person, never send it in a message.
 `
 
 // compareCode never shows the expected code, not even after a wrong answer. Otherwise it

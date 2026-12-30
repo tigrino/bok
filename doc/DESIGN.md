@@ -17,7 +17,7 @@ Nebula facts were checked in the source of v1.12.0. Section 11 lists the experim
 ```
 cmd/bok/main.go            command line, configuration files, local sockets
 cmd/bok/ctl.go             "bok ctl", default control socket
-cmd/bok/enroll.go          "bok enroll" (section 13.7)
+cmd/bok/enroll.go          "bok enroll" and "bok network-code" (section 13.7)
 cmd/bok/defaults_*.go      default paths per platform
 cmd/bok/notify_linux.go    systemd notification, notify_other.go is empty
 cmd/libbok/bok.h           the C interface, written by hand (section 12.3)
@@ -962,6 +962,7 @@ bok keygen
 bok ctl [-config PATH] [-socket PATH] COMMAND [ARGUMENTS]
 bok -config PATH ctl COMMAND   the same, as in Nebula
 bok enroll [FLAGS] REQUEST     create the reply for a phone, section 13.7
+bok network-code FILE          print the code of the network, section 13.7
 ```
 
 | Call | Output | Exit code |
@@ -970,6 +971,7 @@ bok enroll [FLAGS] REQUEST     create the reply for a phone, section 13.7
 | `-version` | `bok VERSION (nebula VERSION)` on stdout | 0 |
 | `keygen` | one key line on stdout | 0, or 1 if the output cannot be written |
 | `enroll` | result on stdout, questions on the terminal | 0, or 1 if no reply was written |
+| `network-code` | the CAs and the code on stdout | 0, or 1 without a usable CA certificate |
 | `-test`, valid | log lines on stdout, among them Nebula's final configuration | 0 |
 | unknown flag, command or superfluous argument | `bok: ...` and a hint on stderr, nothing starts | 1 |
 | error in configuration or start | section 5.3 | 1 |
@@ -977,7 +979,8 @@ bok enroll [FLAGS] REQUEST     create the reply for a phone, section 13.7
 | normal end after SIGTERM or SIGINT | log line `Goodbye` | 0 |
 
 If several flags are given, the order is `-help`, `-version`, then an argument behind the
-flags, then `-test`. `keygen` accepts no arguments.
+flags, then `-test`. `keygen` accepts no arguments, `network-code` exactly one
+that does not begin with a hyphen. No flags may stand before it.
 
 `VERSION` is the variable `main.version`, set by the makefile. Nebula's version comes from
 `debug.ReadBuildInfo`, without the leading `v`. This works with `-trimpath` and `vendor/`.
@@ -1394,7 +1397,7 @@ build/android/LICENCES.txt
 | macOS, FreeBSD | builds, not tested. No service files |
 | Android 8 (API 26) and newer | library for four ABIs. The build and the use on Android are tested by the developers of the app, not here |
 | Library on Linux | for tests, amd64 |
-| `bok enroll` | for Linux. It has to compile for the other systems and is not tested there |
+| `bok enroll`, `bok network-code` | for Linux. They have to compile for the other systems and are not tested there |
 | iOS | not supported |
 | FIPS mode of Go, BoringCrypto | not supported. In enforced FIPS mode the start fails, because `codec.Derive` returns an error |
 
@@ -1521,7 +1524,9 @@ an unexported field
 - the files have mode 0600, and existing files are not changed. With `-cert`, an existing
   `FILE.crt` does not matter and none is written
 - the QR code, read back from the printed characters, for both levels, and the message for a
-  small window
+  small window. The code of the network follows and fits into the window as well
+- `bok network-code` with one and several CAs, and each of its errors. In a window, a long name of a
+  CA cannot look like the line with the code
 - a name with characters outside ASCII is printed in both forms
 
 **Enrolment in libbok**: both functions with each code, `known` in both cases, during a running
@@ -2574,7 +2579,7 @@ before step 9.
 9. Write `FILE.crt`, then `FILE`, both with `O_EXCL` and mode 0600, and flush them to the
    disk. If the second one fails, the first one stays, because the certificate exists. With
    `-cert`, only `FILE` is written.
-10. Print the result, and the QR code if requested.
+10. Print the result, the QR code if requested, and behind it the code of the network.
 
 **Dialogue**
 
@@ -2585,16 +2590,20 @@ Networks:  10.20.30.7/24
 Groups:    "phones"
 Valid:     2026-12-29 20:55 UTC to 2027-12-29 21:00 UTC
 Keys:      5f0e6d7c8b9a
-CA:        "example-net", code 7W2T-K3N7-R1QP-EB95, signs
+CA:        "example-net", signs
+Code of the network: 7W2T-K3N7-R1QP-EB95
 
-Ask the user for the code on the phone, by telephone or in person, not the way the
-request came. If the phone does not know this network yet, read the code of the CA to
-the user.
+Ask the user for the code on the phone, by telephone or in person, not the way
+the request came. If the phone does not know this network yet, read the code of
+the network to the user in the same call.
 Code on the phone: wfqg wm6w tzkc fpqq
 Passphrase of the CA key:
 Certificate: phone.reply.crt, fingerprint 1cd91f924a7e...
 Reply:       phone.reply, 1134 characters
 Keep the certificate. Its fingerprint is needed to block the phone if it is lost.
+Code of the network: 7W2T-K3N7-R1QP-EB95
+If the phone does not know this network yet, the app asks for this code. Read
+it to the user by telephone or in person, never send it in a message.
 ```
 
 - With `-cert`, the first line is `Existing certificate, no new one is signed`. The other
@@ -2602,10 +2611,19 @@ Keep the certificate. Its fingerprint is needed to block the phone if it is lost
 - **What is signed is shown completely, or nothing is signed.** The filter for output (section 4.4)
   is applied to each line on its own. A name or group that it would change is refused before the
   question, because the administrator would sign something that he cannot see.
-- There is one line `CA:` with name and code for each CA certificate, because the phone will trust
-  all of them. The first ends with `signs`, the others with `also trusted`. If the filter would
-  change the name of a CA, `name cannot be shown` without quotes replaces it. The code is always
-  shown.
+- There is one line `CA:` for each CA certificate, because the phone will trust all of them:
+  `"example-net", signs` for the first one, `"old-net", code 8M6D-..., also trusted` for the others.
+  If the filter would change the name of a CA, `name cannot be shown` without quotes replaces it.
+- **Code of the network** is what app and program call the code of the first CA, because the user
+  of a phone does not know what a CA is. It has a line of its own behind the CAs. It is repeated at
+  the end, also with `-cert`, because the app asks for it when the reply has arrived. The program
+  cannot know whether the phone already knows the network, so the text leaves this open.
+- `bok network-code FILE` prints the lines `CA:` and the code of the network for a file as for
+  `-ca-crt`. It needs no request and no key. The file is checked as by `bok enroll`, with the same
+  errors, so both show the same code or none. In a window it breaks long lines in the same way.
+  Without exactly one file it ends with
+  `network-code needs the file with the CA certificate as its only argument`, and on other systems
+  with `network-code works on Linux only`.
 - If a group contains characters outside ASCII, each group has a line of its own. Letters written
   from right to left would otherwise change the order of the groups.
 - The program breaks long lines itself and indents the rest by 11 characters. If the terminal did
@@ -2689,14 +2707,16 @@ them:
 with escape sequences, so that it does not depend on the colours of the terminal. This output
 does not pass the filter, but it consists only of block characters and these sequences. The
 program takes the error correction level M, or L if M does not fit into the window, and prints
-nothing if L does not fit. If stdout is not a terminal, there is no limit:
+nothing if L does not fit. The window needs three more lines than the QR code, for the code of
+the network behind it. If stdout is not a terminal, there is no limit:
 
 ```
-The reply does not fit into a QR code in this window (needs 121 x 61), use the file.
+The reply does not fit into a QR code in this window (needs 121 x 64), use the file.
 ```
 
 or `The reply is too large for a QR code, use the file.` above 2953 characters. Level M holds
-2331. A window of this size usually needs a smaller font:
+2331. A window of this size usually needs a smaller font. The table shows the size of the QR
+code alone, without the three lines behind it:
 
 | Configuration | Reply | Level M | Level L |
 |---|---|---|---|
@@ -2804,8 +2824,9 @@ What the app has to do:
 - Offer to share the request without its code, and never put both into one message. Next to
   the code, say that it is to be read out by telephone or in person.
 - Store `state` encrypted, and delete it as soon as the result is stored.
-- At the first enrolment, let the user type the code of the CA. A button alone will be pressed
-  without a comparison. `SameCheck` in section 13.4 describes the tolerant comparison.
+- At the first enrolment, let the user type the code of the CA, and call it "code of the network"
+  as `bok enroll` does. A button alone will be pressed without a comparison. `SameCheck` in section
+  13.4 describes the tolerant comparison.
 - Store a result without this comparison only if `known` is true.
 - Never store a result that `bok_check` refuses, also not with `cert_expired` or
   `cert_not_yet_valid`. Working settings would be lost otherwise.

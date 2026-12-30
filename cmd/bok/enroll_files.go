@@ -33,14 +33,8 @@ func (e *enrolment) readFiles() error {
 		return fmt.Errorf("request: %w", err)
 	}
 
-	if text, err = readPublicFile(e.caCert, maxEnrollFile); err != nil {
+	if e.cas, err = readCAs(e.caCert); err != nil {
 		return err
-	}
-	if e.cas, err = readCertificates(text); err != nil {
-		return fmt.Errorf("%s: %w", e.caCert, err)
-	}
-	if len(e.cas) > maxCAs {
-		return fmt.Errorf("%s: more than four certificates", e.caCert)
 	}
 
 	if e.caKeyText, err = bokconfig.ReadSecretFile(e.caKey); err != nil {
@@ -79,6 +73,21 @@ func (e *enrolment) readFiles() error {
 		e.existing = certificates[0]
 	}
 	return nil
+}
+
+func readCAs(name string) ([]cert.Certificate, error) {
+	text, err := readPublicFile(name, maxEnrollFile)
+	if err != nil {
+		return nil, err
+	}
+	cas, err := readCertificates(text)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
+	}
+	if len(cas) > maxCAs {
+		return nil, fmt.Errorf("%s: more than four certificates", name)
+	}
+	return cas, nil
 }
 
 // readRequest never reads from a terminal. A pasted message could contain more than the

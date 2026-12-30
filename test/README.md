@@ -172,6 +172,7 @@ A is `doc/ARCHITECTURE.md`, D is `doc/DESIGN.md`.
 | Enrolment: errors and their order, damaged and hostile replies (D 13.5, 13.9) | `enroll.open_codes`, `enroll.open_damaged`, `enroll.open_hostile` |
 | Enrolment: foreign CA, exchanged, old and forwarded replies (A 7.2) | `enroll.trust`, `enroll.signature_as_certificate` |
 | `bok enroll`: files, errors, template, `-cert`, `-qr` (D 13.7) | `enroll.program_reply`, `enroll.program_errors`, `enroll.program_template`, `enroll.existing_certificate`, `enroll.qr_code` |
+| Code of the network (D 13.7) | `enroll.network_code` |
 | `bok enroll`: code, passphrase, request only from a file or pipe, pasted messages (D 13.7) | `enroll.dialogue`, `enroll.pasted_attack` |
 | Enrolment up to a working tunnel, renewal (A 7.2) | `enroll.complete`, `enroll.readme_command` |
 | Change of the CA, lost phone (A 7.2) | `enroll.change_ca`, `enroll.change_ca_nodes`, `enroll.lost_phone` |

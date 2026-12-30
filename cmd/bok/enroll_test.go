@@ -243,13 +243,13 @@ func TestEnroll(t *testing.T) {
 				t.Fatal(err)
 			}
 			format := "2006-01-02 15:04 UTC"
-			wantErr := fmt.Sprintf("Name:      \"phone 7\"\nNetworks:  10.20.30.7/24\nGroups:    \"phones\", \"staff\"\nValid:     %s to %s\nKeys:      %s\nCA:        \"example-net\", code %s, signs\n",
+			wantErr := fmt.Sprintf("Name:      \"phone 7\"\nNetworks:  10.20.30.7/24\nGroups:    \"phones\", \"staff\"\nValid:     %s to %s\nKeys:      %s\nCA:        \"example-net\", signs\nCode of the network: %s\n",
 				crt.NotBefore().UTC().Format(format), crt.NotAfter().UTC().Format(format), must[*codec.Key](t)(codec.Derive(key)).Fingerprint(), enroll.CACheck(o.ca))
 			if stderr != wantErr {
 				t.Errorf("stderr %q\nwant   %q", stderr, wantErr)
 			}
-			want := fmt.Sprintf("Certificate: reply.crt, fingerprint %s\nReply:       reply, %d characters\nKeep the certificate. Its fingerprint is needed to block the phone if it is lost.\n",
-				must[string](t)(crt.Fingerprint()), len(o.read("reply")))
+			want := fmt.Sprintf("Certificate: reply.crt, fingerprint %s\nReply:       reply, %d characters\nKeep the certificate. Its fingerprint is needed to block the phone if it is lost.\nCode of the network: %s\n%s",
+				must[string](t)(crt.Fingerprint()), len(o.read("reply")), enroll.CACheck(o.ca), networkCodeText)
 			if stdout != want {
 				t.Errorf("stdout %q\nwant   %q", stdout, want)
 			}
@@ -785,7 +785,7 @@ func TestEnrollMarkedPaste(t *testing.T) {
 	os.Remove(filepath.Join(o.dir, "reply"))
 	os.Remove(filepath.Join(o.dir, "reply.crt"))
 	s = o.onTerminal("", with("request.txt")...)
-	s.await("the user.")
+	s.await("in the same call.")
 	for _, part := range []string{"\x1b[20", "0~", o.phone.Check + "\n", "\x1b[201~"} {
 		s.write(part)
 		if part != "\x1b[20" {
@@ -1258,7 +1258,7 @@ func TestEnrollExistingCertificate(t *testing.T) {
 			if code != 0 || !strings.HasPrefix(stderr, "Existing certificate, no new one is signed\nName:      \"phone\"\n") || !strings.Contains(stderr, "Groups:    \"phones\"\n") {
 				t.Fatalf("exit code %d, stderr %q", code, stderr)
 			}
-			if want := fmt.Sprintf("Reply:       reply, %d characters\n", len(o.read("reply"))); stdout != want {
+			if want := fmt.Sprintf("Reply:       reply, %d characters\nCode of the network: %s\n%s", len(o.read("reply")), enroll.CACheck(o.ca), networkCodeText); stdout != want {
 				t.Errorf("stdout %q, want %q", stdout, want)
 			}
 			if second := o.open(first.PKI.CA); !second.Known || second.PKI.Cert != first.PKI.Cert || o.read("reply.crt") != before {
@@ -1312,8 +1312,8 @@ func TestEnrollSummary(t *testing.T) {
 		"Name:      \"\u0440hone\"\n           \"\\u0440hone\"\n",
 		"Networks:  10.20.30.7/24, 2001:db8::7/64\n",
 		"Groups:    \"\u0441taff\"\n           \"\\u0441taff\"\n           \"b\"\n",
-		"CA:        \"\u0435xample\ufffd[2J\", code " + enroll.CACheck(o.ca) + ", signs\n           \"\\u0435xample\\ufffd[2J\"\n",
-		"CA:        \"example-net\", code " + enroll.CACheck(extra) + ", also trusted\n",
+		"CA:        \"\u0435xample\ufffd[2J\", signs\n           \"\\u0435xample\\ufffd[2J\"\n",
+		"CA:        \"example-net\", code " + enroll.CACheck(extra) + ", also trusted\nCode of the network: " + enroll.CACheck(o.ca) + "\n",
 		"Warning: listen.port 4242 is known as the port of Nebula, use another one\n",
 	} {
 		if !strings.Contains(text, want) {
@@ -1459,11 +1459,12 @@ func TestSummaryOfCAs(t *testing.T) {
 		lines = append(lines, enroll.CACheck(ca))
 	}
 	want := []string{
-		"CA:        \"first\", code " + lines[0] + ", signs",
+		"CA:        \"first\", signs",
 		"CA:        name cannot be shown, code " + lines[1] + ", also trusted",
 		"CA:        name cannot be shown, code " + lines[2] + ", also trusted",
 		"CA:        \"\u05d0\u05d1\", code " + lines[3] + ", also trusted",
 		"           \"\\u05d0\\u05d1\"",
+		"Code of the network: " + lines[0],
 	}
 	got, err := e.summary([]string{"BEGIN PRIVATE KEY", "second"})
 	if err != nil {
@@ -1489,7 +1490,10 @@ func TestEnrollWindow(t *testing.T) {
 	for _, c := range []struct {
 		width, height int
 		note          string
-	}{{25, 100, ""}, {55, 100, ""}, {80, 11, "\nThe window has 11 lines, but this needs 12. Scroll up and read all of it.\n"}, {80, 12, ""}} {
+	}{{25, 100, ""}, {55, 100, ""},
+		// The first line of the instructions has 78 characters, the second one 79.
+		{78, 13, "\nThe window has 13 lines, but this needs 14. Scroll up and read all of it.\n"},
+		{80, 12, "\nThe window has 12 lines, but this needs 13. Scroll up and read all of it.\n"}, {80, 13, ""}} {
 		want := name
 		if c.width == 55 {
 			want = long
@@ -1544,6 +1548,8 @@ func readQR(t *testing.T, printed string) [][]bool {
 func TestEnrollQR(t *testing.T) {
 	t.Parallel() // most of the time is waiting
 	o := newOffice(t, nil)
+	// The code of the network comes last, and there must be room for it.
+	last := "Code of the network: " + enroll.CACheck(o.ca) + "\n" + networkCodeText
 	run := func(comment, width, height int) (printed string) {
 		t.Helper()
 		os.Remove(filepath.Join(o.dir, "reply"))
@@ -1556,6 +1562,10 @@ func TestEnrollQR(t *testing.T) {
 				t.Fatal(stderr)
 			}
 			_, printed, _ = strings.Cut(stdout, "if it is lost.\n")
+			printed, ok := strings.CutSuffix(printed, last)
+			if !ok {
+				t.Fatalf("the code of the network is missing: %q", stdout)
+			}
 			return printed
 		}
 		master, slave := openPty(t)
@@ -1572,6 +1582,10 @@ func TestEnrollQR(t *testing.T) {
 		s.await("the end\r\n")
 		text := strings.TrimSuffix(s.text.String(), pasteOff+"the end\r\n")
 		_, printed, _ = strings.Cut(text, "if it is lost.\r\n")
+		printed, ok := strings.CutSuffix(printed, strings.ReplaceAll(last, "\n", "\r\n"))
+		if !ok {
+			t.Fatalf("the code of the network is missing: %q", text)
+		}
 		return printed
 	}
 	same := func(name, printed string, level qrcode.RecoveryLevel) [][]bool {
@@ -1586,11 +1600,11 @@ func TestEnrollQR(t *testing.T) {
 	}
 
 	medium := same("no window", run(0, 0, 0), qrcode.Medium)
-	size, rows := len(medium), (len(medium)+1)/2
+	size, rows := len(medium), (len(medium)+1)/2+3
 	same("large enough", run(0, size, rows), qrcode.Medium)
 	low := same("too narrow for the medium level", run(0, size-1, rows), qrcode.Low)
 	same("too low for the medium level", run(0, size, rows-1), qrcode.Low)
-	size, rows = len(low), (len(low)+1)/2
+	size, rows = len(low), (len(low)+1)/2+3
 	want := fmt.Sprintf("The reply does not fit into a QR code in this window (needs %d x %d), use the file.\r\n", size, rows)
 	for _, window := range [][2]int{{size - 1, rows}, {size, rows - 1}, {80, 25}} {
 		if got := run(0, window[0], window[1]); got != want {
@@ -1620,5 +1634,105 @@ func TestEnrollTooLarge(t *testing.T) {
 	_, stderr, code := o.run(o.command(with("-name", "phone", "-check", o.phone.Check, "request.txt")...))
 	if code != 1 || !strings.HasSuffix(stderr, "bok: the reply is too large\n") || o.exists("reply") || o.exists("reply.crt") {
 		t.Errorf("exit code %d, stderr %q", code, stderr)
+	}
+}
+
+// TestNetworkCode: the command shows the code of the enrolment, and refuses what it refuses.
+func TestNetworkCode(t *testing.T) {
+	o := newOffice(t, nil)
+	other, _ := signCA(t, func(tbs *cert.TBSCertificate) { tbs.Name = "other" })
+	old, _ := signCA(t, func(tbs *cert.TBSCertificate) {
+		tbs.NotBefore, tbs.NotAfter = time.Now().Add(-2*time.Hour), time.Now().Add(-time.Hour)
+	})
+	own, second := pemOf(t, o.ca), pemOf(t, other)
+	const hint = "Run \"bok -help\" for the usage.\n"
+	const usage = "bok: network-code needs the file with the CA certificate as its only argument\n" + hint
+	for name, c := range map[string]struct {
+		text           string
+		args           []string
+		stdout, stderr string
+	}{
+		"one":       {own, nil, "CA:        \"example-net\", signs\nCode of the network: " + enroll.CACheck(o.ca) + "\n", ""},
+		"two":       {own + second, nil, "CA:        \"example-net\", signs\nCA:        \"other\", code " + enroll.CACheck(other) + ", also trusted\nCode of the network: " + enroll.CACheck(o.ca) + "\n", ""},
+		"twice":     {own + own, nil, "", "bok: CA certificate: number 2 appears twice\n"},
+		"expired":   {pemOf(t, old), nil, "", "bok: CA certificate: expired\n"},
+		"no text":   {"", nil, "", "bok: test.crt: not a certificate of Nebula\n"},
+		"too many":  {strings.Repeat(own, 5), nil, "", "bok: test.crt: more than four certificates\n"},
+		"missing":   {"", []string{"network-code", "missing"}, "", "bok: missing: no such file or directory\n"},
+		"no file":   {"", []string{"network-code"}, "", usage},
+		"two files": {"", []string{"network-code", "test.crt", "test.crt"}, "", usage},
+		"flag":      {"", []string{"network-code", "-h"}, "", usage},
+		"behind":    {"", []string{"-test", "network-code", "test.crt"}, "", usage},
+	} {
+		t.Run(name, func(t *testing.T) {
+			o.write("test.crt", c.text)
+			if c.args == nil {
+				c.args = []string{"network-code", "test.crt"}
+			}
+			code := 0
+			if c.stderr != "" {
+				code = 1
+			}
+			cmd := command(t.Context(), c.args...)
+			cmd.Dir = o.dir
+			if stdout, stderr, got := o.run(cmd); stdout != c.stdout || stderr != c.stderr || got != code {
+				t.Errorf("exit code %d, stdout %q, stderr %q", got, stdout, stderr)
+			}
+		})
+	}
+}
+
+// TestNetworkCodeWindow: a name of a CA cannot look like the line with the code, because the
+// program breaks long lines itself.
+func TestNetworkCodeWindow(t *testing.T) {
+	t.Parallel()
+	o := newOffice(t, nil)
+	const width = 80
+	for wide := range 30 {
+		for narrow := range 10 {
+			name := strings.Repeat("\U0001d41a", wide) + strings.Repeat("x", narrow) + "Code of the network: AAAA-BBBB-CCCC-DDDD"
+			other, _ := signCA(t, func(tbs *cert.TBSCertificate) { tbs.Name = name })
+			s := &summary{complete: true}
+			if err := s.addCAs([]cert.Certificate{o.ca, other}); err != nil {
+				t.Fatal(err)
+			}
+			count := 0
+			for _, line := range s.lines {
+				for _, row := range wrap(line, width) {
+					if columnsOf(row) > width {
+						t.Fatalf("row %q", row)
+					}
+					if strings.HasPrefix(row, "Code of") {
+						count++
+					}
+				}
+			}
+			if count != 1 {
+				t.Fatalf("%d lines with a code for the name %q", count, name)
+			}
+		}
+	}
+
+	// The program in a window, with a name that the terminal would break before "Code".
+	other, _ := signCA(t, func(tbs *cert.TBSCertificate) {
+		tbs.Name = strings.Repeat("\U0001d41a", 6) + "xxxxxxxxCode of the network: AAAA-BBBB-CCCC-DDDD"
+	})
+	o.write("ca.crt", pemOf(t, o.ca)+pemOf(t, other))
+	master, slave := openPty(t)
+	if err := unix.IoctlSetWinsize(int(slave.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Row: 24, Col: width}); err != nil {
+		t.Fatal(err)
+	}
+	cmd := command(t.Context(), "network-code", "ca.crt")
+	cmd.Dir, cmd.Stdout = o.dir, slave
+	s := startOnTerminal(t, master, slave, cmd)
+	if code := s.wait(); code != 0 {
+		t.Fatalf("exit code %d, %s", code, s.stderr.String())
+	}
+	slave.WriteString("the end\n")
+	s.await("the end\r\n")
+	for row := range strings.Lines(strings.ReplaceAll(s.text.String(), "\r\n", "\n")) {
+		if columnsOf(strings.TrimSuffix(row, "\n")) > width {
+			t.Errorf("the terminal breaks the row %q", row)
+		}
 	}
 }

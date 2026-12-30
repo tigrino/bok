@@ -729,7 +729,7 @@ def dialogue(t):
     t.check("the code does not belong to this request, nothing was signed" in term.text, "the message after three attempts")
     term = ask("lower case and spaces after a wrong answer", ["wrong", q.code.lower().replace("-", " ")], 0)
     text = term.text.replace("\r", "")
-    for line in ('Name:      "phone"', "Networks:  10.20.30.7/24", f'CA:        "example-net", code {desk.ca.cert.code}', "Ask the user for the code on the phone"):
+    for line in ('Name:      "phone"', "Networks:  10.20.30.7/24", 'CA:        "example-net", signs', f"\nCode of the network: {desk.ca.cert.code}\n", "Ask the user for the code on the phone"):
         t.check(line in text, f"the terminal shows: {line}")
     phone.open(desk.read("out.reply"))
     t.check("no code, nothing was signed" in ask("empty answer again", [""], 1, out="empty.reply").text, "the message after an empty answer")
@@ -825,6 +825,31 @@ def pasted_attack(t):
     shell.type(f"touch {marker}\nexit\n")
     shell.end()
     t.check(os.path.exists(marker), "precondition: the terminal of this test does execute commands")
+
+
+@test(secs=3, namespace=False)
+def network_code(t):
+    """The code of the network: at the end of bok enroll, also behind a QR code, and with bok network-code"""
+    program(t)
+    desk, second, q = Desk(t), Desk(t, "second", "old-net"), Phone().request
+    line = f"Code of the network: {desk.ca.cert.code}"
+    r = desk.run(q.text, "-name", "phone", "-check", q.code, "-qr")
+    t.need(r.returncode == 0, f"bok enroll: {r.err}")
+    end = r.out.splitlines()[-3:]
+    t.equal(end[0], line, "the third line from the end, behind the QR code")
+    t.check("by telephone or in person" in " ".join(end[1:]), f"and how to pass it on: {end[1:]}")
+
+    def show(*args):
+        return t.run(t.bok, "network-code", *args)
+    desk.write("both.crt", desk.read("ca.crt") + second.read("ca.crt"))
+    r = show(f"{desk.dir}/ca.crt")
+    t.equal((r.returncode, r.out.splitlines(), r.err), (0, ['CA:        "example-net", signs', line], ""), "one CA")
+    r = show(f"{desk.dir}/both.crt")
+    t.equal((r.returncode, r.out.splitlines()[-1]), (0, line), "two CAs: the code of the first one")
+    t.check(f'"old-net", code {second.ca.cert.code}, also trusted' in r.out, "and the other one with its own code")
+    for args in ((), ("-h",), (f"{desk.dir}/ca.crt", "x"), (f"{desk.dir}/missing",), (f"{desk.dir}/keys",), (f"{desk.dir}/ca.key",), (f"{desk.dir}/out.reply.crt",)):
+        r = show(*args)
+        t.check(r.returncode == 1 and not r.out and r.err.startswith("bok: "), f"refused: {[a.split('/')[-1] for a in args]}: {r.err!r}")
 
 
 @test(secs=5, namespace=False)
@@ -980,7 +1005,8 @@ class Network:
         a = self.call(phone, "bok_enroll_open", q["state"], desk.read(out), stored["pki"]["ca"] if stored else None)
         t.need("pki" in a, f"bok_enroll_open: {str(a)[:300]}")
         t.equal((a["known"], a["ca_check"]), (bool(stored), desk.ca.cert.code), "known CA, and its code")
-        t.check(f"code {a['ca_check']}" in r.err, "both ends show the same code of the CA")
+        line = f"Code of the network: {a['ca_check']}"
+        t.check(line in r.err.splitlines() and line in r.out.splitlines(), "both ends show the same code of the network")
         c = phone.host.check(a["config"], a["keys"], json.dumps(a["pki"]))
         t.need("error" not in c, f"bok_check accepts the result: {c}")
         t.equal(c["networks"], [f"{phone.vpn}/24"], "address of the phone")

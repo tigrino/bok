@@ -24,7 +24,7 @@ func showQR(text string) {
 			continue
 		}
 		modules = code.Bitmap() // with its margin
-		if !limited || len(modules) <= width && rowsOf(modules) <= height {
+		if !limited || len(modules) <= width && rowsNeeded(modules) <= height {
 			// Without the filter for the output, which would remove the escape sequences.
 			// There is nothing else in it except spaces and blocks.
 			os.Stdout.WriteString(drawQR(modules))
@@ -36,11 +36,14 @@ func showQR(text string) {
 		return
 	}
 	fmt.Fprintf(stdout, "The reply does not fit into a QR code in this window (needs %d x %d), use the file.\n",
-		len(modules), rowsOf(modules))
+		len(modules), rowsNeeded(modules))
 }
 
-// rowsOf returns the number of lines on the terminal, each of which shows two rows.
-func rowsOf(modules [][]bool) int { return (len(modules) + 1) / 2 }
+// rowsNeeded returns the number of lines on the terminal. Each one shows two rows of the QR
+// code, and the code of the network follows with its text.
+func rowsNeeded(modules [][]bool) int {
+	return (len(modules)+1)/2 + 1 + strings.Count(networkCodeText, "\n")
+}
 
 func drawQR(modules [][]bool) string {
 	// Black on white from the fixed part of the palette, because the first 16 colours

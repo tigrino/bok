@@ -1,4 +1,4 @@
-.Dd December 29, 2026
+.Dd December 30, 2026
 .Dt BOK 1
 .Os
 .Sh NAME
@@ -22,6 +22,9 @@
 .Fl networks Ar list | Fl cert Ar file
 .Op Ar flags
 .Ar request
+.Nm
+.Cm network-code
+.Ar file
 .Nm
 .Fl version | help
 .Sh DESCRIPTION
@@ -136,7 +139,9 @@ The command shows what it is going to sign and asks for the code that the phone 
 Get this code from the user by telephone or in person, not the way the request came, and
 type it.
 A pasted code counts as wrong, and after three wrong codes nothing is signed.
-If the phone does not know the network yet, read the code of the CA to the user.
+If the phone does not know the network yet, the app asks for the code of the network.
+The command shows this code before the question and again at the end.
+Read it to the user by telephone or in person, never send it in a message.
 .Pp
 The phone will trust every CA that the command lists, not only the one that signs.
 .Pp
@@ -198,6 +203,17 @@ Neither
 nor
 .Pa keys
 may be accessible to all users.
+.Ss Showing the code of the network
+.Nm Cm network-code
+shows the code that the app asks for when a phone joins the network.
+.Ar file
+contains the CA certificates, the same as for
+.Fl ca-crt
+of
+.Nm Cm enroll .
+The code belongs to the first one and stays the same as long as this certificate is used.
+It is not secret, but the user must get it by telephone or in person.
+The command works on Linux only.
 .Ss Status of the disguise
 .Cm bok-status
 prints one line for each of these items:

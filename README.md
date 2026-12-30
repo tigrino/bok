@@ -239,8 +239,16 @@ more than the request.
 
 The program asks for the code. Type it, do not paste it. Get it from the user **by
 telephone or in person**, not the way the request came. Whoever controls that way could
-otherwise replace both and join your network. If the phone does not know the network yet,
-read the code of the CA to the user, who compares it in the app.
+otherwise replace both and join your network.
+
+If the phone does not know the network yet, the app also asks for the **code of the network**. It
+protects the phone from a reply that somebody else has made. The program shows it before the
+question and again at the end. Read it to the user in the same call, and never send it in a
+message. The code is the same for all phones, and this command shows it at any time:
+
+```
+bok network-code ca.crt
+```
 
 Before you type the code, read the name, addresses and groups that the program shows. They are
 exactly what it signs. The phone will trust every CA in the list, not only the one that signs.

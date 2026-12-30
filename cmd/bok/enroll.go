@@ -8,11 +8,13 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"time"
 
 	"github.com/slackhq/nebula/cert"
 	"github.com/tigrino/bok/internal/codec"
 	"github.com/tigrino/bok/internal/enroll"
+	"golang.org/x/term"
 )
 
 // defaultDuration is the validity of a certificate, if the CA does not end earlier.
@@ -87,6 +89,40 @@ func enrollPhone(args []string) int {
 	defer e.terminal.close()
 	if err := e.run(); err != nil {
 		return fail(err)
+	}
+	return 0
+}
+
+// networkCode shows the code that a phone asks for when it joins the network. The checks are
+// those of "bok enroll", so that both show the same code or none.
+func networkCode(name string) int {
+	cas, err := readCAs(name)
+	if err != nil {
+		return fail(err)
+	}
+	e := &enrolment{now: time.Now(), cas: cas}
+	if err := e.checkCAs(); err != nil {
+		return fail(err)
+	}
+	s := &summary{complete: true}
+	if err := s.addCAs(cas); err != nil {
+		return fail(err)
+	}
+	if !s.complete {
+		return fail(errNotShown)
+	}
+	// As in the summary, a long name must not look like another line in the window.
+	width, _, err := term.GetSize(int(os.Stdout.Fd()))
+	if err != nil {
+		width = 0 // a file or a pipe
+	}
+	for _, line := range s.lines {
+		for _, row := range wrap(line, width) {
+			// Without the filter, like printRow: it would change nothing in the complete line.
+			if _, err := os.Stdout.WriteString(row + "\n"); err != nil {
+				return fail(err)
+			}
+		}
 	}
 	return 0
 }
@@ -186,6 +222,8 @@ func (e *enrolment) run() error {
 	if e.qr {
 		showQR(reply)
 	}
+	// Behind the QR code, which could push it out of the window.
+	fmt.Fprint(stdout, networkCodeLabel+enroll.CACheck(e.cas[0])+"\n"+networkCodeText)
 	return nil
 }
 

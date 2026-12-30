@@ -732,7 +732,7 @@ is no server, and nothing new answers on the network.
    |                                                    |
    |  <--- reply: encrypted for the phone, ------------ |  4. certificate and reply are
    |  5. bok_enroll_open     signed with the CA key     |     signed
-   |  6. comparison of the code of the CA, only at the first enrolment
+   |  6. the user types the code of the CA, only at the first enrolment
 ```
 
 Both ends are in this repository and use the same package. The reply can travel by e-mail,
@@ -750,9 +750,11 @@ messenger, file or QR code.
 4. The program signs the certificate, puts everything into the reply, signs the reply with the
    CA key and encrypts it for the phone.
 5. The phone opens the reply and checks that it belongs to its request.
-6. At the first enrolment, the user compares the code of the CA with the administrator. This
-   code is the same for every phone of the network, so both codes fit into one telephone call.
-   Later replies must come from a CA that the phone already has.
+6. At the first enrolment, the user gets the code of the CA from the administrator and types
+   it. App and program call it the *code of the network*. It is the same for every phone of the
+   network, so both codes fit into one telephone call. `bok enroll` shows it before the question
+   and at the end, `bok network-code` at any time. Later replies must come from a CA that the
+   phone already has.
 
 **What protects against what**
 
@@ -862,7 +864,8 @@ applies.
 ## 8. Repository, build and packages
 
 ```
-cmd/bok/              the bok program, including "bok keygen", "bok enroll" and "bok ctl"
+cmd/bok/              the bok program, including "bok keygen", "bok enroll",
+                      "bok network-code" and "bok ctl"
 cmd/libbok/           the C interface of the library and its header
 internal/codec/       wire formats, keys
 internal/transport/   socket wrapper, replay cache, decoys, counters

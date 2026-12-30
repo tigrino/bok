@@ -9,3 +9,7 @@ import "errors"
 func enrollPhone([]string) int {
 	return fail(errors.New("enroll works on Linux only"))
 }
+
+func networkCode(string) int {
+	return fail(errors.New("network-code works on Linux only"))
+}
