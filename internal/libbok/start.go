@@ -4,6 +4,7 @@ package libbok
 
 import (
 	"errors"
+	"slices"
 
 	"github.com/rcrowley/go-metrics"
 	"github.com/slackhq/nebula/config"
@@ -16,15 +17,30 @@ import (
 
 // Start starts a node and returns an empty text when it runs. tunFD belongs to the library
 // from the call on, also after an error. logFD is duplicated, a negative number means no log.
-func (l *Library) Start(config, keys, pki string, tunFD, logFD int) (result string) {
+func (l *Library) Start(config, keys, pki string, tunFD, logFD int) string {
+	return l.start(arguments{config, keys, pki}, nil, tunFD, logFD, -1)
+}
+
+// StartNames starts a node like Start, which also fetches the names of hosts. stored is the text
+// from the last result of Names for this network. namesFD is one end of a pair of sockets, over
+// which the app gets the DNS queries that the library cannot answer. It belongs to the library
+// from the call on. -1 means that the node answers no lookups.
+func (l *Library) StartNames(config, keys, pki, stored string, tunFD, logFD, namesFD int) string {
+	return l.start(arguments{config, keys, pki}, &nameRun{stored: stored}, tunFD, logFD, namesFD)
+}
+
+func (l *Library) start(a arguments, hosts *nameRun, tunFD, logFD, namesFD int) (result string) {
 	defer catch(func(text string) { result = text })
 	tun := takeDescriptor(tunFD)
+	app := takeNames(namesFD, tun)
+	defer app.close() // does nothing once the resolver has it
 	r := l.begin()
 	if r == nil {
 		tun.close()
 		return "a node is already running"
 	}
-	if err := l.launch(r, arguments{config, keys, pki}, tun, logFD); err != nil {
+	r.hosts = hosts
+	if err := l.launch(r, a, tun, app, logFD); err != nil {
 		l.finish(r, "")
 		return clean(describe(err))
 	}
@@ -47,7 +63,7 @@ func (l *Library) Start(config, keys, pki string, tunFD, logFD int) (result stri
 
 // launch does everything between the states starting and running. After an error, also
 // after a panic, only the log is still open.
-func (l *Library) launch(r *run, a arguments, tun *descriptor, logFD int) (err error) {
+func (l *Library) launch(r *run, a arguments, tun, app *descriptor, logFD int) (err error) {
 	defer func() {
 		if err != nil {
 			r.logger.Error("Failed to start", "error", clean(describe(err)))
@@ -69,6 +85,9 @@ func (l *Library) launch(r *run, a arguments, tun *descriptor, logFD int) (err e
 	if logErr != nil {
 		return logErr
 	}
+	if app.err != nil {
+		return app.err
+	}
 	n, err := check(a)
 	if err != nil {
 		return err
@@ -82,7 +101,7 @@ func (l *Library) launch(r *run, a arguments, tun *descriptor, logFD int) (err e
 	if newDevice == nil {
 		newDevice = overlay.NewFdDeviceFromConfig
 	}
-	r.node, err = node.New(node.Options{
+	options := node.Options{
 		Config:  r.config,
 		Log:     r.logger,
 		Metrics: metrics.NewRegistry(), // so that the counters begin at 0
@@ -90,8 +109,13 @@ func (l *Library) launch(r *run, a arguments, tun *descriptor, logFD int) (err e
 		Device:  tun.factory(newDevice),
 		Load:    func(*config.C) (*transport.Settings, error) { return r.next.bok, nil },
 		Prepare: func(c *config.C) { c.Settings = r.next.settings },
-	})
-	if err != nil {
+	}
+	if r.hosts != nil {
+		if err := r.hosts.prepare(r, &options, app); err != nil {
+			return err
+		}
+	}
+	if r.node, err = node.New(options); err != nil {
 		return err
 	}
 	r.logWarnings()
@@ -102,6 +126,7 @@ func (l *Library) launch(r *run, a arguments, tun *descriptor, logFD int) (err e
 
 	l.mu.Lock()
 	r.lighthouses = n.lighthouses
+	r.names = n.names
 	l.mu.Unlock()
 	return r.node.Start()
 }
@@ -124,7 +149,11 @@ func (l *Library) openLog(r *run, fd int) error {
 
 // logWarnings logs the warnings of the library. Those of the program come from node.
 func (r *run) logWarnings() {
-	for _, w := range r.next.warnings {
+	warnings := r.next.warnings
+	if r.hosts != nil {
+		warnings = slices.Concat(warnings, r.next.names.warnings(r.next.device))
+	}
+	for _, w := range warnings {
 		r.logger.Warn(w, "subsystem", "bok")
 	}
 }

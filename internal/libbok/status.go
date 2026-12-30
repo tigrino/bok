@@ -5,6 +5,7 @@ package libbok
 import (
 	"net/netip"
 	"slices"
+	"time"
 
 	"github.com/slackhq/nebula"
 
@@ -18,6 +19,13 @@ type status struct {
 	LogDropped      uint64       `json:"log_dropped"`
 	Bok             *node.Status `json:"bok"`
 	Peers           []peer       `json:"peers"`
+	Names           *namesStatus `json:"names"`
+}
+
+// namesStatus tells the app when to call Names.
+type namesStatus struct {
+	Hosts   int    `json:"hosts"`   // with a name
+	Changed uint64 `json:"changed"` // new lists since the start
 }
 
 // peer is a tunnel, or a handshake in progress if Pending is true.
@@ -53,8 +61,25 @@ func (l *Library) Status() (result string) {
 		bok := r.node.Status()
 		s.Bok = &bok
 		s.Peers = append(peers(r.control, lighthouses, false), peers(r.control, lighthouses, true)...)
+		s.Names = statusOfNames(r.node)
 	}
 	return toJSON(s)
+}
+
+// statusOfNames returns nil if the node does not fetch names.
+func statusOfNames(n *node.Node) *namesStatus {
+	table := n.Names()
+	if table == nil {
+		return nil
+	}
+	s := &namesStatus{}
+	_, s.Changed = n.Lighthouses()
+	for _, e := range table.Hosts(time.Now()) {
+		if len(e.Names) > 0 {
+			s.Hosts++
+		}
+	}
+	return s
 }
 
 // peers returns the tunnels, or the handshakes in progress, in the order of their first

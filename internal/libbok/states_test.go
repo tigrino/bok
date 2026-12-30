@@ -87,7 +87,7 @@ func TestWithoutNode(t *testing.T) {
 	if got := n.reload(); got != "no node is running" {
 		t.Errorf("reload: %q", got)
 	}
-	want := `{"state":"stopped","reason":null,"restart_required":false,"log_dropped":0,"bok":null,"peers":[]}`
+	want := `{"state":"stopped","reason":null,"restart_required":false,"log_dropped":0,"bok":null,"peers":[],"names":null}`
 	if got := n.Status(); got != want {
 		t.Errorf("status: %s", got)
 	}

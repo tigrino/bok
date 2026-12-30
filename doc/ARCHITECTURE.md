@@ -679,7 +679,7 @@ runs it in a process of its own. A build for Linux serves the tests.
 ```
  app (Kotlin, JNI)            VpnService, tun device, stored secrets
         |
- C interface                  15 functions, texts and JSON
+ C interface                  16 functions, texts and JSON
         |
  cmd/libbok                   conversion of arguments and results, nothing else
         |
@@ -1190,6 +1190,7 @@ internal/codec/       wire formats, keys
 internal/transport/   socket wrapper, replay cache, decoys, counters
 internal/config/      the sections bok and bok_names, and the key file
 internal/names/       names of hosts: lists, rules and messages
+internal/resolver/    names of hosts: DNS queries of a phone
 internal/node/        start, reload and stop of a node, for program and library
 internal/libbok/      the library without its C interface
 internal/enroll/      requests, replies, invitations and codes, for both ends

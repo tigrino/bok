@@ -3,6 +3,7 @@
 package libbok
 
 import (
+	"fmt"
 	"net/netip"
 	"slices"
 	"strings"
@@ -23,23 +24,17 @@ type nameSettings struct {
 	lighthouses []netip.Addr   // that are asked for their lists
 	servers     []netip.Addr   // for lookups. Without one, they are off
 	search      []string       // the zone comes first
+	fingerprint string         // of the certificate of the phone
 }
 
 // choose fills in what depends on the certificates and the other sections.
 func (s *nameSettings) choose(c *config.C, t *trusted, device deviceSettings) {
 	s.networks = t.certificates[0].Networks()
-	own := make(map[netip.Addr]bool)
+	var own []netip.Prefix
 	for _, crt := range t.certificates {
-		for _, network := range crt.Networks() {
-			own[network.Addr()] = true
-		}
+		own = append(own, crt.Networks()...)
 	}
-	for _, host := range c.GetStringSlice("lighthouse.hosts", nil) {
-		addr, err := netip.ParseAddr(host)
-		if addr = addr.Unmap(); err == nil && !own[addr] && !slices.Contains(s.lighthouses, addr) {
-			s.lighthouses = append(s.lighthouses, addr) // checkCost limits their number
-		}
-	}
+	s.lighthouses = node.AskedLighthouses(c, own)
 
 	s.search = []string{s.Zone}
 	if device.DNS == nil {
@@ -53,7 +48,8 @@ func (s *nameSettings) choose(c *config.C, t *trusted, device deviceSettings) {
 	for _, server := range device.DNS.Servers {
 		// Check lets Nebula refuse everything that is no address.
 		addr, err := netip.ParseAddr(server)
-		if addr = addr.Unmap(); err == nil && !own[addr] && contain(reachable, addr) {
+		if addr = addr.Unmap(); err == nil && contain(reachable, addr) &&
+			!slices.ContainsFunc(own, func(n netip.Prefix) bool { return n.Addr() == addr }) {
 			s.servers = append(s.servers, addr)
 		}
 	}
@@ -116,12 +112,11 @@ func (s *nameSettings) result() *namesResult {
 	return r
 }
 
-// warnings describes what could surprise the users of names. They are not part of the log of
-// Start, because such a node has nothing to do with names.
-func (s *nameSettings) warnings(device deviceSettings) []string {
-	warnings := node.NamesWarnings(s.Settings)
+// warnings describes what could surprise the users of names, besides node.NamesWarnings. They are
+// not part of the log of Start, because such a node has nothing to do with names.
+func (s *nameSettings) warnings(device deviceSettings) (warnings []string) {
 	if !s.Enabled {
-		return warnings
+		return nil
 	}
 	routes := prefixes(device.Routes)
 	reachable := slices.Concat(s.networks, routes)
@@ -160,11 +155,15 @@ type lighthouse struct {
 
 // Names returns the known hosts as JSON. stored is the text from the last result for this
 // network, or empty. The private key and the network keys are not needed. If all arguments are
-// empty, the state of a node is meant, but no node has one yet.
+// empty, the result is the state of the node that is running or was the last to run.
 func (l *Library) Names(config, pki, stored string) (result string) {
 	defer catch(func(text string) { result = failure(codeInternal, text) })
 	if config == "" && pki == "" && stored == "" {
-		return failure(codeNoNames, "no node with names")
+		known := l.namesOfNode()
+		if known == nil {
+			return failure(codeNoNames, "no node with names")
+		}
+		return toJSON(known)
 	}
 	known, err := readNames(config, pki, stored, time.Now())
 	if err != nil {
@@ -191,34 +190,50 @@ func readNames(config, pki, stored string, now time.Time) (*knownNames, error) {
 			return nil, err
 		}
 	}
-	fingerprint, err := t.certificates[0].Fingerprint()
-	if err != nil {
-		return nil, coded(codeCert, err)
+	s := n.names
+	if s.fingerprint, err = t.certificates[0].Fingerprint(); err != nil {
+		return nil, coded(codeCert, fmt.Errorf("pki.cert: %w", err))
 	}
-	known := &knownNames{Node: fingerprint, Zones: []string{n.names.Zone}, Hosts: []node.NameEntry{}, Lighthouses: []lighthouse{}}
-	if !n.names.Enabled {
-		return known, nil
+	if !s.Enabled {
+		return s.withoutHosts(), nil
 	}
 
-	s := n.names
 	s.choose(c, t, deviceSettings{Routes: installedRoutes(c), DNS: n.dns})
 	all, storedErr := names.ParseLists(stored)
 	lists := make(names.Lists)
+	var asked []node.Lighthouse
 	for _, addr := range s.lighthouses {
-		count := 0
+		l := node.Lighthouse{Addr: addr, State: node.FetchNone}
 		if list := all[addr]; list != nil {
-			lists[addr], count = list, list.Len()
+			lists[addr], l.Certificates = list, list.Len()
 		}
-		known.Lighthouses = append(known.Lighthouses, lighthouse{addr, "none", count})
+		asked = append(asked, l)
 	}
-	if storedErr == nil {
-		text := lists.Marshal(s.lighthouses)
-		known.Stored = &text
+	known := s.withHosts(s.table(t.pool, lists).Hosts(now), nil, asked, lists)
+	if storedErr != nil {
+		known.Stored = nil
 	}
-	entries := s.table(t.pool, lists).Hosts(now)
+	return known, nil
+}
+
+// withoutHosts is the result while the names are switched off.
+func (s *nameSettings) withoutHosts() *knownNames {
+	return &knownNames{Node: s.fingerprint, Zones: []string{s.Zone}, Hosts: []node.NameEntry{}, Lighthouses: []lighthouse{}}
+}
+
+// withHosts needs the state of a node, or one that looks the same. connected is nil without a node.
+func (s *nameSettings) withHosts(entries []names.Entry, connected func([]netip.Addr) bool, asked []node.Lighthouse, lists names.Lists) *knownNames {
+	known := s.withoutHosts()
 	for i := range entries {
 		entries[i].Certificate = clean(entries[i].Certificate)
 	}
-	known.Hosts = node.NameEntries(entries, nil)
-	return known, nil
+	known.Hosts = node.NameEntries(entries, connected)
+	order := make([]netip.Addr, len(asked))
+	for i, l := range asked {
+		order[i] = l.Addr
+		known.Lighthouses = append(known.Lighthouses, lighthouse{l.Addr, string(l.State), l.Certificates})
+	}
+	text := lists.Marshal(order)
+	known.Stored = &text
+	return known
 }

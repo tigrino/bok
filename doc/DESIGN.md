@@ -33,6 +33,7 @@ internal/codec/            wire formats and keys
 internal/transport/        socket wrapper and everything with state
 internal/config/           the sections bok and bok_names, and the key file
 internal/names/            names of hosts (section 15)
+internal/resolver/         DNS queries of a phone (section 15.10)
 ```
 
 | Package | Imports from this project | Imports from Nebula |
@@ -290,6 +291,11 @@ type Options struct {
 
 	LoadNames func(c *config.C) (*names.Settings, error) // section 15.1
 	StateDir  string                                     // section 15.8
+
+	Fetch   bool            // this and the following: sections 15.1 and 15.9
+	Lists   names.Lists
+	Search  func() []string
+	OnLists func()
 }
 
 type Node struct{ /* unexported */ }
@@ -348,6 +354,7 @@ type Library struct {
 func (l *Library) Version() string                      // JSON
 func (l *Library) Check(config, keys, pki string) string // JSON
 func (l *Library) Start(config, keys, pki string, tunFD, logFD int) string
+func (l *Library) StartNames(config, keys, pki, stored string, tunFD, logFD, namesFD int) string // section 15.11
 func (l *Library) Wait() string
 func (l *Library) Stop()
 func (l *Library) Rebind()
@@ -1894,9 +1901,10 @@ This is the content of `cmd/libbok/bok.h`:
  * Texts are UTF-8 and end with a zero byte. Arguments are only read during the call. Each
  * returned text belongs to the caller, who releases it with bok_free.
  *
- * All functions may be called from any thread. bok_start, bok_stop, bok_check, bok_reload,
- * bok_names, bok_enroll_request, bok_enroll_open and bok_invite_open take noticeable time, and
- * bok_wait blocks until the node ends, so none of them belongs on a user interface thread. */
+ * All functions may be called from any thread. bok_start, bok_start_names, bok_stop, bok_check,
+ * bok_reload, bok_names, bok_enroll_request, bok_enroll_open and bok_invite_open take noticeable
+ * time, and bok_wait blocks until the node ends, so none of them belongs on a user interface
+ * thread. */
 #ifndef BOK_H
 #define BOK_H
 
@@ -1919,6 +1927,13 @@ char *bok_check(const char *config, const char *keys, const char *pki);
  * means no log. */
 char *bok_start(const char *config, const char *keys, const char *pki, int tun_fd, int log_fd);
 
+/* Starts a node like bok_start, which also fetches the names of hosts. names is the text that
+ * bok_names returned in "stored" for this network, or NULL. names_fd is one end of a pair of
+ * sockets (AF_UNIX, SOCK_SEQPACKET). It belongs to the library from this call on, also after an
+ * error. -1 means that the node answers no lookups. */
+char *bok_start_names(const char *config, const char *keys, const char *pki, const char *names,
+                      int tun_fd, int log_fd, int names_fd);
+
 /* Waits for the end of the node that is starting, running or stopping now. Without one it
  * returns at once. Returns the reason if this node, or without one the node started last,
  * has ended because of an error, otherwise NULL. */
@@ -1937,10 +1952,10 @@ char *bok_reload(const char *config, const char *keys, const char *pki);
 /* State of the node as JSON. */
 char *bok_status(void);
 
-/* The known hosts as JSON. With config, pki and names it does not depend on a node: config and pki
- * are as for bok_check, but pki may leave out the key, and names is the text that bok_names
- * returned in "stored" for this network, or NULL. If all three are NULL or empty, the result is
- * the code "no_names", because no node fetches names yet. */
+/* The known hosts as JSON. With config, pki and names as for bok_start_names it does not depend on
+ * a node, and pki may leave out the key. If all three are NULL or empty, it is the state of the
+ * node that is running or was the last to run, or the code "no_names" if that one was not started
+ * with bok_start_names. */
 char *bok_names(const char *config, const char *pki, const char *names);
 
 /* A new network key, one line. */
@@ -2001,11 +2016,11 @@ All JSON results are objects in one line. Lists are never `null`.
 **bok_version**
 
 ```json
-{"bok": "0.2.0", "nebula": "1.12.0", "interface": 1, "enroll": 1, "invite": 1}
+{"bok": "0.2.0", "nebula": "1.12.0", "interface": 1, "enroll": 1, "invite": 1, "names": 1}
 ```
 
 `enroll` is the version of the formats in section 13. If it is missing, the library has no
-enrolment. `invite` says the same about section 14.
+enrolment. `invite` says the same about section 14, and `names` about section 15.
 
 **bok_check**, valid configuration:
 
@@ -2059,7 +2074,8 @@ otherwise:
   "peers": [
     {"name": "lighthouse", "vpn_addrs": ["10.20.30.1"], "remote": "203.0.113.10:23817", "relays": [], "pending": false, "lighthouse": true},
     {"name": null, "vpn_addrs": ["10.20.30.2"], "remote": null, "relays": ["10.20.30.1"], "pending": true, "lighthouse": false}
-  ]
+  ],
+  "names": {"hosts": 12, "changed": 3}
 }
 ```
 
@@ -3508,6 +3524,7 @@ func ParseList(data []byte) (l *List, skipped int, err error)
 func (l *List) Bytes() []byte
 func (l *List) Hash() [32]byte
 func (l *List) Len() int                         // number of certificates
+func (l *List) Skipped() int                     // number of other entries
 func (l *List) Certificates() []cert.Certificate // read again with each call
 
 // Lists are the lists of a phone, by the VPN address of the lighthouse.
@@ -3570,6 +3587,9 @@ func Collisions(name string, networks []netip.Prefix, known []cert.Certificate, 
 // Answer is the service of a lighthouse. It returns nil for everything that is no request.
 func Answer(l *List, request []byte) []byte
 
+// IsReply reports whether a message is a reply at all.
+func IsReply(message []byte) bool
+
 // Fetch is one attempt to get the list of one lighthouse. It is used by one goroutine.
 type Fetch struct{ /* unexported */ }
 
@@ -3620,12 +3640,17 @@ LoadNames func(c *config.C) (*names.Settings, error) // nil: neither service nor
 Fetch     bool        // the node is a phone
 StateDir  string      // of a lighthouse, "" means that nothing is stored
 Lists     names.Lists // of a phone, may be nil
-OnLists   func()      // after a change of the table, must not block
+Search    func() []string // search domains without the zone, called after LoadNames, may be nil
+OnLists   func()      // when there is a new list, must not block, may be nil
 
 // node.Node
 func (n *Node) Names() *names.Table // nil unless Fetch is set and the names are enabled
 func (n *Node) Lists() names.Lists
 func (n *Node) Refresh(missing bool) <-chan struct{}
+func (n *Node) Lighthouses() (all []Lighthouse, changed uint64) // address, state, certificates
+
+// AskedLighthouses returns the addresses that a round asks.
+func AskedLighthouses(c *config.C, own []netip.Prefix) []netip.Addr
 ```
 
 The library sets `LoadNames` and `Fetch` only for `bok_start_names`, the program sets `LoadNames`
@@ -4086,10 +4111,14 @@ message into a channel with 16 places and drops it if this is full. One goroutin
 else.
 
 A list that is `FetchDone` replaces the one of this lighthouse. Then a new table is made and
-`OnLists` is called. `silent` and `failed` leave the old list in place. A reload makes a new table
+`OnLists` is called, but not after a reload. `silent` and `failed` leave the old list in place. A reload makes a new table
 with the new settings, networks, CAs and block list, and drops the lists of addresses that are no
 longer in `lighthouse.hosts`. With `enabled: false` there is no table and no round, and `Refresh`
 returns nil. The lists stay in memory, and a reload with `enabled: true` begins a round.
+
+**The first request** leaves directly after the start. Nebula keeps it until the tunnel is up, so
+the list comes about 10 ms after the tunnel (section 15.15). Lookups in the first 2 seconds wait for
+it.
 
 **A panic** in this goroutine is caught and logged as `Names are no longer renewed` with `error`.
 Table and lookups continue, and `Refresh` returns nil from then on. A panic of the handler counts as
@@ -4115,6 +4144,8 @@ inner device has `Shutdown`, the wrapper has it, otherwise not. If the inner que
 `Write`. Answers are written with `Write` of the first queue, which is safe for concurrent use. A
 lock ensures that `Close` does not return during a write of the resolver, and that none follows,
 because the number of the descriptor could be reused. `Close` closes the inner device exactly once.
+A device with `Shutdown` is woken first and closed after the last write. The others are files of Go,
+whose `Close` ends a write that waits, so they are closed first.
 Everything that is kept beyond the call, such as waiting and foreign queries, is a copy, since a
 packet is only valid until the next `Read`.
 
@@ -4188,7 +4219,8 @@ buffer of 8192 bytes. In an answer that is passed on, the TTL of every record in
 is at most 60, except in the OPT record, where this field has another meaning. Nothing else in the
 records changes. Android keeps answers for the network of the VPN, also when the network below
 changes, so a forged one from a hostile WLAN would otherwise live on in mobile data. An answer whose
-records cannot be read becomes SERVFAIL. After that, an answer above the largest size is replaced by
+records cannot be read becomes SERVFAIL, also one with a name that has a pointer beyond the end or
+more than 10 pointers. After that, an answer above the largest size is replaced by
 one with the question only, NOERROR, TC 1, and an OPT record if the query had one. The following
 attempt with TCP is refused, so this lookup fails.
 
@@ -4329,14 +4361,14 @@ on:
 | Case | Result |
 |---|---|
 | -1 | no lookups |
-| every other number that is no open descriptor | `names descriptor: bad file descriptor`, nothing to close |
+| every other number that is no open descriptor, or that of `tun_fd` | `names descriptor: bad file descriptor`, nothing to close |
 | no `AF_UNIX` socket of the type `SOCK_SEQPACKET` | `names descriptor: not a socket for packets`, closed |
 | refused because of the state, or another error of the start | closed before the return |
 | node ends in any way | closed before `bok_stop` and `bok_wait` return |
 
 The order of the checks is: state, tun descriptor, log descriptor, names descriptor, configuration.
 The library makes it non-blocking and close-on-exec and closes it exactly once. If the app closes
-its end, the node continues, and foreign names get SERVFAIL.
+its end, the node continues, and foreign names get SERVFAIL, also those that wait for an answer.
 
 **What the app has to do**
 
@@ -4414,7 +4446,7 @@ bok_names:
 | `bok_names: all traffic goes through the VPN, but lookups of other names do not` | library | route `0.0.0.0/0` or `::/0` to install, no section `dns` |
 
 The last four appear only if `enabled` is true. In the library, all of them are part of the result
-of `bok_check`. The log of a node that was started with `bok_start` does not contain them.
+of `bok_check`. The log contains them if the node was started with `bok_start_names`.
 
 **Log messages**, with `subsystem=bok`. `hosts` is the number of certificates in the list.
 
@@ -4545,12 +4577,15 @@ port 853, all modes of Private DNS, change of the network below, Android 8 and 9
 | Resolver of Android (source, branch main) | Buffer of 8192 bytes, OPT record only with encrypted DNS. A name with a dot is asked as it is first, then with each search domain, also after an error of the server. SERVFAIL is asked again |
 | Rules of section 15.5 | A model of steps 1 to 4 gives the results in the table of cases. In 100000 random sets the order of the certificates had no effect, and no certificate got a name with a dot outside of the zone |
 
-Not tested: the wrapped device, the resolver, and storage under systemd.
+| Time until the first list, 100 starts of the library with a real lighthouse | The tunnel is up after 0.3 to 1.2 s, median 0.7 to 1.0 s, because replies of the first second after the start are refused (section 3.6). The list follows at most 10 ms later, since Nebula has kept the request |
+| Cost of the wrapped device for ordinary packets | 3 ns for each packet from the phone and 2.5 ns for each one to it, without an allocation. At the 2.4 Gbit/s that the library reaches, one packet takes about 4300 ns |
+
+Not tested: storage under systemd.
 
 ### 15.16 Order of the implementation
 
 Two steps, each with its tests and complete in itself. Only the version after the second one is
-released. **The first step is implemented, the second one is not.**
+released. Both are implemented.
 
 **Step 1: settings, lighthouse, list of hosts**
 
@@ -4559,7 +4594,7 @@ released. **The first step is implemented, the second one is not.**
 - `bok invite -settings`, the warning of `Collisions` in `bok invite` and `bok enroll`
 - `bok_check` with `names` (complete, also `servers` and `search_domains`) and
   `certificate.fingerprint`
-- `bok_names` with arguments. The form with NULL always returns `no_names`
+- `bok_names` with arguments. After this step alone, the form with NULL always returned `no_names`
 
 The tests ask the lighthouse with the implementation of the independent suite, which also makes
 texts in the form of section 15.4 for `bok_names`. The app can build storage and list of hosts with
@@ -4569,4 +4604,4 @@ this step.
 
 - `Fetch`, the rounds, `resolver`
 - `bok_start_names`, `bok_names` with NULL, `names` in `bok_status`, `restart_required`
-- `"names": 1` in `bok_version`, which says that all of it is there. In step 1 the field is missing
+- `"names": 1` in `bok_version`, which says that all of it is there

@@ -66,6 +66,9 @@ func check(a arguments) (*checked, error) {
 	}
 	n.device = deviceSettings{Routes: installedRoutes(c), MTU: mtu(c), DNS: n.dns}
 	n.names.choose(c, trusted, n.device)
+	if n.names.fingerprint, err = n.certificate.Fingerprint(); err != nil {
+		return nil, coded(codeCert, fmt.Errorf("pki.cert: %w", err))
+	}
 	n.lighthouses = lighthouses(c)
 	n.settings = c.Settings
 	return n, nil
@@ -166,10 +169,6 @@ func (l *Library) Check(config, keys, pki string) (result string) {
 		NotAfter    string `json:"not_after"`
 		Fingerprint string `json:"fingerprint"`
 	}
-	fingerprint, err := n.certificate.Fingerprint()
-	if err != nil {
-		return failure(codeCert, "pki.cert: "+err.Error())
-	}
 	networks := []string{}
 	for _, network := range n.certificate.Networks() {
 		networks = append(networks, network.String())
@@ -181,11 +180,11 @@ func (l *Library) Check(config, keys, pki string) (result string) {
 		Names    *namesResult `json:"names"`
 		Warnings []string     `json:"warnings"`
 	}{
-		certificate{clean(n.certificate.Name()), utc(n.certificate.NotBefore()), utc(n.certificate.NotAfter()), fingerprint},
+		certificate{clean(n.certificate.Name()), utc(n.certificate.NotBefore()), utc(n.certificate.NotAfter()), n.names.fingerprint},
 		networks,
 		n.device,
 		n.names.result(),
-		cleanAll(slices.Concat(n.warnings, n.nodeWarnings(), n.names.warnings(n.device))),
+		cleanAll(slices.Concat(n.warnings, n.nodeWarnings(), node.NamesWarnings(n.names.Settings), n.names.warnings(n.device))),
 	})
 }
 

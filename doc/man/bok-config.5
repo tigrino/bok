@@ -100,10 +100,13 @@ If a name in
 .Va static_host_map
 has more than 8 addresses, only 8 of them are used.
 .Ss The section bok_names
-Phones are going to find the hosts of the network by names such as
+Phones find the hosts of the network by names such as
 .Ql nas.bok .
-This is not finished: the lighthouses already hand out the list of names, but no phone uses it yet.
-Computers do not use it and need entries in
+They get the list of names from the lighthouses and answer the names in the zone themselves.
+All other names go to the DNS server that the phone would use without the VPN, or to those in the
+section
+.Va dns .
+Computers do not use the list and need entries in
 .Pa /etc/hosts .
 The section and all of its options are optional:
 .Bd -literal -offset indent

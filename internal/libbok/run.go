@@ -34,6 +34,7 @@ type run struct {
 	node    *node.Node
 	control *nebula.Control
 	device  deviceSettings // for which the app has created the tun device
+	hosts   *nameRun       // nil unless it was started by StartNames
 
 	// next is what node reads at the start and in a reload. In a reload it is protected
 	// by reloading.
@@ -50,6 +51,7 @@ type run struct {
 	restart     bool // Nebula has an option that only a new start applies
 	changed     bool // the tun device no longer fits the configuration
 	lighthouses map[netip.Addr]bool
+	names       *nameSettings
 
 	ending sync.Once
 	done   chan struct{} // closed when everything is closed and the state is stopped
@@ -64,7 +66,7 @@ func (l *Library) begin() *run {
 		return nil
 	}
 	r := &run{state: starting, logger: slog.New(slog.DiscardHandler), done: make(chan struct{})}
-	l.current, l.reason, l.log = r, "", nil
+	l.current, l.reason, l.log, l.lastNames = r, "", nil, nil
 	return r
 }
 
@@ -114,6 +116,7 @@ func closeDevice(c *nebula.Control) {
 func (l *Library) finish(r *run, reason string) {
 	r.ending.Do(func() {
 		r.awaitReload()
+		last := l.endNames(r)
 		if r.log != nil {
 			r.log.close()
 		}
@@ -125,7 +128,7 @@ func (l *Library) finish(r *run, reason string) {
 			reason = "" // the caller of Start gets an error
 		}
 		r.reason = reason
-		l.current, l.reason = nil, reason
+		l.current, l.reason, l.lastNames = nil, reason, last
 		close(r.done)
 	})
 }
@@ -179,6 +182,7 @@ func (l *Library) Rebind() {
 	if r := l.running(); r != nil {
 		// Nebula ignores the call if the node has begun to stop meanwhile.
 		r.control.RebindUDPServer()
+		r.node.Refresh(false)
 	}
 }
 

@@ -57,6 +57,11 @@ func bok_start(config, keys, pki *C.bok_text, tun_fd, log_fd C.int) *C.char {
 	return result(library.Start(text(config), text(keys), text(pki), int(tun_fd), int(log_fd)))
 }
 
+//export bok_start_names
+func bok_start_names(config, keys, pki, names *C.bok_text, tun_fd, log_fd, names_fd C.int) *C.char {
+	return result(library.StartNames(text(config), text(keys), text(pki), text(names), int(tun_fd), int(log_fd), int(names_fd)))
+}
+
 //export bok_wait
 func bok_wait() *C.char {
 	return result(library.Wait())

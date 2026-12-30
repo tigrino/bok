@@ -16,6 +16,7 @@ removes a file or section.
 | `internal/libbok/` | The library without its C interface |
 | `internal/enroll/` | Enrolment and invitation of phones: formats, codes, checks for both ends |
 | `internal/names/` | Names of hosts: lists of certificates, rules, messages |
+| `internal/resolver/` | DNS queries of a phone: packets, answers, socket to the app |
 | `internal/codec/` | Wire formats and keys |
 | `internal/transport/` | Socket wrapper, replay cache, decoys, counters |
 | `internal/config/` | The sections `bok` and `bok_names`, and the key file |
@@ -50,7 +51,7 @@ Section numbers refer to `doc/ARCHITECTURE.md`. Its rules are implemented as des
 | Enrolment of phones, change of the CA, lost phone | section 7.2, `doc/DESIGN.md` section 13, `README.md`, Adding a phone |
 | Invitations with QR codes or an encrypted file | section 7.3, `doc/DESIGN.md` section 14 |
 | Automatic renewal of certificates, open problem | section 7.4 |
-| Names of hosts on phones, version 1.1.0, in progress | section 7.5, `doc/DESIGN.md` section 15 |
+| Names of hosts on phones | section 7.5, `doc/DESIGN.md` section 15 |
 | Repository layout, build, Debian package | section 8 |
 | Alternatives that were rejected | section 9 |
 | Test results, required tests, phases | section 10 |

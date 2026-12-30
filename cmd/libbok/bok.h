@@ -3,9 +3,10 @@
  * Texts are UTF-8 and end with a zero byte. Arguments are only read during the call. Each
  * returned text belongs to the caller, who releases it with bok_free.
  *
- * All functions may be called from any thread. bok_start, bok_stop, bok_check, bok_reload,
- * bok_names, bok_enroll_request, bok_enroll_open and bok_invite_open take noticeable time, and
- * bok_wait blocks until the node ends, so none of them belongs on a user interface thread. */
+ * All functions may be called from any thread. bok_start, bok_start_names, bok_stop, bok_check,
+ * bok_reload, bok_names, bok_enroll_request, bok_enroll_open and bok_invite_open take noticeable
+ * time, and bok_wait blocks until the node ends, so none of them belongs on a user interface
+ * thread. */
 #ifndef BOK_H
 #define BOK_H
 
@@ -28,6 +29,13 @@ char *bok_check(const char *config, const char *keys, const char *pki);
  * means no log. */
 char *bok_start(const char *config, const char *keys, const char *pki, int tun_fd, int log_fd);
 
+/* Starts a node like bok_start, which also fetches the names of hosts. names is the text that
+ * bok_names returned in "stored" for this network, or NULL. names_fd is one end of a pair of
+ * sockets (AF_UNIX, SOCK_SEQPACKET). It belongs to the library from this call on, also after an
+ * error. -1 means that the node answers no lookups. */
+char *bok_start_names(const char *config, const char *keys, const char *pki, const char *names,
+                      int tun_fd, int log_fd, int names_fd);
+
 /* Waits for the end of the node that is starting, running or stopping now. Without one it
  * returns at once. Returns the reason if this node, or without one the node started last,
  * has ended because of an error, otherwise NULL. */
@@ -46,10 +54,10 @@ char *bok_reload(const char *config, const char *keys, const char *pki);
 /* State of the node as JSON. */
 char *bok_status(void);
 
-/* The known hosts as JSON. With config, pki and names it does not depend on a node: config and pki
- * are as for bok_check, but pki may leave out the key, and names is the text that bok_names
- * returned in "stored" for this network, or NULL. If all three are NULL or empty, the result is
- * the code "no_names", because no node fetches names yet. */
+/* The known hosts as JSON. With config, pki and names as for bok_start_names it does not depend on
+ * a node, and pki may leave out the key. If all three are NULL or empty, it is the state of the
+ * node that is running or was the last to run, or the code "no_names" if that one was not started
+ * with bok_start_names. */
 char *bok_names(const char *config, const char *pki, const char *names);
 
 /* A new network key, one line. */

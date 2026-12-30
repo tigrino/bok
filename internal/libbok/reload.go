@@ -33,11 +33,16 @@ func (l *Library) Reload(config, keys, pki string) (result string) {
 	applied := r.config.ReloadConfigString("{}")
 	applied.Log(r.logger)
 	r.logWarnings()
+	changed := !n.device.equal(r.device)
+	if r.hosts != nil {
+		changed = r.hosts.apply(n) || changed
+	}
 
 	l.mu.Lock()
 	r.restart = applied.RestartRequired
-	r.changed = !n.device.equal(r.device)
+	r.changed = changed
 	r.lighthouses = n.lighthouses
+	r.names = n.names
 	l.mu.Unlock()
 	if applied.Failed || applied.Err != nil {
 		return "the configuration was only partly applied, see the log"

@@ -255,8 +255,8 @@ offline and protect it with a passphrase (`bok-cert ca -encrypt`).
 ### Adding a phone
 
 Install the [app](https://github.com/tigrino/bok-android-client/releases) on the phone, which
-needs Android 8.0 or newer. Bok does not provide names of computers on phones yet, so use their VPN
-addresses.
+needs Android 8.0 or newer. An app that supports it also finds the computers of the network by name,
+see [Names of hosts](#names-of-hosts). Their VPN addresses always work.
 
 There are two ways. An invitation is quick, a request is safer, because the private key never
 leaves the phone. Both work on Linux only, in the directory with `ca.crt`, `ca.key` and `keys`,
@@ -342,9 +342,15 @@ architecture document describes what to do then, and how to change the CA.
 
 ### Names of hosts
 
-Phones are going to reach a computer by its name, for example `nas.bok`. **This is not finished:
-phones still need the VPN addresses.** The list of names on the lighthouses and the settings for it
-exist already. Computers do not use the list. Enter the names in `/etc/hosts` there.
+A phone reaches a computer of the network by its name, for example `nas.bok`. This needs version
+1.1.0 of Bok on a lighthouse and an app with a library of this version. The other nodes can keep
+version 1.0.0. Computers do not use the names. Enter them in `/etc/hosts` there.
+
+**How it works.** The phone gets the list of names from the lighthouses through the VPN and keeps it,
+so names also work when no lighthouse answers. It checks each entry itself, because the names come
+from the certificates that your CA has signed. Names that end with `.bok` are answered on the phone
+and never leave it while the VPN runs, except in programs with a DNS server of their own. All other
+names go to the DNS server that the phone would use without the VPN.
 
 **Give every node its complete name,** `nas.bok`, when you create its certificate. `.bok` is the
 zone of the network. A network can use another one, for example a domain of your own such as
@@ -401,6 +407,20 @@ bok_names:
 `bok invite -settings` copies zone and fixed names from the configuration of the node, but no routes.
 In version 1.0.0 it leaves them out without a word. About 64 short fixed names fit into the QR codes
 together with the usual settings. All options are described in bok-config(5).
+
+**What to expect on the phone**
+
+- A new computer can be unknown for up to 40 seconds after it has contacted a lighthouse.
+- Chrome sends `nas.bok` in its address bar to the search engine. Type `nas.bok/` or
+  `http://nas.bok`.
+- While the VPN is off, `nas.bok` goes to a foreign DNS server, which could answer with an address
+  of its own.
+- With a fixed provider for Private DNS in the settings of Android, no names of the VPN work.
+- Phones cannot reach a DNS server that runs on the first lighthouse, unless the section `dns` of
+  their settings names it.
+- If all traffic goes through the VPN, lookups of other names still use the network below it. The
+  section `dns` with `match_domains: []` changes that.
+- One lighthouse can hand out the names of about 700 nodes.
 
 ### Changing the network key
 

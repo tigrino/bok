@@ -23,6 +23,9 @@ import (
 // interfaceVersion is BOK_INTERFACE in cmd/libbok/bok.h.
 const interfaceVersion = 1
 
+// namesVersion tells the app that the library has names, with fetching and lookups.
+const namesVersion = 1
+
 // Library runs at most one node at a time. All methods may be called concurrently. A
 // Library must not be copied, and a process must use only one, because Nebula has global
 // variables.
@@ -33,6 +36,8 @@ type Library struct {
 	current *run       // nil in the state stopped
 	reason  string     // why the last run ended
 	log     *logWriter // of the current or the last run, nil without a log
+
+	lastNames *knownNames // of the last run, nil if it had none
 
 	// newDevice replaces the tun device in tests.
 	newDevice func(fd *int) overlay.DeviceFactory
@@ -55,5 +60,6 @@ func (l *Library) Version() (result string) {
 		Interface int    `json:"interface"`
 		Enroll    int    `json:"enroll"`
 		Invite    int    `json:"invite"`
-	}{l.BokVersion, node.NebulaVersion(), interfaceVersion, enroll.FormatVersion, enroll.FormatVersion})
+		Names     int    `json:"names"`
+	}{l.BokVersion, node.NebulaVersion(), interfaceVersion, enroll.FormatVersion, enroll.FormatVersion, namesVersion})
 }
