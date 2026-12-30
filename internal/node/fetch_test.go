@@ -1,0 +1,449 @@
+package node
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/binary"
+	"fmt"
+	"log/slog"
+	"net/netip"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/slackhq/nebula/cert"
+
+	"github.com/tigrino/bok/internal/names"
+)
+
+// phoneFixture is a nameFetcher with lighthouses made of functions. It runs in a bubble of
+// synctest, in which time passes only while everybody waits.
+type phoneFixture struct {
+	*nameFetcher
+	t       *testing.T
+	log     logBuffer
+	set     *names.Settings
+	pool    *cert.CAPool
+	hosts   []netip.Addr
+	answers map[netip.Addr]func(message []byte) []byte
+	start   time.Time
+	stop    context.CancelFunc
+
+	mu   sync.Mutex
+	sent []string // each request with its time
+	told int      // calls of onLists
+}
+
+var (
+	one = netip.MustParseAddr("10.20.30.1")
+	two = netip.MustParseAddr("10.20.30.2")
+)
+
+func newPhoneFixture(t *testing.T, a *authority, stored names.Lists, hosts ...netip.Addr) *phoneFixture {
+	p := &phoneFixture{
+		t: t, set: names.Default(), pool: a.pool(), hosts: hosts, start: time.Now(),
+		answers: make(map[netip.Addr]func([]byte) []byte),
+	}
+	f := newNameFetcher(slog.New(slog.NewTextHandler(&p.log, &slog.HandlerOptions{Level: slog.LevelDebug})), stored)
+	p.nameFetcher = f
+	f.uptime = func() time.Duration { return time.Since(p.start) + 1000*time.Hour } // the computer runs for a while
+	f.random = rand.Reader
+	f.settings = func() *names.Settings { return p.set }
+	f.requestLen = func() int { return names.RequestLen }
+	f.onLists = func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.told++
+	}
+	f.makeTable = func(lists names.Lists) *names.Table {
+		return names.NewTable(p.set, []netip.Prefix{netip.MustParsePrefix("10.20.30.7/24")}, nil, p.pool, lists)
+	}
+	f.send = func(to netip.Addr, message []byte) {
+		p.mu.Lock()
+		p.sent = append(p.sent, fmt.Sprintf("%s %v", to, time.Since(p.start).Truncate(time.Millisecond)))
+		p.mu.Unlock()
+		if answer := p.answers[to]; answer != nil {
+			if r := answer(message); r != nil {
+				f.handle([]netip.Addr{to}, r)
+			}
+		}
+	}
+	return p
+}
+
+func (p *phoneFixture) run() {
+	p.configure(p.hosts)
+	ctx, cancel := context.WithCancel(p.t.Context())
+	p.stop = cancel
+	go p.nameFetcher.run(ctx)
+	synctest.Wait()
+}
+
+// sleep also waits until everything that happens at the end of this time is over.
+func (p *phoneFixture) sleep(d time.Duration) {
+	time.Sleep(d)
+	synctest.Wait()
+}
+
+// wait waits for the channel and returns how long it took.
+func (p *phoneFixture) wait(c <-chan struct{}) time.Duration {
+	p.t.Helper()
+	if c == nil {
+		return -1
+	}
+	begin := time.Now()
+	<-c
+	d := time.Since(begin)
+	synctest.Wait()
+	return d
+}
+
+func (p *phoneFixture) states() string {
+	var all []string
+	for _, l := range p.lighthouses() {
+		all = append(all, fmt.Sprint(l.State, " ", l.Certificates))
+	}
+	return strings.Join(all, ", ")
+}
+
+func (p *phoneFixture) wantAsked(what string, want ...string) {
+	p.t.Helper()
+	if sent := p.takeSent(); !slices.Equal(sent, want) {
+		p.t.Errorf("%s: %q\nwant %q", what, sent, want)
+	}
+}
+
+// takeSent returns the requests since the last call.
+func (p *phoneFixture) takeSent() []string {
+	synctest.Wait()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	sent := p.sent
+	p.sent = nil
+	return sent
+}
+
+func (p *phoneFixture) toldTimes() int {
+	synctest.Wait()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.told
+}
+
+func (p *phoneFixture) knows(name string) bool {
+	table := p.table.Load()
+	return table != nil && table.Lookup(name, time.Now()).Kind == names.Known
+}
+
+func listOf(t *testing.T, certificates ...cert.Certificate) *names.List {
+	t.Helper()
+	var data []byte
+	for _, c := range certificates {
+		b := must[[]byte](t)(c.Marshal())
+		data = append(data, byte(c.Version()))
+		data = binary.BigEndian.AppendUint16(data, uint16(len(b)))
+		data = append(data, b...)
+	}
+	l, _, err := names.ParseList(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
+func serve(l *names.List) func([]byte) []byte {
+	return func(message []byte) []byte { return names.Answer(l, message) }
+}
+
+func TestFetchFirstRound(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := newAuthority(t)
+		p := newPhoneFixture(t, a, nil, one, two)
+		p.answers[one] = serve(listOf(t, a.member("nas.bok", "10.20.30.5", -1, 1)))
+		p.run()
+		defer p.stop()
+		p.wantAsked("start", "10.20.30.1 0s", "10.20.30.2 0s")
+		if !p.knows("nas.bok") || p.states() != "current 1, asking 0" || p.toldTimes() != 1 || p.changed.Load() != 1 {
+			t.Errorf("%s, told %d times", p.states(), p.toldTimes())
+		}
+		// The other one could know more, so a name that is missing waits, but only until 2 seconds
+		// after the beginning.
+		p.sleep(500 * time.Millisecond)
+		if d := p.wait(p.refresh(true)); d != 1500*time.Millisecond {
+			t.Errorf("waited %v", d)
+		}
+		if p.refresh(true) != nil {
+			t.Error("a second wait")
+		}
+		p.sleep(20 * time.Second)
+		p.wantAsked("silent", "10.20.30.2 1s", "10.20.30.2 3s")
+		if p.states() != "current 1, silent 0" {
+			t.Error(p.states())
+		}
+		if text := p.log.take(); !strings.Contains(text, `level=DEBUG msg="No list of names from a lighthouse" lighthouse=10.20.30.2 state=silent`) ||
+			!strings.Contains(text, `msg="List of names changed" hosts=1 lighthouse=10.20.30.1`) {
+			t.Error(text)
+		}
+
+		// Nothing happens by itself, and not before 30 seconds.
+		p.sleep(7900 * time.Millisecond)
+		if p.refresh(true) != nil {
+			t.Error("a round after 29.9 seconds")
+		}
+		p.sleep(24 * time.Hour)
+		p.wantAsked("later")
+		// A known name renews a list that is older than one hour. In later rounds, only the
+		// lighthouse that has answered before counts.
+		c := p.refresh(false)
+		if d := p.wait(c); d != 0 {
+			t.Errorf("waited %v", d)
+		}
+		if p.refresh(true) != nil {
+			t.Error("waits for a lighthouse that never answers")
+		}
+		if sent := p.takeSent(); len(sent) != 2 || p.toldTimes() != 1 {
+			t.Errorf("%q, told %d times", sent, p.toldTimes())
+		}
+		p.sleep(31 * time.Second)
+		p.takeSent()
+		if p.refresh(false) != nil {
+			t.Error("a round for a list that is not old")
+		}
+		p.wantAsked("not old")
+		p.refresh(true)
+		if sent := p.takeSent(); len(sent) != 2 {
+			t.Errorf("%q", sent)
+		}
+	})
+}
+
+// TestFetchLateTunnel: a lookup during the first second gets the name as soon as the list is there.
+func TestFetchLateTunnel(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := newAuthority(t)
+		p := newPhoneFixture(t, a, nil, one)
+		l := listOf(t, a.member("nas.bok", "10.20.30.5", -1, 1))
+		// Nebula keeps the request until the tunnel is up.
+		p.answers[one] = func(message []byte) []byte {
+			message = slices.Clone(message)
+			time.AfterFunc(700*time.Millisecond, func() { p.nameFetcher.handle([]netip.Addr{one}, names.Answer(l, message)) })
+			return nil
+		}
+		p.run()
+		defer p.stop()
+		if d := p.wait(p.refresh(true)); d != 700*time.Millisecond || !p.knows("nas.bok") {
+			t.Errorf("waited %v", d)
+		}
+		if p.refresh(true) != nil {
+			t.Error("waits although everybody has answered")
+		}
+		p.sleep(time.Minute)
+		p.wantAsked("one request is enough", "10.20.30.1 0s")
+	})
+}
+
+func TestFetchLongList(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := newAuthority(t)
+		var all []cert.Certificate
+		for i := range 40 {
+			all = append(all, a.member(fmt.Sprintf("n%d", i), fmt.Sprintf("10.20.30.%d", i+10), -1, 1))
+		}
+		l := listOf(t, all...)
+		p := newPhoneFixture(t, a, nil, one)
+		delay := 250 * time.Millisecond
+		p.answers[one] = func(message []byte) []byte {
+			message = slices.Clone(message)
+			time.AfterFunc(delay, func() { p.nameFetcher.handle([]netip.Addr{one}, names.Answer(l, message)) })
+			return nil
+		}
+		p.run()
+		defer p.stop()
+		parts := (len(l.Bytes()) + 1049) / 1050
+		p.sleep(time.Duration(parts)*delay + time.Millisecond)
+		if sent := p.takeSent(); p.states() != "current 40" || len(sent) != parts {
+			t.Errorf("%s after %d requests", p.states(), len(sent))
+		}
+
+		// Nobody can draw it out for longer than 120 seconds.
+		p.takeSent()
+		delay = 6900 * time.Millisecond
+		for i := range 100 {
+			all = append(all, a.member(fmt.Sprintf("m%d", i), fmt.Sprintf("10.20.30.%d", i+100), -1, 1))
+		}
+		l = listOf(t, all...)
+		p.sleep(time.Minute)
+		p.refresh(true)
+		p.sleep(119 * time.Second)
+		if p.states() != "asking 40" {
+			t.Errorf("%s after 119 seconds", p.states())
+		}
+		p.sleep(1100 * time.Millisecond)
+		if p.states() != "failed 40" {
+			t.Errorf("%s after 120 seconds", p.states())
+		}
+	})
+}
+
+func TestFetchBadLighthouse(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := newAuthority(t)
+		stored := names.Lists{one: listOf(t, a.member("nas.bok", "10.20.30.5", -1, 1)), two: listOf(t), netip.MustParseAddr("10.20.30.9"): listOf(t)}
+		p := newPhoneFixture(t, a, stored, one, two)
+		p.answers[one] = func(message []byte) []byte {
+			r := names.Answer(listOf(t), message)
+			r[46] = 0xff // the length
+			return r
+		}
+		p.answers[two] = func(message []byte) []byte {
+			// Replies of others, and with another number.
+			good := names.Answer(stored[one], message)
+			p.nameFetcher.handle([]netip.Addr{one, netip.MustParseAddr("10.20.30.3")}, good)
+			good = slices.Clone(good)
+			good[5]++
+			return good
+		}
+		if p.table.Load() != nil {
+			t.Error("a table before the start")
+		}
+		p.run()
+		defer p.stop()
+		if p.states() != "failed 1, asking 0" || !p.knows("nas.bok") || p.toldTimes() != 0 || len(p.copyLists()) != 2 {
+			t.Errorf("%s, told %d times, %d lists", p.states(), p.toldTimes(), len(p.copyLists()))
+		}
+		p.sleep(10 * time.Second)
+		if p.states() != "failed 1, silent 0" {
+			t.Error(p.states())
+		}
+		// Neither has ever sent something useful, so any use begins a round after the pause.
+		p.sleep(21 * time.Second)
+		p.takeSent()
+		if p.refresh(false) != nil {
+			t.Error("waits for them")
+		}
+		if sent := p.takeSent(); len(sent) != 2 {
+			t.Errorf("%q", sent)
+		}
+	})
+}
+
+func TestFetchReload(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := newAuthority(t)
+		nas := a.member("nas.bok", "10.20.30.5", -1, 1)
+		p := newPhoneFixture(t, a, nil, one, two)
+		p.answers[one], p.answers[two] = serve(listOf(t, nas)), serve(listOf(t, a.member("b.bok", "10.20.30.6", -1, 1)))
+		p.run()
+		defer p.stop()
+		if !p.knows("nas.bok") || !p.knows("b.bok") {
+			t.Fatal(p.states())
+		}
+		p.takeSent()
+
+		// A lighthouse disappears, and its list with it.
+		p.configure([]netip.Addr{one})
+		if !p.knows("nas.bok") || p.knows("b.bok") || p.states() != "current 1" {
+			t.Error(p.states())
+		}
+		// The block list counts at once.
+		p.pool = a.pool()
+		p.pool.BlocklistFingerprint(must[string](t)(nas.Fingerprint()))
+		p.configure([]netip.Addr{one})
+		if p.knows("nas.bok") {
+			t.Error("still known")
+		}
+		p.pool = a.pool()
+		p.set = &names.Settings{Zone: "bok"}
+		p.configure([]netip.Addr{one})
+		if p.table.Load() != nil || p.refresh(true) != nil || len(p.copyLists()) != 1 {
+			t.Error("not switched off")
+		}
+		p.wantAsked("reloads")
+		p.sleep(time.Second)
+		p.set = &names.Settings{Enabled: true, Zone: "lab"}
+		p.configure([]netip.Addr{one, two})
+		if p.knows("nas.bok") || p.table.Load() == nil {
+			t.Error("the new zone does not count")
+		}
+		p.wantAsked("switched on again", "10.20.30.1 1s", "10.20.30.2 1s")
+		if p.states() != "current 1, current 1" || p.toldTimes() != 3 {
+			t.Errorf("%s, told %d times", p.states(), p.toldTimes())
+		}
+	})
+}
+
+// TestFetchReloadDuringRound: a reload lets those look again who wait, and may remove the
+// lighthouse that is being asked.
+func TestFetchReloadDuringRound(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := newAuthority(t)
+		p := newPhoneFixture(t, a, nil, one, two)
+		var last []byte
+		p.answers[one] = func(message []byte) []byte { last = slices.Clone(message); return nil }
+		p.run()
+		c := p.refresh(true)
+		p.configure([]netip.Addr{two})
+		if d := p.wait(c); d != 0 {
+			t.Errorf("waited %v", d)
+		}
+		p.nameFetcher.handle([]netip.Addr{one}, names.Answer(listOf(t, a.member("nas.bok", "10.20.30.5", -1, 1)), last))
+		synctest.Wait()
+		if p.states() != "asking 0" || p.toldTimes() != 0 {
+			t.Error(p.states())
+		}
+		// The end of the node.
+		c = p.refresh(true)
+		p.stop()
+		if d := p.wait(c); d != 0 || p.refresh(true) != nil {
+			t.Errorf("waited %v", d)
+		}
+	})
+}
+
+func TestFetchPanic(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := newAuthority(t)
+		p := newPhoneFixture(t, a, names.Lists{one: listOf(t, a.member("nas.bok", "10.20.30.5", -1, 1))}, one)
+		p.answers[one] = func([]byte) []byte { time.Sleep(time.Second); panic("intended") }
+		p.run()
+		defer p.stop()
+		if d := p.wait(p.refresh(true)); d != time.Second || p.refresh(true) != nil || !p.knows("nas.bok") {
+			t.Errorf("waited %v", d)
+		}
+		if text := p.log.take(); !strings.Contains(text, `level=ERROR msg="Names are no longer renewed" error=intended`) {
+			t.Error(text)
+		}
+		p.sleep(time.Hour)
+		if p.refresh(true) != nil {
+			t.Error("a new round")
+		}
+	})
+}
+
+// TestFetchFlood: too many replies are dropped, and the round goes on.
+func TestFetchFlood(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := newAuthority(t)
+		p := newPhoneFixture(t, a, nil, one)
+		count := 0
+		p.answers[one] = func(message []byte) []byte {
+			for range 1000 {
+				p.nameFetcher.handle([]netip.Addr{one}, make([]byte, 1100))
+			}
+			if count++; count == 3 {
+				p.nameFetcher.replies = make(chan reply, 16)
+				return names.Answer(listOf(t), message)
+			}
+			return nil
+		}
+		p.run()
+		defer p.stop()
+		p.sleep(3 * time.Second)
+		if p.states() != "current 0" {
+			t.Error(p.states())
+		}
+	})
+}

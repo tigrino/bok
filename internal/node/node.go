@@ -2,10 +2,12 @@
 package node
 
 import (
+	"fmt"
 	"io"
 	"log/slog"
 	"net/netip"
 	"slices"
+	"sync"
 	"sync/atomic"
 
 	"github.com/rcrowley/go-metrics"
@@ -41,6 +43,17 @@ type Options struct {
 	// StateDir is the directory in which a lighthouse stores the certificates of all nodes. If
 	// it is empty, they are only in memory.
 	StateDir string
+
+	// Fetch makes the node a phone, which gets the lists of names from the lighthouses. It needs
+	// LoadNames.
+	Fetch bool
+	// Lists are those that the phone has stored. May be nil.
+	Lists names.Lists
+	// Search returns the search domains of the phone without the zone. It is called after
+	// LoadNames. May be nil.
+	Search func() []string
+	// OnLists is called when there is a new list. It must not block. May be nil.
+	OnLists func()
 }
 
 // Node is a node of the VPN. Its methods must not be called concurrently, except for
@@ -55,6 +68,10 @@ type Node struct {
 	names    atomic.Pointer[names.Settings] // nil without LoadNames
 	networks []netip.Prefix                 // of the certificate, set by Create
 	service  *nameService                   // nil unless the node is a lighthouse
+	fetcher  *nameFetcher                   // nil unless the node is a phone, set by Start
+	broken   sync.Once                      // reports a message that could not be handled
+
+	maxDatagram atomic.Int64
 }
 
 // New checks the configuration and prepares a node. It opens nothing.
@@ -85,6 +102,7 @@ func New(o Options) (*Node, error) {
 		Random:  transport.SystemRandom(),
 	})
 	n.accepted = c.Settings
+	n.maxDatagram.Store(int64(settings.MaxDatagram))
 	// Nebula registers its callbacks later, so they see the result of this one.
 	c.RegisterReloadCallback(n.reload)
 	n.logWarnings(settings)
@@ -135,29 +153,65 @@ func (n *Node) Create(test bool) error {
 		control.Commands().Register(n.namesCommand())
 		if n.options.Config.GetBool("lighthouse.am_lighthouse", false) {
 			n.service = n.newNameService()
-			control.SetBokHandler(n.service.handle)
-			// Behind the callbacks of Nebula, so that it sees the new CAs and block list.
-			n.options.Config.RegisterReloadCallback(func(*config.C, *config.Reload) { n.service.guard(n.service.update) })
 		}
+		// Behind the callbacks of Nebula, so that it sees the new CAs and block list.
+		n.options.Config.RegisterReloadCallback(n.reloadNames)
 	}
 	return nil
 }
 
+// reloadNames makes the lists and tables again at the end of a reload.
+func (n *Node) reloadNames(c *config.C, _ *config.Reload) {
+	if n.service != nil {
+		n.service.guard(n.service.update)
+	}
+	if n.fetcher != nil {
+		n.fetcher.configure(AskedLighthouses(c, n.networks))
+	}
+}
+
+// handle gets the messages of Bok from other nodes. It runs in the goroutine that reads the
+// socket. Service and fetching do not depend on each other.
+func (n *Node) handle(from []netip.Addr, message []byte) (reply []byte) {
+	defer func() {
+		if p := recover(); p != nil {
+			reply = nil
+			n.broken.Do(func() { n.log.Error("A message about names cannot be handled", "error", fmt.Sprint(p)) })
+		}
+	}()
+	if names.IsReply(message) {
+		if n.fetcher != nil {
+			n.fetcher.handle(from, message)
+		}
+		return nil
+	}
+	if n.service == nil {
+		return nil
+	}
+	return n.service.answer(message)
+}
+
 // Start starts the node after Create. If it panics, Control().Stop() closes everything.
 func (n *Node) Start() error {
-	if n.service == nil {
-		return n.control.Start()
-	}
-	// The list is there before the first request.
-	works := n.service.guard(func() {
+	// Lists and tables are there before the first request and the first lookup.
+	collects := n.service != nil && n.service.guard(func() {
 		n.service.load()
 		n.service.update()
 	})
+	if n.options.Fetch {
+		n.startFetching()
+	}
+	if n.service != nil || n.fetcher != nil {
+		n.control.SetBokHandler(n.handle)
+	}
 	if err := n.control.Start(); err != nil {
 		return err
 	}
-	if works {
+	if collects {
 		go n.service.run(n.control.Context())
+	}
+	if n.fetcher != nil {
+		go n.fetcher.run(n.control.Context())
 	}
 	return nil
 }
@@ -186,6 +240,7 @@ func (n *Node) reload(c *config.C, r *config.Reload) {
 		r.Failed()
 	} else {
 		n.transport.Apply(settings)
+		n.maxDatagram.Store(int64(settings.MaxDatagram))
 		n.logSettings("Disguise settings reloaded")
 		n.logWarnings(settings)
 	}

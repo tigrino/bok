@@ -31,7 +31,6 @@ type nameService struct {
 
 	// present is what is handed out, nil while the names are switched off.
 	present atomic.Pointer[handout]
-	broken  sync.Once // reports a message that could not be handled
 
 	mu     sync.Mutex // protects the fields below, and is not held while a file is used
 	store  *names.Store
@@ -75,14 +74,8 @@ func (n *Node) certificates() []cert.Certificate {
 	return all
 }
 
-// handle answers a message of another node. It runs in the goroutine that reads the socket.
-func (s *nameService) handle(_ []netip.Addr, message []byte) (reply []byte) {
-	defer func() {
-		if p := recover(); p != nil {
-			reply = nil
-			s.broken.Do(func() { s.log.Error("A message about names cannot be handled", "error", fmt.Sprint(p)) })
-		}
-	}()
+// answer answers a request of another node.
+func (s *nameService) answer(message []byte) []byte {
 	// After a reload, the setting counts at once.
 	present := s.present.Load()
 	if present == nil || !s.settings().Enabled {

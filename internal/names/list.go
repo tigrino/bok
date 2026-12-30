@@ -16,9 +16,10 @@ import (
 // its bytes, because a certificate needs much more memory once it is read, and somebody else can
 // have made the list.
 type List struct {
-	data  []byte
-	hash  [32]byte
-	count int
+	data    []byte
+	hash    [32]byte
+	count   int
+	skipped int
 }
 
 // entryHeader is the version and the length in front of each certificate.
@@ -30,8 +31,8 @@ var (
 	errDamaged  = errors.New("damaged")
 )
 
-func newList(data []byte, count int) *List {
-	return &List{data, sha256.Sum256(data), count}
+func newList(data []byte, count, skipped int) *List {
+	return &List{data, sha256.Sum256(data), count, skipped}
 }
 
 // ParseList reads a list. skipped is the number of entries that are not a usable certificate of a
@@ -51,7 +52,7 @@ func ParseList(data []byte) (l *List, skipped int, err error) {
 			count++
 		}
 	}
-	return newList(bytes.Clone(data), count), skipped, nil
+	return newList(bytes.Clone(data), count, skipped), skipped, nil
 }
 
 // Bytes returns the form for storage and transfer. The caller must not change it.
@@ -62,6 +63,9 @@ func (l *List) Hash() [32]byte { return l.hash }
 
 // Len returns the number of certificates.
 func (l *List) Len() int { return l.count }
+
+// Skipped returns the number of entries that are not a usable certificate.
+func (l *List) Skipped() int { return l.skipped }
 
 // Certificates reads the certificates. They are new with each call.
 func (l *List) Certificates() []cert.Certificate {

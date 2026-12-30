@@ -188,7 +188,7 @@ func (s *Store) List(pool *cert.CAPool, now time.Time) (l *List, left []cert.Cer
 		left, usable = certificatesOf(usable[:out]), usable[out:]
 	}
 	slices.SortFunc(usable, func(a, b *stored) int { return bytes.Compare(a.data, b.data) })
-	return newList(joined(usable), len(usable)), left
+	return newList(joined(usable), len(usable), 0), left
 }
 
 // accepts checks signature, CA, its limits and the block list, but not the present time.

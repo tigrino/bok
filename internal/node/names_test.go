@@ -211,11 +211,11 @@ func TestNameService(t *testing.T) {
 	f.save()
 	request := make([]byte, 1100)
 	request[0], request[1] = 1, 1
-	if f.handle(nil, request) == nil || f.handle(nil, request[:49]) != nil {
+	if f.answer(request) == nil || f.answer(request[:49]) != nil {
 		t.Error("wrong answers")
 	}
 	f.set = &names.Settings{Zone: "bok"}
-	if f.handle(nil, request) != nil {
+	if f.answer(request) != nil {
 		t.Error("answered although it is switched off")
 	}
 	f.present = append(f.present, a.member("later", "10.20.30.9", -1, 10))
@@ -381,8 +381,9 @@ func TestNamesPanic(t *testing.T) {
 	f.update()
 	f.log.take()
 	f.settings = func() *names.Settings { panic("intended") }
+	n := &Node{log: f.nameService.log, service: f.nameService}
 	for range 2 {
-		if f.handle(nil, make([]byte, 100)) != nil {
+		if n.handle(nil, make([]byte, 100)) != nil {
 			t.Error("answered")
 		}
 	}
