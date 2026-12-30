@@ -1690,28 +1690,27 @@ func TestNetworkCodeWindow(t *testing.T) {
 	t.Parallel()
 	o := newOffice(t, nil)
 	const width = 80
-	for wide := range 30 {
-		for narrow := range 10 {
-			name := strings.Repeat("\U0001d41a", wide) + strings.Repeat("x", narrow) + "Code of the network: AAAA-BBBB-CCCC-DDDD"
-			other, _ := signCA(t, func(tbs *cert.TBSCertificate) { tbs.Name = name })
-			s := &summary{complete: true}
-			if err := s.addCAs([]cert.Certificate{o.ca, other}); err != nil {
-				t.Fatal(err)
-			}
-			count := 0
-			for _, line := range s.lines {
-				for _, row := range wrap(line, width) {
-					if columnsOf(row) > width {
-						t.Fatalf("row %q", row)
-					}
-					if strings.HasPrefix(row, "Code of") {
-						count++
-					}
+	// The text can begin in every column of the window, behind wide or narrow characters.
+	for column := range width {
+		name := strings.Repeat("\U0001d41a", min(column/2, 24)) + strings.Repeat("x", column-2*min(column/2, 24)) + "Code of the network: AAAA-BBBB-CCCC-DDDD"
+		other, _ := signCA(t, func(tbs *cert.TBSCertificate) { tbs.Name = name })
+		s := &summary{complete: true}
+		if err := s.addCAs([]cert.Certificate{o.ca, other}); err != nil {
+			t.Fatal(err)
+		}
+		count := 0
+		for _, line := range s.lines {
+			for _, row := range wrap(line, width) {
+				if columnsOf(row) > width {
+					t.Fatalf("row %q", row)
+				}
+				if strings.HasPrefix(row, "Code of") {
+					count++
 				}
 			}
-			if count != 1 {
-				t.Fatalf("%d lines with a code for the name %q", count, name)
-			}
+		}
+		if count != 1 {
+			t.Fatalf("%d lines with a code for the name %q", count, name)
 		}
 	}
 
