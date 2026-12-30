@@ -3180,6 +3180,8 @@ default from `/etc/bok/config.yml`, and prints YAML to stdout with these and onl
   read only if the node is a lighthouse or relay. So a copy of the configuration of another
   node also works on a computer that is not a node.
 - The `bok` section must be valid, with the errors of section 4.4. `key_file` is not checked.
+- From the configuration of a lighthouse, the result names only this one, also if
+  `static_host_map` contains others: nothing there says that they are lighthouses.
 - Empty lists and mappings are left out, except `bok`.
 - Without a lighthouse that has an address: `settings: no lighthouse with an address in PATH`.
   For a lighthouse without `bok.public_addrs`: `settings: the node is a lighthouse without

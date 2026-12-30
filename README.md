@@ -248,6 +248,9 @@ the file with the network key.
 sudo bok invite -settings > phone.yml
 ```
 
+If the network has several lighthouses, take an ordinary node, because the configuration of a
+lighthouse names only itself. `-config` reads another file than `/etc/bok/config.yml`.
+
 Then invite each phone with a name of its own:
 
 ```
