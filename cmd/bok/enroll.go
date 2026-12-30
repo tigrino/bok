@@ -144,9 +144,7 @@ func (e *enrolment) run() error {
 	if err := e.readFiles(); err != nil {
 		return err
 	}
-	if e.terminal != nil {
-		e.terminal.takeOver()
-	}
+	e.terminal.prepare()
 	if err := e.checkOutput(); err != nil {
 		return err
 	}

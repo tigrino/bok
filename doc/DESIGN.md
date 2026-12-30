@@ -2520,6 +2520,9 @@ bok enroll -template FILE -out FILE (-networks LIST | -cert FILE) [flags] REQUES
   could delete what came before them, and with it the mark of the paste. Backspace, Ctrl-U, Enter
   and Ctrl-D work as usual. Other control characters are ignored in the code. Characters outside
   ASCII are shown as `?`.
+  Ctrl-S has no effect, because blocked output could keep a signal from ending the program. The
+  settings to restore are read at this time and not earlier: a program at the other end of the pipe
+  may have switched off the echo for a password.
 - Input is discarded before each question and before the program ends, until nothing has arrived for
   0.5 seconds, because a pasted text comes in several parts. After 5 seconds, the program says that
   input is still arriving, and goes on discarding until there is silence.
@@ -2653,6 +2656,7 @@ other cases, with `bok: TEXT` on stderr as for the other commands.
 | `FILE: already exists` | |
 | `the code does not belong to this request, nothing was signed` | after three attempts, or with `-check` |
 | `no terminal for the question, use -check` | |
+| `terminal: no questions while the program runs in the background` | the shell could show the passphrase after `fg` |
 | `CA key: needs a passphrase, but there is no terminal` | |
 | `no code, nothing was signed` | after an empty answer |
 | `CA certificate: not valid yet`, `certificate: not valid yet` | |

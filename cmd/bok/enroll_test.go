@@ -1100,6 +1100,70 @@ func TestEnrollRestoresTerminal(t *testing.T) {
 	}
 }
 
+// TestEnrollInBackground: a program that comes to the foreground during a question would show
+// the passphrase, because the shell changes the settings.
+func TestEnrollInBackground(t *testing.T) {
+	t.Parallel() // most of the time is waiting
+	o := newOffice(t, nil)
+	enroll := o.command(with("request.txt")...)
+	cmd := exec.CommandContext(t.Context(), "sh", append([]string{"-m", "-c", `"$0" "$@" & wait $!`}, enroll.Args...)...)
+	cmd.Dir, cmd.Env = enroll.Dir, enroll.Env
+	cmd.WaitDelay = time.Second // if the program survives its shell, it holds the output open
+	master, slave := openPty(t)
+	s := startOnTerminal(t, master, slave, cmd)
+	const refused = "bok: terminal: no questions while the program runs in the background\n"
+	if code := s.wait(); code != 1 || !strings.Contains(s.stderr.String(), refused) {
+		t.Errorf("exit code %d", code)
+	}
+	if strings.Contains(s.text.String(), "Code on the phone") {
+		t.Error("question in the background")
+	}
+}
+
+// TestEnrollStoppedOutput: Ctrl-S must not keep a signal from ending the program.
+func TestEnrollStoppedOutput(t *testing.T) {
+	t.Parallel() // most of the time is waiting
+	o := newOffice(t, nil)
+	s := o.onTerminal("", with("request.txt")...)
+	s.await("Code on the phone: ")
+	s.write("\x13ab")
+	time.Sleep(100 * time.Millisecond)
+	s.cmd.Process.Signal(syscall.SIGTERM)
+	if code := s.wait(); code != 1 {
+		t.Errorf("exit code %d", code)
+	}
+}
+
+// TestEnrollBehindPassword: the program that sends the request has switched off the echo for
+// a password while bok starts. This state must not be the one that is restored.
+func TestEnrollBehindPassword(t *testing.T) {
+	t.Parallel() // most of the time is waiting
+	o := newOffice(t, nil)
+	master, slave := openPty(t)
+	usual := *must[*unix.Termios](t)(unix.IoctlGetTermios(int(slave.Fd()), unix.TCGETS))
+	silent := usual
+	silent.Lflag &^= unix.ECHO
+	set := func(state unix.Termios) {
+		t.Helper()
+		if err := unix.IoctlSetTermios(int(slave.Fd()), unix.TCSETS, &state); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(silent)
+	cmd := o.command(with("-")...)
+	request := must[io.WriteCloser](t)(cmd.StdinPipe())
+	s := startOnTerminal(t, master, slave, cmd)
+	time.Sleep(300 * time.Millisecond)
+	set(usual)
+	io.WriteString(request, o.read("request.txt"))
+	request.Close()
+	s.answer("Code on the phone: ", "")
+	s.wait()
+	if after := *must[*unix.Termios](t)(unix.IoctlGetTermios(int(slave.Fd()), unix.TCGETS)); after != usual {
+		t.Error("other settings")
+	}
+}
+
 // TestEnrollEndlessInput: the program does not give the terminal back before it is silent.
 func TestEnrollEndlessInput(t *testing.T) {
 	t.Parallel() // most of the time is waiting

@@ -19,9 +19,8 @@ import (
 // It protects against a message that somebody pastes into it. Whatever arrives besides the
 // answer to a question is thrown away and reaches neither the next question nor the shell.
 type terminal struct {
-	fd    int
-	file  *os.File
-	state unix.Termios // as it was at the beginning
+	fd   int
+	file *os.File
 
 	// Only one goroutine at a time reads from the terminal. After a signal, the one that
 	// waits for input gives up, and the one for signals takes over with all that is known
@@ -29,6 +28,9 @@ type terminal struct {
 	mu     sync.Mutex
 	wake   int  // becomes readable after a signal
 	ending bool // the goroutine for signals has taken over
+	closed bool // the settings are restored for good
+
+	state *unix.Termios // the settings to restore, nil as long as they are unchanged
 
 	// Pasted text is between two marks, if the terminal supports it.
 	marked bool   // there was a mark since the last silence
@@ -51,6 +53,9 @@ const (
 // maxDiscard is how long input may arrive until the user is told what the program waits for.
 const maxDiscard = 5 * time.Second
 
+// errBackground: the shell would show what is typed after the program came to the foreground.
+var errBackground = errors.New("terminal: no questions while the program runs in the background")
+
 // errSignal means that a signal ends the program.
 var errSignal = errors.New("interrupted by a signal")
 
@@ -60,28 +65,43 @@ func openTerminal() *terminal {
 	if err != nil {
 		return nil
 	}
-	state, err := unix.IoctlGetTermios(fd, unix.TCGETS)
-	if err != nil {
-		unix.Close(fd)
-		return nil
-	}
 	wake, err := unix.Eventfd(0, unix.EFD_CLOEXEC)
 	if err != nil {
 		unix.Close(fd)
 		return nil
 	}
-	return &terminal{fd: fd, file: os.NewFile(uintptr(fd), "terminal"), state: *state, wake: wake}
+	return &terminal{fd: fd, file: os.NewFile(uintptr(fd), "terminal"), wake: wake}
+}
+
+// prepare must be called when the request was read, and not before. A program at the other end
+// of the pipe may ask for a password, and has changed the settings for that time.
+func (t *terminal) prepare() {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !t.ending {
+		t.takeOver()
+	}
 }
 
 // takeOver switches off line mode, in which some characters delete others before the program
-// has seen them, for example the mark of a pasted text. It must not come before the request
-// was read, because a program at the other end of the pipe may be asking for a password.
+// has seen them, for example the mark of a pasted text.
 func (t *terminal) takeOver() {
 	// Changing the settings in the background would stop the process.
 	if !t.inForeground() {
 		return
 	}
-	s := t.state
+	if t.state == nil {
+		state, err := unix.IoctlGetTermios(t.fd, unix.TCGETS)
+		if err != nil {
+			return
+		}
+		t.state = state
+	}
+	s := *t.state
+	s.Iflag &^= unix.IXON // otherwise Ctrl-S could block the output, and with it the end
 	s.Lflag &^= unix.ICANON | unix.ECHO | unix.ECHONL
 	s.Lflag |= unix.NOFLSH // otherwise Ctrl-C would throw away the mark in front of it
 	s.Cc[unix.VMIN], s.Cc[unix.VTIME] = 1, 0
@@ -108,6 +128,7 @@ func (t *terminal) close() {
 	}
 	t.mu.Lock()
 	err := t.release()
+	t.closed = err == nil
 	t.mu.Unlock()
 	awaitExit(err)
 }
@@ -121,7 +142,9 @@ func (t *terminal) interrupt() {
 	t.mu.Lock()                                        // until the other goroutine has given up
 	defer t.mu.Unlock()
 	t.ending = true
-	t.release()
+	if !t.closed {
+		t.release()
+	}
 }
 
 func (t *terminal) release() error {
@@ -129,9 +152,9 @@ func (t *terminal) release() error {
 		return err
 	}
 	t.markPasted(pasteOff)
-	if t.inForeground() {
+	if t.state != nil && t.inForeground() {
 		// This also throws away waiting input.
-		unix.IoctlSetTermios(t.fd, unix.TCSETSF, &t.state)
+		unix.IoctlSetTermios(t.fd, unix.TCSETSF, t.state)
 	}
 	return nil
 }
@@ -183,6 +206,9 @@ func (t *terminal) ask(question string, secret bool) (answer []byte, pasted bool
 }
 
 func (t *terminal) askLocked(question string, secret bool) (answer []byte, pasted bool, err error) {
+	if !t.inForeground() {
+		return nil, false, errBackground
+	}
 	t.markPasted(pasteOn)
 	if _, err := t.discard(silence); err != nil {
 		return nil, false, err
