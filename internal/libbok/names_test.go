@@ -15,14 +15,18 @@ import (
 	"github.com/tigrino/bok/internal/names"
 )
 
+type hostText struct {
+	Names, Addrs                               []string
+	Certificate, Fingerprint, Expires, Problem *string
+	Connected                                  *bool
+	Groups                                     []string
+	GroupsCut                                  *bool `json:"groups_cut"`
+}
+
 type namesText struct {
-	Node  string
-	Zones []string
-	Hosts []struct {
-		Names, Addrs                               []string
-		Certificate, Fingerprint, Expires, Problem *string
-		Connected                                  *bool
-	}
+	Node        string
+	Zones       []string
+	Hosts       []hostText
 	Lighthouses []struct {
 		Addr, State  string
 		Certificates int

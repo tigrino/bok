@@ -58,6 +58,7 @@ type Entry struct {
 	Names       []string // complete, without a dot at the end, at most one
 	Certificate string   // its name in the certificate, "" for a fixed name
 	Fingerprint string   // "" for a fixed name
+	Groups      []string // as in the certificate, so not for display
 	Addrs       []netip.Addr
 	Expires     time.Time
 	Problem     string // why there is no name, or ""
@@ -423,6 +424,7 @@ func (t *moment) describe(m *member) (e Entry, ok bool) {
 	e = Entry{
 		Certificate: m.crt.Name(),
 		Fingerprint: m.fingerprint,
+		Groups:      m.crt.Groups(),
 		Addrs:       slices.Clone(m.addrs),
 		Expires:     m.crt.NotAfter(),
 		Begins:      m.crt.NotBefore(),

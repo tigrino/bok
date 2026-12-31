@@ -416,7 +416,7 @@ func TestPrintNames(t *testing.T) {
 	addr := func(text string) []netip.Addr { return []netip.Addr{netip.MustParseAddr(text)} }
 	entries := []names.Entry{
 		{Names: []string{"printer.bok"}, Addrs: append(addr("192.0.2.10"), addr("2001:db8::10")...)},
-		{Names: []string{"nas.bok"}, Certificate: "nas.bok", Fingerprint: "11", Addrs: addr("10.20.30.5"), Expires: expires},
+		{Names: []string{"nas.bok"}, Certificate: "nas.bok", Fingerprint: "11", Groups: []string{"phones", "a\n"}, Addrs: addr("10.20.30.5"), Expires: expires},
 		{Certificate: "desk.lab\x1b[2J", Fingerprint: "22", Addrs: addr("10.20.30.8"), Expires: expires, Problem: "dots"},
 		{Certificate: "far", Fingerprint: "33", Expires: expires, Problem: "address"},
 	}
@@ -459,9 +459,9 @@ nas.bok  10.20.30.5  until 2027-12-01T00:00:00Z
 	}
 
 	text := string(must[[]byte](t)(json.Marshal(NameEntries(entries[:3], func(e names.Entry) bool { return e.Fingerprint == "11" }))))
-	want := `[{"names":["printer.bok"],"certificate":null,"fingerprint":null,"addrs":["192.0.2.10","2001:db8::10"],"expires":null,"problem":null,"connected":null},` +
-		`{"names":["nas.bok"],"certificate":"nas.bok","fingerprint":"11","addrs":["10.20.30.5"],"expires":"2027-12-01T00:00:00Z","problem":null,"connected":true},` +
-		`{"names":[],"certificate":"desk.lab\u001b[2J","fingerprint":"22","addrs":["10.20.30.8"],"expires":"2027-12-01T00:00:00Z","problem":"dots","connected":false}]`
+	want := `[{"names":["printer.bok"],"certificate":null,"fingerprint":null,"groups":null,"groups_cut":null,"addrs":["192.0.2.10","2001:db8::10"],"expires":null,"problem":null,"connected":null},` +
+		`{"names":["nas.bok"],"certificate":"nas.bok","fingerprint":"11","groups":["phones","a�"],"groups_cut":true,"addrs":["10.20.30.5"],"expires":"2027-12-01T00:00:00Z","problem":null,"connected":true},` +
+		`{"names":[],"certificate":"desk.lab\u001b[2J","fingerprint":"22","groups":[],"groups_cut":false,"addrs":["10.20.30.8"],"expires":"2027-12-01T00:00:00Z","problem":"dots","connected":false}]`
 	if text != want {
 		t.Errorf("%s\nwant\n%s", text, want)
 	}

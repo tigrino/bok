@@ -16,11 +16,14 @@ import (
 	"github.com/tigrino/bok/internal/names"
 )
 
-// NameEntry is an entry of names.Table in JSON. The lists are never null.
+// NameEntry is an entry of names.Table in JSON. Names and addresses are never null. Everything that
+// comes from a certificate is null for a fixed name.
 type NameEntry struct {
 	Names       []string     `json:"names"`
 	Certificate *string      `json:"certificate"`
 	Fingerprint *string      `json:"fingerprint"`
+	Groups      []string     `json:"groups"`
+	GroupsCut   *bool        `json:"groups_cut"`
 	Addrs       []netip.Addr `json:"addrs"`
 	Expires     *string      `json:"expires"`
 	Problem     *string      `json:"problem"`
@@ -36,6 +39,8 @@ func NameEntries(entries []names.Entry, connected func(names.Entry) bool) []Name
 		if e.Fingerprint != "" {
 			expires := until(e)
 			n.Certificate, n.Fingerprint, n.Expires = &e.Certificate, &e.Fingerprint, &expires
+			shown, cut := DisplayGroups(e.Groups)
+			n.Groups, n.GroupsCut = shown, &cut
 			if connected != nil {
 				yes := connected(e)
 				n.Connected = &yes

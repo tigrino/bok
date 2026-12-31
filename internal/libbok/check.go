@@ -164,15 +164,18 @@ func (l *Library) Check(config, keys, pki string) (result string) {
 	}
 
 	type certificate struct {
-		Name        string `json:"name"`
-		NotBefore   string `json:"not_before"`
-		NotAfter    string `json:"not_after"`
-		Fingerprint string `json:"fingerprint"`
+		Name        string   `json:"name"`
+		NotBefore   string   `json:"not_before"`
+		NotAfter    string   `json:"not_after"`
+		Fingerprint string   `json:"fingerprint"`
+		Groups      []string `json:"groups"`
+		GroupsCut   bool     `json:"groups_cut"`
 	}
 	networks := []string{}
 	for _, network := range n.certificate.Networks() {
 		networks = append(networks, network.String())
 	}
+	groups, cut := node.DisplayGroups(n.certificate.Groups())
 	return toJSON(struct {
 		Certificate certificate `json:"certificate"`
 		Networks    []string    `json:"networks"`
@@ -180,7 +183,7 @@ func (l *Library) Check(config, keys, pki string) (result string) {
 		Names    *namesResult `json:"names"`
 		Warnings []string     `json:"warnings"`
 	}{
-		certificate{clean(n.certificate.Name()), utc(n.certificate.NotBefore()), utc(n.certificate.NotAfter()), n.names.fingerprint},
+		certificate{clean(n.certificate.Name()), utc(n.certificate.NotBefore()), utc(n.certificate.NotAfter()), n.names.fingerprint, groups, cut},
 		networks,
 		n.device,
 		n.names.result(),

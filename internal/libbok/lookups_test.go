@@ -299,11 +299,7 @@ func TestStartNames(t *testing.T) {
 	n.Stop()
 	occupy(t, fd)()
 	last := n.known()
-	if last.Lighthouses[0].Certificates < 2 || last.Stored == nil || slices.ContainsFunc(last.Hosts, func(h struct {
-		Names, Addrs                               []string
-		Certificate, Fingerprint, Expires, Problem *string
-		Connected                                  *bool
-	}) bool {
+	if last.Lighthouses[0].Certificates < 2 || last.Stored == nil || slices.ContainsFunc(last.Hosts, func(h hostText) bool {
 		return h.Connected != nil
 	}) {
 		t.Errorf("after the end: %+v", last)

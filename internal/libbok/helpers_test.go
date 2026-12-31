@@ -82,6 +82,7 @@ type request struct {
 	network  string // several are separated by spaces
 	from, to time.Duration
 	keys     *nodeKeys
+	groups   []string
 }
 
 type nodeKeys struct{ public, private []byte }
@@ -125,6 +126,7 @@ func (a *authority) sign(t testing.TB, r request) identity {
 	tbs := cert.TBSCertificate{
 		Version: r.version, Name: r.name, Curve: cert.Curve_CURVE25519,
 		Networks:  networks,
+		Groups:    r.groups,
 		NotBefore: now.Add(r.from), NotAfter: now.Add(r.to), PublicKey: r.keys.public,
 	}
 	crt, err := tbs.Sign(a.crt, cert.Curve_CURVE25519, a.key)
