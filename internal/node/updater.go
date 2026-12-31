@@ -144,12 +144,18 @@ func (u *updater) configure(asked []netip.Addr) {
 }
 
 // begin is called after the start with the state of the settings, and again when it has changed. The
-// first call asks at once.
+// first call asks at once, and so does one that allows updates, because the user expects that something
+// happens then. All others change only the next question.
 func (u *updater) begin(state UpdateState) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	state.Seen = max(state.Seen, u.state.Seen)
+	isAllowedNow := u.began && state.Allowed && !u.state.Allowed
 	u.state = state
+	if isAllowedNow {
+		u.next = u.uptime()
+		u.wake()
+	}
 	if !u.began {
 		u.began = true
 		u.first = u.uptime()

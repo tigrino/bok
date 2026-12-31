@@ -375,3 +375,28 @@ func TestUpdateWaitEnds(t *testing.T) {
 		within(t, "the end of all calls", all.Wait)
 	}
 }
+
+// TestUpdateAllowedLater: a user who switches updates on gets them at once.
+func TestUpdateAllowedLater(t *testing.T) {
+	m := newMesh(t)
+	created := m.offer("a.update", time.Now(), text(m.sections), nil)
+	m.phone.mustStartNames("", -1)
+	m.phone.begin("", "", false, "", "")
+	m.phone.next()
+	within(t, "report", func() {
+		for m.reportedProblem() != "off" {
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
+	m.phone.none()
+	m.phone.begin("", "", true, "", "")
+	if e := m.phone.next(); e.Event != "update" || e.Created != created {
+		t.Fatalf("%+v", e)
+	}
+	// Reported with the next question, not at once.
+	m.phone.begin("", "", true, "asking", created)
+	m.phone.none()
+	if r := m.report(); r.Problem != "" {
+		t.Errorf("%+v", r)
+	}
+}

@@ -5957,6 +5957,8 @@ not change it, and must not call `MarshalForHandshakes` (section 16.5).
 **When.** The node asks each lighthouse of `AskedLighthouses` (section 15.9)
 
 - when the app calls `bok_update_begin` for the first time after a start
+- when a later call changes `ask` from 0 to 1, because the user expects that something happens then.
+  Every other later call, also with the problem `asking`, changes only the next question
 - after `bok_rebind`, if there was no answer yet or the last one is more than 10 minutes old
 - until the first answer of this run: 10 and 30 seconds after the start, then every minute, and from
   10 minutes after the start on every 10 minutes. Otherwise a slow handshake would look like broken
@@ -6224,8 +6226,9 @@ Without a network:
 - A package 23 and 25 hours ahead: the lighthouse refuses the second one, the phone ignores it from
   another lighthouse after the first answer, takes a corrected one, and this one when its time has
   come. The same for `used` and `seen`.
-- Asking: times with a clock of the test, sleep, `bok_rebind`, silent lighthouses. Each row of the
-  table of `used` and `seen`, also after a new start.
+- Asking: times with a clock of the test, sleep, `bok_rebind`, silent lighthouses. `ask` changed
+  from 0 to 1 asks at once, a later call with `asking` does not. Each row of the table of `used` and
+  `seen`, also after a new start.
 - `bok_update_wait` with the end of the node, several threads and a new start, with the race
   detector. `reached` before `update`, and with `ask` 0.
 
