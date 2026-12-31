@@ -51,8 +51,8 @@ Section numbers refer to `doc/ARCHITECTURE.md`. Its rules are implemented as des
 | Library for the Android app | section 7.1, `doc/DESIGN.md` sections 1.5, 1.6, 6.3 and 12 |
 | Enrolment of phones, change of the CA, lost phone | section 7.2, `doc/DESIGN.md` section 13, `README.md`, Adding a phone |
 | Invitations with QR codes or an encrypted file | section 7.3, `doc/DESIGN.md` section 14 |
-| Automatic renewal of certificates, open problem | section 7.4 |
-| Automatic updates of phones: certificate, settings, network keys. Designed, not approved | section 7.7, `doc/DESIGN.md` section 17 |
+| Automatic renewal of certificates, open for computers | section 7.4 |
+| Automatic updates of phones: certificate, settings, network keys, since version 1.3.0 | section 7.7, `doc/DESIGN.md` section 17, `README.md`, Updating phones automatically |
 | Names of hosts on phones, since version 1.1.0 | section 7.5, `doc/DESIGN.md` section 15 |
 | Groups in results, warnings about missing groups and large certificates, since version 1.2.0 | section 7.6, `doc/DESIGN.md` section 16, `README.md`, Number of groups |
 | Who reaches whom, lighthouse at home, no Internet | `doc/NETWORKS.md` |

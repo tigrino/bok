@@ -110,9 +110,9 @@ the meeting in which the codes are compared, the phone, and the computer with th
 - **Hiding the enrolment.** Request, reply and the file of an invitation can be recognised as
   messages of Bok.
 - **Identity of the user.** The administrator decides whom he believes on the telephone.
-- **Management of phones**: automatic distribution of settings. The only list is that of the
-  certificates given out (section 7.3). Automatic renewal of certificates is not outside the
-  scope, but an open problem (section 7.4).
+- **A list of the devices** and a decision what each of them gets. `bok invite` and `bok update` work
+  with the certificates given out (sections 7.3, 7.7). Everything beyond belongs to the
+  administrator.
 
 ### 2.5 Possible later work
 
@@ -945,14 +945,16 @@ until it expires or is blocked. This also applies if only the network key or the
 to be changed, so a lost phone can have several valid certificates. `bok invite -list` shows
 all of them.
 
-### 7.4 Open problem: automatic renewal
+### 7.4 Automatic renewal
+
+**Solved for phones since version 1.3.0,** together with settings and network keys (section 7.7). It
+follows the first direction below. Computers come next, and for them the following still applies.
 
 **Problem.** Every certificate has to be renewed by hand before it expires. A phone needs a new
 invitation or reply, a computer a new certificate file and a reload. The app shows a hint 14 days
 before. On computers nothing warns. A certificate that is forgotten cuts its node off, and with
 it perhaps the only way to repair it. This does not scale with the number of nodes, so automatic
-renewal is a requirement (decision 24). For phones there is a design in section 7.7, which the owner has
-not approved yet. It follows the first direction below. For computers the problem is still open.
+renewal is a requirement (decision 24).
 
 **What a solution must do**
 
@@ -1280,7 +1282,7 @@ and of four lines in `sign.go`.
 
 ### 7.7 Automatic updates
 
-**Designed, not approved.** Nothing of this section is implemented. Formats, rules and tests are in
+Since version 1.3.0, approved by the owner on 2026-12-31. Formats, rules and tests are in
 [DESIGN.md](DESIGN.md) section 17.
 
 **Purpose.** A phone needs a new certificate from time to time, new settings when a computer or a
@@ -1328,8 +1330,7 @@ The function is off by default at both ends.
   all settings of all phones within about an hour and without a word, if he also controls a
   lighthouse or the way to it: lighthouses, CAs, block list, firewall. The answer to a loss is a new
   CA and a new enrolment. To notice it: the lighthouses report the time of each package, and one
-  that the administrator does not know is an alarm. The app can show a change of the lighthouses or
-  CAs.
+  that the administrator does not know is an alarm. The app shows a change of the lighthouses or CAs.
 - *The computer that signs is the authority.* If it signs by a timer, the CA key is always at hand
   there. Whoever can write its templates and its list of nodes needs no key: his changes are signed
   with the next call. All of it deserves the same strict protection.
@@ -1656,8 +1657,8 @@ The permanent test suite must contain at least:
    itself is developed elsewhere.
 7. **Enrolment** and **invitations**, done, and used by the app in the emulator. The scan with a
    real camera is next.
-8. **Automatic renewal** of certificates, required. For phones designed, not approved, together with
-   settings and network keys (section 7.7). For computers not designed yet (section 7.4).
+8. **Automatic renewal** of certificates. For phones in version 1.3.0, together with settings and
+   network keys (section 7.7). Computers follow, required, not designed yet (section 7.4).
 9. **Names of hosts** on phones, version 1.1.0 (section 7.5).
 10. **Groups and large certificates**, version 1.2.0 (section 7.6).
 
@@ -1711,8 +1712,8 @@ Taken on 2026-12-29, unless another date is given:
     the owner on 2026-12-30, because joining with request and reply is too laborious in most
     cases. The request stays available.
 24. **Certificates must be renewed automatically**, on phones and computers. Required by the
-    owner on 2026-12-30. For phones there is a design, not approved yet (section 7.7). For computers
-    the solution is open (section 7.4).
+    owner on 2026-12-30. Solved for phones by decision 30. Computers follow
+    (section 7.4).
 25. **Bok provides the names of hosts on phones** (section 7.5). Decided by the owner on 2026-12-30:
     the phone holds the list and answers the names in the zone. Everything else, also every name
     without a dot, goes to the general resolution of the phone. Nodes are registered with their
@@ -1725,6 +1726,12 @@ Taken on 2026-12-29, unless another date is given:
     `/etc/hosts`. Decided by the owner on 2026-12-30.
 29. **Version 1.2.0 shows groups and warns about large certificates** (section 7.6). Approved by the
     owner on 2026-12-31.
+30. **Version 1.3.0 updates phones automatically** (section 7.7): certificate, settings and network
+    keys in one package, made by the administrator and handed out by the lighthouses. Approved by the
+    owner on 2026-12-31. It is off by default in both settings. If the settings of an invitation or
+    reply allow updates, the app takes them automatically, and the user can change that. Each update
+    starts the VPN again. The app shows changed lighthouses or CAs with a line and the date, without a
+    notification.
 
 ## 12. Remaining exposure
 
@@ -1778,8 +1785,9 @@ Accepted for now:
 - after the loss of a phone, everything it could do until the block list and the new network
   key have reached all nodes
 - the CA key is used more often than without the enrolment
-- certificates are renewed by hand. If this is forgotten, the node drops out of the network when
-  its certificate expires, and Bok gives no warning before (section 7.4)
+- certificates of computers are renewed by hand, and those of phones without automatic updates. If
+  this is forgotten, the node drops out of the network when its certificate expires, and Bok gives
+  no warning before (section 7.4)
 - an invitation that was photographed, recorded or shown to the wrong phone (section 7.3)
 - on a line that lets packets pass in one direction only, two nodes do not reach each other and
   do not use the relay either. Plain Nebula 1.12.0 behaves the same.

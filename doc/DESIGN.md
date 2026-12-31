@@ -1,7 +1,7 @@
 # Bok implementation design
 
 Author: Albert 'Tigr' Zenkoff
-Status: Reviewed. Section 17 is a design for a later version, not approved and not implemented
+Status: Reviewed
 Date: 2026-12-31
 
 This document fixes the implementation details that [ARCHITECTURE.md](ARCHITECTURE.md)
@@ -5405,12 +5405,11 @@ where fragments are dropped in practice.
 
 ## 17. Updates
 
-**Designed, not approved, not implemented.** ARCHITECTURE 7.7 explains the purpose and the risks.
-This section uses the terms, functions and rules of sections 13 and 15 and describes the
-differences. In brief: `bok update` makes a package with the content of a reply. A lighthouse reads
-it from a directory and hands it to the node with this key, over the messages of section 15.6. The
-library checks it. The app stores it, starts the node again with it, and goes back if no lighthouse
-answers.
+Since version 1.3.0. ARCHITECTURE 7.7 explains the purpose and the risks. This section uses the
+terms, functions and rules of sections 13 and 15 and describes the differences. In brief: `bok
+update` makes a package with the content of a reply. A lighthouse reads it from a directory and
+hands it to the node with this key, over the messages of section 15.6. The library checks it. The
+app stores it, starts the node again with it, and goes back if no lighthouse answers.
 
 ### 17.1 Packages
 
@@ -5945,15 +5944,15 @@ right again.
 | off | passes `ask` 0 |
 
 After an invitation or reply with `fetch: true` the choice is "automatic", and the page before
-joining says so. That is a proposal. The owner decides.
+joining says so.
 
 **A question is always needed** if `bok_check` of the new settings differs from what the user has
 confirmed in: routes, `dns`, the zone, the search domains, or "all traffic". Addresses cannot differ
 (step 9). Everything else is taken over silently, also groups, firewall, block list and fixed names.
 
-**A change of lighthouses or CAs** is named in the field `changed` of the event. Proposal: the app
-shows a line with the date on the page of the network, without a notification. It is a chance to
-notice a stolen CA key. The owner decides.
+**A change of lighthouses or CAs** is named in the field `changed` of the event. The app shows a
+line with the date on the page of the network, without a notification. It is a chance to notice a
+stolen CA key.
 
 ### 17.10 Taking over and going back
 
