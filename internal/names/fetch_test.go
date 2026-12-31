@@ -50,11 +50,11 @@ func TestFetch(t *testing.T) {
 	ca := newCA(t)
 	small := listOf(t, ca.sign("nas.bok", "10.20.30.5/24", -1, 1))
 	for _, c := range []struct {
-		size, requestLen, requests int
-	}{{0, 1100, 1}, {4, 1100, 1}, {1050, 1100, 1}, {1051, 1100, 2}, {MaxList, 1100, 125}, {MaxList, 460, 320}, {60, 0, 60}} {
+		size, maxLen, low, high int // the least and the greatest number of requests
+	}{{0, 1100, 1, 1}, {250, 1100, 1, 1}, {1051, 1100, 2, 3}, {MaxList, 1100, 125, 239}, {MaxList, 460, 320, 728}, {60, 0, 60, 60}} {
 		want := rawList(t, c.size, 1)
-		state, l, requests := transfer(t, NewFetch(nil, c.requestLen, rand.Reader), func(int) *List { return want })
-		if state != FetchDone || l.Hash() != want.Hash() || requests != c.requests {
+		state, l, requests := transfer(t, NewFetch(nil, c.maxLen, rand.Reader), func(int) *List { return want })
+		if state != FetchDone || l.Hash() != want.Hash() || requests < c.low || requests > c.high {
 			t.Errorf("%d bytes: state %d after %d requests", c.size, state, requests)
 		}
 	}
@@ -165,11 +165,58 @@ func TestFetchRequest(t *testing.T) {
 	have := listOf(t, newCA(t).sign("nas", "10.20.30.5/24", -1, 1))
 	a, b := NewFetch(have, 1100, rand.Reader), NewFetch(nil, 1100, rand.Reader)
 	hash := have.Hash()
-	if r := a.Request(); len(r) != 1100 || !bytes.Equal(r[14:46], hash[:]) || !bytes.Equal(r[:2], []byte{1, 1}) || binary.BigEndian.Uint32(r[10:]) != 0 {
+	if r := a.Request(); !bytes.Equal(r[14:46], hash[:]) || !bytes.Equal(r[:2], []byte{1, 1}) || binary.BigEndian.Uint32(r[10:]) != 0 {
 		t.Errorf("%x", r[:50])
 	}
-	if r := b.Request(); !bytes.Equal(r[10:], make([]byte, 1090)) || bytes.Equal(r[2:10], a.Request()[2:10]) {
+	if r := b.Request(); !bytes.Equal(r[10:], make([]byte, len(r)-10)) || bytes.Equal(r[2:10], a.Request()[2:10]) {
 		t.Errorf("%x", r[:50])
+	}
+}
+
+// TestRequestLengths: the lengths are spread over the whole range, and only a new request has another.
+func TestRequestLengths(t *testing.T) {
+	list, other := rawList(t, 20000, 1), rawList(t, 20000, 2)
+	for name, c := range map[string]struct {
+		have              *List
+		maxLen            int
+		low, high         int // of the first request
+		nextLow, nextHigh int
+	}{
+		"no list":                     {nil, 1100, 300, 1100, 600, 1100},
+		"a list":                      {other, 1100, 51, 350, 600, 1100},
+		"no list, 576":                {nil, 460, 300, 460, 230, 460},
+		"a list, 576":                 {other, 460, 51, 350, 230, 460},
+		"no list, less than 300":      {nil, 200, 100, 200, 100, 200},
+		"a list, less than 350":       {other, 200, 51, 200, 100, 200},
+		"hardly more than the header": {nil, 60, 51, 60, 51, 60},
+		"nothing":                     {other, 0, 51, 51, 51, 51},
+	} {
+		const draws = 4000
+		check := func(what string, lengths []int, low, high int) {
+			slices.Sort(lengths)
+			// With 4000 draws, both ends are reached up to a few bytes, and the middle is in the middle.
+			slack := (high - low) / 50
+			middle := lengths[len(lengths)/2] - (low+high)/2
+			if lengths[0] < low || lengths[0] > low+slack || lengths[len(lengths)-1] > high || lengths[len(lengths)-1] < high-slack || max(middle, -middle) > (high-low)/10+1 {
+				t.Errorf("%s, %s: %d to %d, middle %d", name, what, lengths[0], lengths[len(lengths)-1], lengths[len(lengths)/2])
+			}
+		}
+		var first, next []int
+		for range draws {
+			f := NewFetch(c.have, c.maxLen, rand.Reader)
+			request := slices.Clone(f.Request())
+			first = append(first, len(request))
+			if again := f.Request(); !bytes.Equal(again, request) {
+				t.Fatalf("%s: a repetition is another request", name)
+			}
+			// Also with the shortest request, a changed list has a beginning.
+			if state, _ := f.Reply(Answer(list, request)); state != FetchMore {
+				t.Fatalf("%s: state %d after a request of %d bytes", name, state, len(request))
+			}
+			next = append(next, len(f.Request()))
+		}
+		check("first", first, c.low, c.high)
+		check("next", next, c.nextLow, c.nextHigh)
 	}
 }
 
@@ -195,7 +242,7 @@ func FuzzReply(f *testing.F) {
 		for range 4 {
 			for _, message := range [][]byte{a, b} {
 				state, l := fetch.Reply(message)
-				if (state == FetchDone) != (l != nil) || len(fetch.received) > MaxList || len(fetch.Request()) != 110 {
+				if (state == FetchDone) != (l != nil) || len(fetch.received) > MaxList || len(fetch.Request()) < 51 || len(fetch.Request()) > 110 {
 					t.Fatal(state, l, len(fetch.received))
 				}
 				if l != nil {

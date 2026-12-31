@@ -3605,7 +3605,7 @@ func IsReply(message []byte) bool
 // Fetch is one attempt to get the list of one lighthouse. It is used by one goroutine.
 type Fetch struct{ /* unexported */ }
 
-func NewFetch(have *List, requestLen int, random io.Reader) *Fetch
+func NewFetch(have *List, maxLen int, random io.Reader) *Fetch
 func (f *Fetch) Request() []byte // the message to be sent now, the same until Reply accepts one
 func (f *Fetch) Reply(message []byte) (state FetchState, l *List)
 
@@ -4015,9 +4015,24 @@ offset  size  request                          reply
 50      ...   zeros, ignored                   part of the list
 ```
 
-A request has at least 50 bytes. The phone sends `min(RequestLen, max_datagram - 116)` bytes: with
-two Nebula headers and tags for a relay (64) and the envelope (52), the datagram stays within
-`max_datagram`.
+A request has at least 50 bytes. The phone sends at most M = `min(RequestLen, max_datagram - 116)`
+bytes: with two Nebula headers and tags for a relay (64) and the envelope (52), the datagram stays
+within `max_datagram`.
+
+**The length is random,** because datagrams of nearly the same size directly after each start would
+be a sign for an observer (goal 2 in ARCHITECTURE 2.2). Each new request draws it from
+`crypto/rand`, evenly distributed. A repetition is the same request.
+
+| Request | Length |
+|---|---|
+| the first of an attempt, with a list from this lighthouse | 51 to 350, since the usual reply is "unchanged" and short |
+| the first without a list | 300 to M |
+| every further one | 600 to M |
+
+M is also the upper limit of the first row. If it is less than a lower limit, that one is M / 2, but
+at least 51. With 50 bytes there would be no room for a part: a changed list would come without its
+beginning, the phone would ask for it with the new hash and the offset 0, and that means
+"unchanged".
 
 **Answer.** H is the hash and L the length of the present list, n the length of the request.
 
@@ -4029,7 +4044,9 @@ two Nebula headers and tags for a relay (64) and the envelope (52), the datagram
 | other hash | offset 0, the first `min(L, n - 50)` bytes |
 
 So a reply is never longer than its request, and a lighthouse remembers nothing. If the list changes
-during a transfer, the reply has another hash and the offset 0, and the phone begins again.
+during a transfer, the reply has another hash and the offset 0, and the phone begins again. A new
+phone causes this itself if its transfer takes long, because its certificate comes into the list
+within 10 seconds.
 
 **Fetch.** The first request has offset 0 and the hash of the list that the phone has from this
 lighthouse. Without one it has zeros. `Reply` checks in this order:
@@ -4048,8 +4065,11 @@ lighthouse. Without one it has zeros. `Reply` checks in this order:
    offset.
 
 A reply that is too late has the number of an earlier request and is ignored. A list of `MaxList`
-bytes takes 125 requests, with the smallest `max_datagram` 320. At 250 ms each these are 32 and 80
-seconds. 700 nodes with the usual 183 bytes and the 3 bytes in front of each fit.
+bytes takes about 165 requests, at least 125 and at most 239. With the smallest `max_datagram` it is
+about 445, at least 320 and at most 728. At 250 ms each, the usual numbers are 41 and 111 seconds.
+An attempt ends after 120 seconds, so with the smallest `max_datagram` a full list does not arrive
+if a round trip takes much longer than 250 ms. 700 nodes with the usual 183 bytes and the 3 bytes in
+front of each fit.
 
 ### 15.8 Lighthouse
 
@@ -4135,37 +4155,53 @@ pause since the beginning of the last round is over:
 | Call | Condition |
 |---|---|
 | `Refresh(true)`, for every result with `Retry` | none |
-| `Refresh(false)`, for every other result that is not `Foreign`, and for `bok_rebind` once there are no more rounds without a cause | no reply yet, or the last accepted reply is older than 1 hour |
+| `Refresh(false)`, for every other result that is not `Foreign` | no list has arrived yet, or the last one more than 1 hour ago |
 
-**An old lighthouse** is one of version 1.0.0. The node takes a lighthouse for old if it was silent
-until the end of an attempt, a request of this attempt was sent while there was a tunnel to it, and
-it has sent no accepted reply since the start. An accepted reply, a new start and a reload in which
-the address was missing end this. If the end of an attempt is noticed more than 2 seconds late, the
-phone has slept, and nothing follows from the silence. The goroutine looks for the tunnel directly
-before it sends, without its lock.
+**An old lighthouse** is one of version 1.0.0. The node takes a lighthouse for old after two
+attempts in a row in which it was silent until the end although a request was sent while there was a
+tunnel to it, if it has sent no accepted reply since the start. Every other end of an attempt, a
+reply, `bok_rebind`, a new start and a reload in which the address was missing set the count back.
+If the end of an attempt is noticed more than 2 seconds late, the phone has slept, and nothing
+follows from the silence. The goroutine looks for the tunnel directly before it sends, without its
+lock. This is only a guess: on a bad network, a newer lighthouse can look the same, so the search
+never ends.
 
-**The pause** is 30 seconds after an accepted reply since the start, and if a request of the last
-round was sent through a tunnel. Otherwise it is 8 seconds: no request has got as far as a
-lighthouse, for example on a phone without a network. Nebula gives up a handshake after 5.5 seconds
-and drops the request that waits for it, so a tunnel at the end of the round would prove nothing.
-The 8 seconds have to be more than the 7 seconds of an attempt.
+**The pause** is 30 seconds if one of the present lighthouses has answered since the start, or if a
+request of its last attempt was sent through a tunnel. Otherwise it is 8 seconds: no request has got
+as far as a lighthouse, for example on a phone without a network. Nebula gives up a handshake after
+5.5 seconds and drops the request that waits for it, so a tunnel at the end of the round would prove
+nothing. The 8 seconds have to be more than the 7 seconds of an attempt. For a round without a cause,
+only the lighthouses count whose lists are missing. A round leaves out a lighthouse that has answered
+or got a request less than 30 seconds ago.
 
-**Much data makes the pause longer:** 30 seconds for each 16 KiB in the replies of the last round,
-rounded up, at most 5 minutes. All bytes count, also if they gave no usable list. Otherwise a
-hostile lighthouse could keep the phone busy with a different list, or a broken one, in every round,
-and any website can cause rounds with names that do not exist. An unchanged list takes one reply, so
-30 seconds stay.
+**A lighthouse that has sent much data is left out** for 30 seconds for each 16 KiB in the replies
+of its last attempt, rounded up, at most 5 minutes, counted from the beginning of that round. If all
+are left out, no round begins. So one lighthouse cannot delay the questions to the others. All bytes
+count, also if they gave no usable list. Otherwise a hostile lighthouse could keep the phone busy
+with a different list, or a broken one, in every round, and any website can cause rounds with names
+that do not exist. An unchanged list takes one reply, so 30 seconds stay.
 
-**Rounds without a cause.** As long as no reply was accepted since the start and there is a
-lighthouse that is not old, the next round begins by itself: 8 seconds, 30 seconds, 2 minutes and
-then every 10 minutes after the beginning of the one before, but not before the end of the pause. So
-a phone without lookups gets its list, too. `bok_rebind` begins a round as soon as the pause is
-over, and the times start again with 8 seconds.
+**Rounds without a cause** make sure that a phone without lookups gets its list, too. They begin
+
+- 8 seconds, 30 seconds, 2 minutes and then every 10 minutes after the beginning of the round
+  before, as long as no list has arrived since the start from one of the present lighthouses and one
+  of them is not old. The same applies to a lighthouse that a reload has added until its list has
+  arrived or it is old, also if there is a list of another one,
+- every 10 minutes if no list has arrived and all are old,
+- once after `bok_rebind`, if no list has arrived, if that of a lighthouse is missing that a reload
+  has added, or if the last one is older than 1 hour. After that, the times start again with 8
+  seconds. `bok_rebind` forgets for all lighthouses that they are old, and that requests were sent
+  through a tunnel.
+
+A list that is unchanged counts as arrived. One whose transfer broke off does not, although there
+were replies: with 25 nodes and 30% loss in each direction, this happened to 10 of 50 phones. None
+begins before the end of the pause, or before one of these lighthouses can be asked. A `bok_rebind` in the pause is not lost: its round begins at the
+end.
 
 Times are measured with `CLOCK_BOOTTIME`, as in section 3.6. A timer runs only during an attempt and
 before a round without a cause. It stands still while the phone sleeps, so a round also ends the
 attempts whose time is over. After rounds without a change, 30 seconds are enough: a round of about
-2 KB in this time is less than Nebula's own message to each lighthouse every 10 seconds, and it only
+1 KB in this time is less than Nebula's own message to each lighthouse every 10 seconds, and it only
 happens while somebody asks.
 
 **Waiting.** `Refresh` returns nil if there is nothing to wait for. Otherwise the channel is closed
@@ -4178,7 +4214,7 @@ at the first of these:
 After the first two, a further call returns a new channel, if a lighthouse that is not old is still
 being asked and the 2 seconds have not passed. So all queries together wait at most 2 seconds for
 one round, also if a program repeats them. In a network with lighthouses of 1.0.0 only, nobody waits
-once they are recognised, normally after the first round.
+once they are recognised, normally after the second round.
 
 **Replies** are accepted only if `from` contains the address that was asked. The handler compares
 this with the attempts in progress first, so that other members cannot fill the channel. It then
@@ -4222,7 +4258,9 @@ switched off, gets SERVFAIL if it is
 - the zone of the start or below it,
 - the zone followed by a search domain of the start, or below that, such as `nas.bok.example.org`.
   `www.example.org` stays a foreign name,
-- a reverse name of an address in the networks of the phone.
+- a reverse name of an address in the networks of the phone. That of a fixed name outside of them,
+  for example of a printer behind a node, becomes a foreign one if the reload removes the fixed
+  name.
 
 So a new zone applies at once to what the table knows, and names in the old one do not leave the
 phone. CAs, block list, fixed names and lists apply at once.
@@ -4622,14 +4660,15 @@ In isolated networks, with real programs:
   a list, with silent lighthouses, and with names such as `x.BOK.`. `nas` with a certificate `nas`
   or `nas.bok`, and `desk.lab` with a certificate of this name, appear there at once, without a
   wait.
-- Rounds: no network at the start and no lookup, one old and one new lighthouse, only old ones,
+- Rounds: no network at the start and no lookup, all combinations of old and new lighthouses with
+  `bok_rebind` and a reload, 30% loss in each direction, a network that ends with the first tunnel,
   sleep in the middle of an attempt, a new lighthouse in a reload, `bok_rebind` in the pause.
-- Times: with one silent lighthouse that is old, an unknown name after the first round gets its
-  answer within 0.5 seconds. With one that has answered before, `x.bok` and its repetitions take
-  at most 2.5 seconds together, and `x` reaches the app without a wait. A new host is known at the
+- Times: with one silent lighthouse that is old, an unknown name after the second round gets its
+  answer within 0.5 seconds. With one that has answered before, `x.bok` and its repetitions take at
+  most 2.5 seconds together, and `x` reaches the app without a wait. A new host is known at the
   latest 45 seconds after its tunnel to the lighthouse, if the round before brought at most 16 KiB.
-  After a round with a new list, this is up to 75 seconds with 100 nodes, 135 with 350 and 255 with
-  700. `MaxList` with a delay of 250 ms arrives.
+  After a new list, this is up to 75 seconds with 100 nodes, about 165 with 350 and 285 with 700.
+  `MaxList` with a delay of 250 ms arrives.
 - Without a lighthouse: stored list at the start, SERVFAIL without a list, NXDOMAIN with one.
 - `names_fd` -1: no packet is answered, the list arrives, `bok_names` shows it. A start in which no
   query ever arrives.
@@ -4691,9 +4730,14 @@ port 853, all modes of Private DNS, change of the network below, Android 8 and 9
 | Throughput of a lighthouse compared with 1.0.0 | +10.1, +0.3 and +1.8% in 3 runs, standard error 2 to 7. As fast as 1.0.0 |
 | Throughput of the library with lookups, full configuration, compared with `bok_start` of 1.0.0, amd64 | -3.5, -3.4 and -2.5% (7 pairs each, standard error 1.8 to 2.4), -1.1% (14 pairs, 1.4), -1.5% (45 pairs, 1.0). Together roughly 1 to 3% slower, at about 2700 Mbit/s. The limit of 2% in section 15.14 is neither confirmed nor clearly missed |
 | Which part makes it slower | Not found. The present library with `bok_start` -0.6%, names without lookups +0.6%, both with a standard error above 1. Possible cause: the measured traffic went to the first lighthouse, so each packet took the longer way of the first row. 30 of about 3800 ns are close to 1%. This is calculated, not measured, and would not concern traffic with other nodes |
-| Data of a first list, certificates of 177 bytes | 100 nodes: 17.7 KB, pause 1 minute. 350 nodes: 62 KB, 2 minutes. 700 nodes: 124 KB, 4 minutes. Longer certificates, for example with groups, make it more |
+| Data of a first list, certificates of 177 bytes | 100 nodes: 17.7 KB, pause 1 minute. 350 nodes: 62 KB, mostly 2.5 minutes. 700 nodes: 124 KB, mostly 4.5 minutes. The random lengths of the requests change the number of replies and their headers. Longer certificates, for example with groups, make it more |
 | Time from the start of a lighthouse until the phone has its list, lookups every 0.2 s or more, 15 delays from 0.5 to 25 s after the start of the phone, each 3 times with and without pings to the lighthouse | At most 1.8 s with a delay up to 4.5 s, at most 3.0 s up to 9 s, at most 4.0 s after that. With 30 s between all rounds it took 21 s with a delay of 10 s |
 | The same without lookups | Delay of 3, 5.5, 10, 25 and 60 s: 1, 3, 2, 13 and 98 s, by the times of the rounds without a cause |
+| Sizes of all datagrams in the first 3 s, 40 starts each, `padding_max` 512, with decoys | A phone that does not fetch: 65 to 834 bytes. With an unchanged list: 67 to 900, the same distribution (quartiles 302, 429 and 572 against 301, 420 and 573). Without a list: 9 of 40 starts with a datagram of 1184 bytes or more. With a new list of 60 nodes: all starts, 15% of the datagrams. With requests of 1100 bytes it was every start in all three cases, with 60 nodes 60% of the datagrams |
+| Time for a list, from the tunnel to the table, median of 10, before and after the lengths became random | 60 nodes: 5 ms in both cases, with a round trip of 50 ms 0.57 and 0.72 s. 700 nodes: 44 and 45 ms, with 50 ms 6.1 and 8.0 s, with 250 ms 29.5 and 38.5 s (calculated time) |
+| The same, longest cases | 2 of 10 transfers of 700 nodes took 16 s: after at most 10 s the lighthouse adds the certificate of the new phone to its list, and the transfer begins again. This happens once for each new phone |
+| Phones without lookups on a network that loses 30% of the datagrams in each direction, 25 nodes, 100 phones | Without a list after 170 s: 5, after 800 s: 2, which go on asking. Before the search went on after a transfer that broke off, and after a lighthouse seemed to be old, it was 18 after 170 s, for good |
+| The network ends when the first tunnel is up, and returns after 4 to 35 s together with `bok_rebind`, no lookups | The list comes 0.7 to 3.6 s later. Before, it never came if the network returned after 4 to 25 s |
 
 Not tested: storage under systemd.
 
