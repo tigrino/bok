@@ -1,7 +1,7 @@
 # Bok implementation design
 
 Author: Albert 'Tigr' Zenkoff
-Status: Reviewed. Section 16 is the design for version 1.2.0
+Status: Reviewed
 Date: 2026-12-31
 
 This document fixes the implementation details that [ARCHITECTURE.md](ARCHITECTURE.md)
@@ -20,7 +20,7 @@ cmd/bok/ctl.go             "bok ctl", default control socket
 cmd/bok/enroll*.go         "bok enroll" and "bok network-code" (section 13.7)
 cmd/bok/terminal_linux.go  questions on the terminal (section 13.7)
 cmd/bok/invite*.go         "bok invite" (section 14.3)
-cmd/bok/collisions.go      warning about equal names in both (section 15.13)
+cmd/bok/collisions.go      warnings about equal names and missing groups in both (15.13, 16.3)
 cmd/bok/defaults_*.go      default paths per platform
 cmd/bok/notify_linux.go    systemd notification, notify_other.go is empty
 cmd/libbok/bok.h           the C interface, written by hand (section 12.1)
@@ -42,7 +42,7 @@ internal/resolver/         DNS queries of a phone (section 15.10)
 | `transport` | `codec` | `udp`, `config`, `logging`, `ratelimit` |
 | `config` | `codec`, `names`, `transport` (only the type `Settings`) | none |
 | `names` | none | `cert` |
-| `node` | `config`, `names`, `transport` | `nebula`, `udp`, `config`, `commands`, `logging`, `overlay` |
+| `node` | `config`, `enroll`, `names`, `transport` | `nebula`, `cert`, `udp`, `config`, `commands`, `handshake`, `logging`, `overlay` |
 | `enroll` | `codec` | `cert` |
 | `cmd/bok` | `codec`, `config`, `enroll`, `libbok`, `node`, `transport` | `nebula`, `cert`, `config`, `localapi`, `commands`, `logging`, `util` |
 | `libbok` | `codec`, `config`, `enroll`, `node`, `transport` | `nebula`, `cert`, `config`, `logging`, `overlay`, `util` |
@@ -51,10 +51,10 @@ internal/resolver/         DNS queries of a phone (section 15.10)
 Third-party packages: `codec` uses `golang.org/x/crypto/chacha20poly1305`, `enroll` uses the same
 and `golang.org/x/crypto/cryptobyte`. `config`, `libbok` and `cmd/bok` use `go.yaml.in/yaml/v3`.
 `transport`, `node`, `libbok` and `cmd/bok` use `github.com/rcrowley/go-metrics`. `transport`,
-`libbok` and `cmd/bok` use `golang.org/x/sys`. Only `cmd/bok` uses `github.com/skip2/go-qrcode`
-and `golang.org/x/term`. All are already part of Nebula's build, at the versions in `go.mod`.
-With `bok enroll`, `go-qrcode` and `x/term` become direct requirements there, and `go.sum` does
-not change.
+`libbok` and `cmd/bok` use `golang.org/x/sys`. Only `cmd/bok` uses `github.com/skip2/go-qrcode` and
+`golang.org/x/term`. All are already part of Nebula's build, at the versions in `go.mod`. The tests
+of `node` also use `github.com/flynn/noise`. With `bok enroll`, `go-qrcode` and `x/term` become
+direct requirements there, and `go.sum` does not change.
 
 Work on the program was split into three parts: `codec`, `transport`, and the program, which
 consists of `config` and `cmd/bok`. The signatures in sections 1.2 to 1.6, 13.1 and 14.1 are
@@ -1519,7 +1519,7 @@ for future versions, so the experiment must be repeated when Nebula is upgraded.
  			if _, err := os.Stat(*sf.outKeyPath); err == nil {
 ```
 
-Version 1.2.0 adds the size of the first packets and a warning in `bok-cert sign`, section 16.6.
+Section 16.6 describes `handshake/bok.go` and the two files in `cmd/nebula-cert`.
 
 When Nebula is upgraded, also check that `Shutdown` is still the only method that Nebula
 looks for on a socket by type assertion, that tunnel data is still not read after it
@@ -2005,7 +2005,8 @@ This is the content of `cmd/libbok/bok.h`:
 /* Bok as a library. See section 12 of doc/DESIGN.md.
  *
  * Texts are UTF-8 and end with a zero byte. Arguments are only read during the call. Each
- * returned text belongs to the caller, who releases it with bok_free.
+ * returned text belongs to the caller, who releases it with bok_free. Later versions can add fields
+ * to the JSON objects without a new BOK_INTERFACE, so ignore unknown ones.
  *
  * All functions may be called from any thread. bok_start, bok_start_names, bok_stop, bok_check,
  * bok_reload, bok_names, bok_enroll_request, bok_enroll_open and bok_invite_open take noticeable
@@ -4886,9 +4887,9 @@ this step.
 
 ## 16. Groups and large certificates
 
-Design for version 1.2.0, not implemented yet. The reasons are in A 7.6. Two functions: programs
-show the groups of a certificate, and warn about a certificate that is too large for some networks.
-No format on the wire and none of the files change, and nothing that works with 1.1.0 is refused.
+Since version 1.2.0. The reasons are in A 7.6. Two functions: programs show the groups of a
+certificate, and warn about a certificate that is too large for some networks. No format on the wire
+and none of the files change, and nothing that works with 1.1.0 is refused.
 
 ### 16.1 Groups for display
 
@@ -5245,6 +5246,7 @@ number: certificates of version 1 of this size can be read, so they are written,
 | Place | Change |
 |---|---|
 | `patches/` | section 16.6. Sections 6.1, A 7: two new files, one more changed one |
+| `go.mod` | `github.com/flynn/noise` is a direct requirement, only for the test of `DatagramLen` |
 | `internal/node` | `DisplayGroups`, imports `enroll` in addition. `NameEntry` gets the fields. `Warnings` calls `handshake.SizeWarning` for the own certificate |
 | `internal/names` | `Entry` gets `Groups []string`, unchanged from the certificate |
 | `internal/libbok` | the fields in `bok_check` |
@@ -5254,7 +5256,7 @@ number: certificates of version 1 of this size can be read, so they are written,
 | bok-cert(1) | it is no longer only `nebula-cert` under another name: the warning on stderr, and the refusal with exit code 1 and without files |
 | `debian/changelog` | version 1.2.0 |
 
-`bok.h` does not change, except for the sentence about unknown fields if one is missing there.
+`bok.h` gets only a sentence about unknown fields.
 
 ### 16.8 Required tests
 

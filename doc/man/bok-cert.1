@@ -1,4 +1,4 @@
-.Dd December 30, 2026
+.Dd December 31, 2026
 .Dt BOK-CERT 1
 .Os
 .Sh NAME
@@ -34,7 +34,8 @@
 .Nm
 is Nebula's program
 .Sy nebula-cert
-under another name.
+with an additional check of the size in
+.Cm sign .
 It creates the certificate authority of a network and the certificates of its nodes.
 A certificate contains the name of the node, its addresses in the VPN and its groups.
 .Pp
@@ -131,6 +132,16 @@ The default is the version of the authority.
 .It Fl out-qr Ar file
 Also write the certificate as a QR code (PNG).
 .El
+.Pp
+The certificate is part of the first packets of each connection.
+With many groups or networks, these packets become too long for some lines, and the node cannot
+connect there.
+A warning on the standard error output then shows their length and the consequence.
+The certificate is written nevertheless.
+About 70 groups with names of ten characters fit without a warning.
+.Pp
+A certificate that is so large that no program could read it again is refused.
+Then the command ends with an error and writes no files.
 .Ss keygen
 Create a key pair, so that the private key need not leave the node.
 Transfer only the public key to the computer with the authority, and sign it there with

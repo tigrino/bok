@@ -1,3 +1,18 @@
+bok (1.2.0) unstable; urgency=medium
+
+  * The results of the library and "bok ctl bok-names -json" contain the groups
+    of each certificate.
+  * "bok invite" and "bok enroll" warn if a phone gets no groups although other
+    phones have some.
+  * Warning about certificates with so many groups or networks that a node may
+    not connect on some lines: in "bok-cert sign", "bok invite", "bok enroll",
+    "bok -test" and the log.
+  * "bok-cert sign" writes no files for a certificate that is too large to be
+    read again.
+  * Works together with 1.0.0 and 1.1.0.
+
+ -- Albert 'Tigr' Zenkoff <albert@tigr.net>  Thu, 31 Dec 2026 18:00:00 +0100
+
 bok (1.1.0) unstable; urgency=medium
 
   * Phones find the computers of the network by name, for example nas.bok.

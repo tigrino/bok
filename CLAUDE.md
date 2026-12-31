@@ -52,7 +52,7 @@ Section numbers refer to `doc/ARCHITECTURE.md`. Its rules are implemented as des
 | Invitations with QR codes or an encrypted file | section 7.3, `doc/DESIGN.md` section 14 |
 | Automatic renewal of certificates, open problem | section 7.4 |
 | Names of hosts on phones, since version 1.1.0 | section 7.5, `doc/DESIGN.md` section 15 |
-| Groups in results, warning about large certificates, version 1.2.0, designed | section 7.6, `doc/DESIGN.md` section 16 |
+| Groups in results, warnings about missing groups and large certificates, since version 1.2.0 | section 7.6, `doc/DESIGN.md` section 16, `README.md`, Number of groups |
 | Repository layout, build, Debian package | section 8 |
 | Alternatives that were rejected | section 9 |
 | Test results, required tests, phases | section 10 |

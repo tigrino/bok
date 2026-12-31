@@ -1,4 +1,4 @@
-.Dd December 30, 2026
+.Dd December 31, 2026
 .Dt BOK 1
 .Os
 .Sh NAME
@@ -169,8 +169,19 @@ see whether there is a list.
 Certificates in
 .Va pki.blocklist
 of the template do not count.
+.Pp
+Another warning appears if the phone gets no groups although valid certificates in
+.Pa phones
+have some.
+Such a phone connects, but firewall rules for groups do not let it in.
+.Pp
+A certificate with very many groups or networks causes a warning as well, because the first packets of
+a connection contain it, and some lines do not carry packets of this length.
+See
+.Xr bok-cert 1 .
+.Pp
 .Cm invite
-does the same.
+shows the same warnings.
 .Pp
 The command works on Linux only.
 The flags stand before
@@ -386,6 +397,16 @@ If two hosts have the same name, sign a new certificate with another name for on
 it, and then block its old one.
 A host whose certificate is blocked is cut off.
 .El
+.Pp
+With
+.Fl json ,
+each host also has the list
+.Va groups
+with the groups in its certificate, and
+.Va groups_cut .
+This is true if the list is not exactly that of the certificate: at most 256 groups with 64 characters
+each are shown, and characters that could deceive are replaced.
+For a fixed name, both are null.
 .Sh SERVICE
 On Debian, the service
 .Sy bok

@@ -31,8 +31,8 @@ certificates.
 - Looking random defeats signature matching. It does not get through networks
   that drop unknown UDP or admit only known protocols. Bok stays on UDP for now,
   so those networks are out of reach until a TCP/TLS carrier exists.
-- Nebula is used as a pinned Go module. A patch of a few lines and one small added
-  file gives Bok access to the socket.
+- Nebula is used as a pinned Go module. A patch of a few lines and some small added
+  files gives Bok access to the socket.
 - The same code is also available as a library with a small C interface, made for an
   Android app (section 7.1).
 - Phones join a network with a request and a signed, encrypted reply (section 7.2), or more
@@ -1228,7 +1228,7 @@ possible without a change of the format:
 
 ### 7.6 Groups and large certificates
 
-Design for version 1.2.0, approved by the owner on 2026-12-31. Formats, texts and tests are in
+Since version 1.2.0, approved by the owner on 2026-12-31. Formats, texts and tests are in
 [DESIGN.md](DESIGN.md) section 16.
 
 **Groups are visible.** Firewall rules let nodes in by the groups in their certificates. If an
@@ -1511,7 +1511,7 @@ The permanent test suite must contain at least:
    real camera is next.
 8. **Automatic renewal** of certificates, required, not designed yet (section 7.4).
 9. **Names of hosts** on phones, version 1.1.0 (section 7.5).
-10. **Groups and large certificates**, version 1.2.0, designed (section 7.6).
+10. **Groups and large certificates**, version 1.2.0 (section 7.6).
 
 Nebula's in-memory test network parses packet headers in transit, so it can only run
 with a hook that returns the sockets unchanged.

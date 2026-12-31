@@ -1,7 +1,8 @@
 /* Bok as a library. See section 12 of doc/DESIGN.md.
  *
  * Texts are UTF-8 and end with a zero byte. Arguments are only read during the call. Each
- * returned text belongs to the caller, who releases it with bok_free.
+ * returned text belongs to the caller, who releases it with bok_free. Later versions can add fields
+ * to the JSON objects without a new BOK_INTERFACE, so ignore unknown ones.
  *
  * All functions may be called from any thread. bok_start, bok_start_names, bok_stop, bok_check,
  * bok_reload, bok_names, bok_enroll_request, bok_enroll_open and bok_invite_open take noticeable
