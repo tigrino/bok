@@ -213,12 +213,12 @@ A is `doc/ARCHITECTURE.md`, D is `doc/DESIGN.md`.
 | `bok ctl bok-names` (D 15.8), advice for ambiguous names | `names.command`, `names.ambiguous_names`, `names.advice`, `names.connected`, `names.hidden_rest`, `names.who_answers` |
 | Names in `bok invite -settings`, warning about equal names (D 15.13) | `names.invite_settings`, `names.equal_names`, `names.unreadable_names` |
 | Names in `bok_check`, `bok_names` with arguments (D 15.4, 15.5, 15.11) | `names.check`, `names.hosts_rules`, `names.hosts_calls` |
-| Names on a phone: fetching, repetitions, rounds, waiting (D 15.7, 15.9) | `names.fetching`, `names.new_host`, `names.short_pause`, `names.silent_lighthouse`, `names.waiting_queries`, `names.largest_fetch`, `names.without_lighthouse` |
+| Names on a phone: fetching, repetitions, rounds, waiting (D 15.7, 15.9) | `names.fetching`, `names.new_host`, `names.short_pause`, `names.by_itself`, `names.old_and_late`, `names.only_old`, `names.rebind_without_network`, `names.another_lighthouse`, `names.waiting_later`, `names.after_a_sleep`, `names.always_new`, `names.useless_lists`, `names.two_addresses`, `names.silent_lighthouse`, `names.waiting_queries`, `names.largest_fetch`, `names.without_lighthouse` |
 | Names on a phone: hostile lighthouses (A 7.5, D 15.7) | `names.hostile_lighthouses` |
 | Names on a phone: own answers, packets, what stays inside (D 15.5, 15.10) | `names.lookups`, `names.over_ipv6`, `names.resolver`, `names.dns_section`. Control: `names.own_phone` |
 | Names on a phone: answers of the app, TTL, sizes, 256 places (D 15.10, 15.12) | `names.app_answers`. Control: `names.own_phone` |
 | Names on a phone: ports 53 and 853, fragments, forged answers (D 15.10) | `names.other_packets`, `names.without_socket` |
-| `bok_names` and `bok_status` in all states, reload, `restart_required` (D 15.10, 15.11) | `names.calls`, `names.reloads`, `names.without_socket` |
+| `bok_names` and `bok_status` in all states, reload, `restart_required` (D 15.10, 15.11) | `names.calls`, `names.reloads`, `names.reloads_of_dns`, `names.without_socket` |
 | `names_fd`, stops, floods (D 15.12) | `names.descriptors`, `names.stopping`, `names.flood` |
 | Names with real program and library together | `names.together`, `names.first_list` |
 | No C compiler for program and package (D 6.2) | `build.no_compiler` |

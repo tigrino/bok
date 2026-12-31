@@ -258,10 +258,15 @@ def judge_foreign(t, p):
         the TTL becomes 60, which would be a label of 60 bytes."""
         at = len(good(raw)) + 2 + 4 + 3
         return good(raw, [record(b"\xc0\x0c", A, 0x7FFFFF00, b"abcd"), record((0xC000 | at).to_bytes(2, "big"), A, 5, b"abcd")])
+
+    def ahead(raw):
+        """The first name points to the TTL of the second record."""
+        at = len(good(raw)) + 16 + 2 + 4 + 3
+        return good(raw, [record((0xC000 | at).to_bytes(2, "big"), A, 5, b"abcd"), record(b"\xc0\x0c", A, 0x7FFFFF00, b"abcd")])
     for what, answer in (("no content", lambda raw: None), ("11 bytes", lambda raw: good(raw)[:11]), ("the query itself", lambda raw: raw), ("another name", lambda raw: good(raw, name="www.example.net")),
                          ("another type", lambda raw: good(raw, kind=AAAA)), ("no question", lambda raw: message(1, 0x8180)), ("two questions", lambda raw: message(1, 0x8180, [question("www.example.com")] * 2)),
                          ("8193 bytes", lambda raw: filled(raw, 8193)), ("a record that is cut off", lambda raw: good(raw, [broken])[:-1]), ("more records than there are", lambda raw: good(raw, [broken, b""])),
-                         ("a record with a damaged name", lambda raw: good(raw, [b"\xc0\xff" + broken])), ("data beyond the end", lambda raw: good(raw, [broken[:-6] + b"\xff\xff" + broken[-4:]])), ("garbage", lambda raw: os.urandom(300)), ("a name that points into a TTL", into_ttl)):
+                         ("a record with a damaged name", lambda raw: good(raw, [b"\xc0\xff" + broken])), ("data beyond the end", lambda raw: good(raw, [broken[:-6] + b"\xff\xff" + broken[-4:]])), ("garbage", lambda raw: os.urandom(300)), ("a name that points into a TTL", into_ttl), ("a name that points into a TTL behind it", ahead)):
         for size in (None, 1232):
             q, sent, got = exchange(answer, size=size)
             t.need(sent, f"{what}: the app was asked")
@@ -666,9 +671,9 @@ def hostile_lighthouses(t):
 
 @test(secs=45, library=True)
 def silent_lighthouse(t):
-    """Lighthouses without names, as 1.0.0, and without an answer at all: nobody waits after the first round"""
+    """Only lighthouses without names, as 1.0.0: nobody waits after they were recognised, and no further round begins by itself"""
     p = prepare(t, lighthouses=2, bok_names={"hosts": FIXED})
-    p.beacons[0].old, p.beacons[1].silent = True, True
+    p.beacons[0].old = p.beacons[1].old = True
     p.start()
     a = p.ask("x.bok")
     judge_own(t, "x.bok without any list", p.asked, a, SERVFAIL)
@@ -680,11 +685,13 @@ def silent_lighthouse(t):
         t.check(a and a.code == code and p.took < 0.5, f"{name}: {a and a.code} after {p.took:.1f} s")
     t.wait(lambda: p.states() == ["silent"] * 2, 9, "both are silent", 0.2)
     t.equal((p.result()["stored"], p.host.status()["names"]), ("boknames1:AA", {"hosts": 2, "changed": 0}), "only the fixed names are known")
-    # One lighthouse has a tunnel and is silent, so it is one of 1.0.0: the next round comes after 30 seconds.
+    # Both have a tunnel and are silent. The next round comes after 30 seconds, also if somebody looks up names.
     while time.time() < p.started + 28:
         p.ask("x.bok")
+        if not t.check(p.took < 0.5, f"nobody waits: {p.took:.1f} s"):
+            break
         time.sleep(1)
-    t.equal(len(p.inputs()), 1, "different requests in the first 28 seconds")
+    t.equal(len(p.inputs()), 2, "different requests in the first 28 seconds, one for each lighthouse")
     # A second round begins, but nobody waits for it.
     time.sleep(max(0, p.started + 31 - time.time()))
     before = len(p.beacons[0].requests)
@@ -728,6 +735,150 @@ def short_pause(t):
             time.sleep(0.5)
         t.equal(len(p.inputs()), count, f"{what}: no further round within 10 seconds after a reply")
         p.stop()
+
+
+def waits_for_list(t, p, name, seconds):
+    """Waits until a name is known, without a lookup. Returns the time since the start."""
+    t.check(t.wait(lambda: name in p.known(), max(1, round(p.started + seconds - time.time())), f"{name} is known {seconds} s after the start", 0.1), "the list arrives by itself")
+    return time.time() - p.started
+
+
+@test(secs=45, cost=0, library=True)
+def by_itself(t):
+    """names_fd -1 and no lookups: the lighthouse becomes reachable 10 seconds after the start, and the list arrives by itself"""
+    p = prepare(t, hosts())
+    b = p.beacons[0]
+    b.silent = True
+    p.start(app=False)
+    time.sleep(max(0, p.started + 10 - time.time()))
+    t.equal((p.states()[0] in ("silent", "asking"), p.known()), (True, []), "nothing is known after 10 seconds")
+    b.silent = False
+    t.note(seconds=round(waits_for_list(t, p, "nas.bok", 42), 1))
+    # From now on there is no round without a cause.
+    count = len(p.inputs())
+    time.sleep(10)
+    t.equal(len(p.inputs()), count, "requests in the 10 seconds after the reply")
+
+
+@test(secs=45, cost=0, library=True)
+def old_and_late(t):
+    """A lighthouse of 1.0.0 with a tunnel does not end the search for one of 1.1.0 that becomes reachable 10 seconds after the start"""
+    p = prepare(t, hosts(), lighthouses=2)
+    old, late = p.beacons
+    old.old, late.silent = True, True
+    p.start(app=False)
+    time.sleep(max(0, p.started + 10 - time.time()))
+    t.need(old.requests and p.known() == [], "precondition: the old one was asked and nothing is known")
+    late.silent = False
+    t.note(seconds=round(waits_for_list(t, p, "nas.bok", 42), 1))
+    t.equal(p.states()[1], "current", "state of the late one")
+
+
+@test(secs=48, cost=0, library=True)
+def only_old(t):
+    """Only lighthouses of 1.0.0: the rounds without a cause end as soon as they are recognised"""
+    p = prepare(t, lighthouses=2).start(app=False)
+    for b in p.beacons:
+        b.old = True
+    p.stop()
+    [b.requests.clear() for b in p.beacons]
+    p.start(app=False)
+    time.sleep(45)
+    # Recognised in the second round at the latest, if the tunnel came after the last request of the first one.
+    late = [round(at - p.started) for at, _ in p.inputs() if at > p.started + 17]
+    t.equal(late, [], "seconds of requests after the first two rounds")
+    t.check(2 <= len(p.inputs()) <= 4, f"different requests to two lighthouses: {len(p.inputs())}")
+    t.equal(p.states(), ["silent"] * 2, "states")
+
+
+@test(secs=24, cost=0, library=True)
+def rebind_without_network(t):
+    """bok_rebind 9 seconds after a start without a network is not lost: the next round comes at the end of the pause, not half a minute later"""
+    p = prepare(t, hosts())
+    b = p.beacons[0]
+    b.silent = True
+    p.start(app=False)
+    time.sleep(max(0, p.started + 9 - time.time()))
+    p.host.call("bok_rebind")
+    # Reachable only when the round that began by itself after 8 seconds is over. The next one of these would come after 38.
+    time.sleep(max(0, p.started + 15.5 - time.time()))
+    b.silent = False
+    t.note(seconds=round(waits_for_list(t, p, "nas.bok", 22), 1))
+
+
+@test(secs=12, library=True)
+def another_lighthouse(t):
+    """A reload with another lighthouse: it is asked at once, without a lookup"""
+    p = prepare(t, lighthouses=2)
+    one, two = p.beacons
+    one.serve(make("first.bok", 60))
+    two.serve(make("second.bok", 61))
+    p.node.config["lighthouse"]["hosts"] = [one.vpn]
+    p.start()
+    t.wait(lambda: "first.bok" in p.known(), 5, "the list of the first one")
+    t.equal(two.requests, [], "precondition: the second one was not asked")
+    p.node.config["lighthouse"]["hosts"] = [two.vpn]
+    p.reload()
+    begun = time.monotonic()
+    t.check(t.wait(lambda: "second.bok" in p.known(), 4, "the list of the second one"), "the new lighthouse is asked at once")
+    t.note(seconds=round(time.monotonic() - begun, 1))
+    t.check("first.bok" not in p.known() and [x["addr"] for x in p.result()["lighthouses"]] == [two.vpn], "the list of the former one is dropped")
+    count = len(p.inputs())
+    p.reload()
+    time.sleep(1)
+    t.equal(len(p.inputs()), count, "a reload without a new address begins no round")
+
+
+@test(secs=20, cost=0, library=True)
+def waiting_later(t):
+    """Lookups wait for the answer in later rounds as well, as long as a lighthouse can still answer, and at most 2 seconds"""
+    p = prepare(t, hosts())
+    b = p.beacons[0]
+    b.silent = True
+    p.start()
+    time.sleep(max(0, p.started + 8.3 - time.time()))
+    a = p.ask("nas.bok", seconds=5)
+    t.check(a and a.code == SERVFAIL and 0.8 < p.took < 2.3, f"a lookup in the second round waits for its first 2 seconds: {a and a.code} after {p.took:.1f} s")
+    a = p.ask("nas.bok", seconds=5)
+    t.check(a and a.code == SERVFAIL and p.took < 0.5, f"behind them, nobody waits: {p.took:.1f} s")
+    # The third round: lookups begin it after a pause of 8 seconds. The lighthouse is there now, but slow.
+    p.stop()
+    b.delay = 0.6
+    p.start()
+    time.sleep(max(0, p.started + 7.5 - time.time()))
+    b.silent = False
+    t.need(p.known() == [], "precondition: nothing is known before the second round")
+    time.sleep(max(0, p.started + 8.2 - time.time()))
+    a = p.ask("nas.bok", seconds=5)
+    took = p.took
+    if not a.addrs:  # the handshake can take longer than the 2 seconds
+        t.check(0.8 < took < 2.3, f"the lookup has waited: {took:.1f} s")
+        t.check(t.wait(lambda: p.ask("nas.bok").addrs, 12, "the name is known a little later"), "the list arrives")
+    else:
+        t.check(took < 2.3, f"the lookup gets the address in the second round after {took:.1f} s")
+    t.note(answer="address" if a.addrs else a.code, seconds=round(took, 1))
+
+
+@test(secs=14, cost=0, library=True)
+def after_a_sleep(t):
+    """The phone sleeps for 10 minutes in the middle of the first round: after that the lighthouse is asked at once"""
+    net = Net(t, "A", library="A")
+    net.certify(net.lab.A, "phone.bok", ["10.20.30.1/24"])
+    net.lab.A.offset = 0
+    supported(t, net.lab.A.launch())
+    b = Beacon(net, 10, hosts())
+    b.silent = True
+    p = Phone(t, net, [b]).start()
+    time.sleep(max(0, p.started + 1.5 - time.time()))
+    p.node.set_clock(600, 600)
+    b.peer.offset, b.silent = 600, False
+    begun = time.monotonic()
+    while time.monotonic() < begun + 5 and "nas.bok" not in p.known():
+        p.ask("nas.bok")
+        time.sleep(0.3)
+    took = time.monotonic() - begun
+    t.note(seconds=round(took, 1))
+    t.check("nas.bok" in p.known(), f"the list arrives within 5 seconds after waking up, and not only after the next pause: {took:.1f} s")
 
 
 @test(secs=50, library=True)
@@ -966,15 +1117,20 @@ def reloads(t):
     change("another fixed name", False, {"hosts": {"printer": "192.0.2.11", "camera": "10.20.30.91"}})
     t.equal((code("printer.bok"), code("camera.bok"), code("a.b.bok")), (["192.0.2.11"], ["10.20.30.91"], NXDOMAIN), "fixed names apply at once")
     change("another zone", True, {"zone": "lab"})
-    t.equal((code("nas.bok"), code("web.lab"), code("desk.lab"), code("x.lab"), p.result()["zones"]), (["203.0.113.80"], ["10.20.30.9"], ["10.20.30.20"], NXDOMAIN, ["lab"]), "the new zone applies at once")
+    # The device still has the old search domain, so names in the old zone must not go outside.
+    seen = len(p.app.names())
+    t.equal((code("nas.bok"), code("x.bok"), code("bok"), code("NAS.Bok"), p.result()["zones"]), (SERVFAIL, SERVFAIL, SERVFAIL, SERVFAIL, ["lab"]), "the zone of the start stays closed")
+    t.equal(p.app.names()[seen:], [], "names of the old zone that the app has seen")
     change("the former zone", False, {"hosts": FIXED})
-    t.equal((code("nas.bok"), code("x.lab")), (["10.20.30.5"], ["203.0.113.80"]), "back again")
+    t.equal((code("nas.bok"), code("x.lab"), code("bok")), (["10.20.30.5"], ["203.0.113.80"], NOERROR), "back again")
     r = p.host.call("bok_reload", json.dumps(put(p.node.config, "bok_names", {"zone": "local"})), *p.node.arguments()[1:])
     t.check(r and re.fullmatch(r"config:\d+: bok_names\.zone: reserved", r), f"an invalid section is refused: {r!r}")
     t.equal((code("nas.bok"), p.result()["zones"]), (["10.20.30.5"], ["bok"]), "and changes nothing")
-    # Switched off: every name is foreign, no request, and the lists stay in memory.
+    # Switched off: no request, the lists stay in memory, and the zone stays closed as well.
     change("switched off", True, {"enabled": False})
-    t.equal((code("nas.bok"), code("x.bok"), code(reverse("10.20.30.5"))), (["203.0.113.80"],) * 3, "all names go to the app")
+    seen = len(p.app.names())
+    t.equal([code(n) for n in ("nas.bok", "x.bok", "printer.bok", reverse("10.20.30.5"), reverse("10.20.30.77"))], [SERVFAIL] * 5, "names of the zone and reverse names of the VPN get SERVFAIL")
+    t.equal((code("www.example.com"), p.app.names()[seen:]), (["203.0.113.80"], ["www.example.com"]), "other names go to the app, those of the zone do not")
     t.equal(len(one.requests), requests, "no request so far")
     since = len(p.app.names())
     one.old = True
@@ -1002,6 +1158,177 @@ def reloads(t):
     p.node.pki["cert"] = new.pem
     p.reload()
     t.equal((p.result()["node"], p.host.check(*p.node.arguments())["certificate"]["fingerprint"]), (new.fingerprint.hex(),) * 2, "node after a renewal")
+    t.equal([x.ports for b in p.beacons for x in b.packets()], [], "packets that reached a lighthouse")
+    p.stop()
+    p.node.config["bok_names"] = {"zone": "lab"}
+    p.start()
+    t.wait(lambda: "web.lab" in p.known(), 5, "the names with the new zone")
+    t.equal((code("web.lab"), code("desk.lab"), code("x.lab"), code("nas.bok")), (["10.20.30.9"], ["10.20.30.20"], NXDOMAIN, ["203.0.113.80"]), "after a new start the new zone applies, and the old one is foreign")
+
+
+@test(secs=12, library=True)
+def reloads_of_dns(t):
+    """The section dns in a reload: servers, match_domains and the filter for forged answers stay those of the start, and restart_required is true"""
+    p = prepare(t, hosts(), lighthouses=2)
+    one, two = p.beacons
+    me, section = "10.20.30.1", {"enabled": True, "nameservers": [two.vpn], "search_domains": ["example.com"]}
+
+    def answer(vpn):
+        """Every lighthouse has a DNS server here, also the one that nobody should ask."""
+        def reply(_, raw):
+            x = parse_packet(raw)
+            if x.protocol != 17 or x.ports[1] != 53:
+                return []
+            return [udp_packet(vpn, 53, x.src, x.ports[0], message(int.from_bytes(x.data[:2], "big"), 0x8580, [question(parse(x.data).questions[0][0])], [record(b"\xc0\x0c", A, 7, bytes([198, 51, 100, int(vpn[9:])]))]))]
+        return reply
+    for b in (one, two):
+        b.peer.packet = answer(b.vpn)
+    outside, by_two = ["203.0.113.80"], ["198.51.100.11"]
+
+    def begin(server, dns):
+        p.server = server.vpn
+        p.node.config["dns"] = dns
+        p.start()
+        p.arrives(KNOWN + 1)
+        t.need(t.wait(lambda: all(b.peer.of(me) for b in p.beacons), 5, "tunnels"), "tunnels to both lighthouses")
+        t.equal(p.host.status()["restart_required"], False, "restart_required after the start")
+
+    def change(what, dns, restart=True):
+        p.node.config["dns"] = dns
+        p.reload()
+        t.equal(p.host.status()["restart_required"], restart, f"{what}: restart_required")
+
+    seen = {one: 0, two: 0}
+
+    def queries(b):
+        """Names in queries that reached a lighthouse since the last call."""
+        found = [parse(x.data).questions[0][0] for x in b.packets() if x.protocol == 17 and x.ports[1] == 53]
+        seen[b], new = len(found), found[seen[b]:]
+        return new
+
+    def asked(name):
+        a = p.ask(name, seconds=1)
+        return a and a.addrs
+    # Added: the server of the start is a lighthouse that is no DNS server of the new section.
+    begin(one, None)
+    for what, dns in (("with match_domains empty", {**section, "match_domains": []}), ("with the default of match_domains", section)):
+        change(f"a section dns added, {what}", dns)
+        t.equal([asked(n) for n in ("www.example.com", "www.example.net", "nas")], [outside] * 3, f"{what}: foreign names still go to the app")
+        t.equal((queries(one), queries(two)), ([], []), f"{what}: queries that went through the tunnel")
+        t.equal(asked("nas.bok"), ["10.20.30.5"], f"{what}: known names")
+    s = p.udp()
+    s.bind(("", 40404))
+    one.peer.send(one.peer.of(me), wire.MESSAGE, udp_packet(one.vpn, 53, me, 40404, b"forged"))
+    t.equal(p.receive(0.5, s), None, "a datagram from port 53 of the lighthouse still does not reach the phone")
+    s.close()
+    rejected(t, p, "TCP to port 53 after the reload", lookup.tcp_packet(me, 5000, one.vpn, 53))
+    change("the section removed again", None, False)
+    change("the section once more", {**section, "match_domains": []})
+    p.stop()
+    # After a new start it applies.
+    begin(two, {**section, "match_domains": []})
+    t.equal([asked(n) for n in ("www.example.com", "nas")], [by_two] * 2, "after a new start the server of the section is asked")
+    t.equal((queries(one), queries(two)), ([], ["www.example.com", "nas"]), "queries that went through the tunnel then")
+    # Only match_domains differs.
+    change("only match_domains", {**section, "match_domains": ["example.com"]})
+    t.equal([asked(n) for n in ("www.example.net", "www.example.com")], [by_two] * 2, "the former match_domains still count")
+    change("match_domains as before", {**section, "match_domains": []}, False)
+    # Another zone, and names switched off: names in the zone of the start stay closed, also below its search domain, and so do
+    # addresses of the VPN. The search domain itself does not.
+    for what, names_, closed in (("another zone", {"zone": "lab"}, ("nas.bok", "nas.bok.example.com", "x.BOK.Example.com")),
+                                 ("switched off", {"enabled": False}, ("nas.bok", "nas.bok.example.com", reverse("10.20.30.5"), reverse("10.20.30.77")))):
+        p.node.config["bok_names"] = names_
+        change(what, {**section, "match_domains": []})
+        queries(two)
+        count = len(p.app.names())
+        t.equal([(a := p.ask(n, seconds=1)) and a.code for n in closed], [SERVFAIL] * len(closed), f"{what}: {closed}")
+        t.equal((queries(two), p.app.names()[count:]), ([], []), f"{what}: none of them has left the phone")
+        t.equal([asked(n) for n in ("www.example.com", "bok.example.net")], [by_two] * 2, f"{what}: other names, also below the search domain, are foreign")
+    p.node.config["bok_names"] = {}
+    # Removed: the device still sends all queries to that server.
+    count = len(p.app.names())
+    change("the section removed", None)
+    t.equal((asked("www.example.org"), p.app.names()[count:]), (by_two, []), "foreign names still go to the server of the start")
+    p.stop()
+
+
+@test(secs=16, library=True)
+def two_addresses(t):
+    """One lighthouse with an IPv4 and an IPv6 address in lighthouse.hosts and a list of several parts: both attempts succeed"""
+    net = Net(t, "A", library="A")
+    supported(t, net.lab.A.launch())
+    net.certify(net.lab.A, "phone.bok", BOTH)
+    b = Beacon(net, 10, [make(f"node{i}.bok", 20 + i) for i in range(60)], networks=["10.20.30.10/24", "2001:db8:30::10/64"])
+    b.delay = 0.4  # one transfer takes longer than the repetitions of the other one
+    p = Phone(t, net, [b])
+    six = "2001:db8:30::10"
+    p.node.config["static_host_map"][six] = p.node.config["static_host_map"][b.vpn]
+    for order in ([b.vpn, six], [six, b.vpn]):
+        p.node.config["lighthouse"]["hosts"] = order
+        p.server = order[0]
+        b.requests.clear()
+        p.start()
+        t.wait(lambda: "asking" not in p.states(), 12, "both attempts have ended", 0.1)
+        r = p.result()["lighthouses"]
+        t.equal([(x["addr"], x["state"], x["certificates"]) for x in r], [(a, "current", 61) for a in order], f"states with the order {order}")
+        t.need(len(b.data) > 9000, "precondition: a list of many parts")
+        t.equal(p.ask("node7.bok").addrs, ["10.20.30.27"], "a name")
+        p.stop()
+
+
+@test(secs=75, cost=0, library=True)
+def always_new(t):
+    """A lighthouse whose list of 24 KiB is new in every round: the next round comes after 60 seconds instead of 30"""
+    p = prepare(t)
+    b, group = p.beacons[0], ["x" * 60 + f"{i:03}" for i in range(58)]
+    big, count = [make(f"node{i}.bok", 20 + i, groups=group) for i in range(6)], 0
+
+    def renew():
+        nonlocal count
+        count += 1
+        b.serve(*big, make(f"new{count}.bok", 100 + count))
+    renew()
+    t.need(16384 < len(b.data) < 32768 - 2000, f"precondition: a list of {len(b.data)} bytes")
+    p.start()
+    p.arrives(8)
+    first = b.requests[0][0]
+    renew()
+    seen = len(p.inputs())
+    while time.time() < first + 57:
+        p.ask("unknown.bok")
+        time.sleep(1)
+    early = [round(at - first) for at, _ in p.inputs()[seen:]]
+    t.equal(early, [], "seconds at which requests came before 57 seconds were over")
+    while time.time() < first + 66 and "new2.bok" not in p.known():
+        p.ask("unknown.bok")
+        time.sleep(0.5)
+    t.check("new2.bok" in p.known(), "the next round comes after 60 seconds")
+
+
+@test(secs=75, cost=0, library=True)
+def useless_lists(t):
+    """A lighthouse that sends 24 KiB in every round and then a list that cannot be used: the pause is 60 seconds as well"""
+    p = prepare(t)
+    b = p.beacons[0]
+    b.data = pack_list([b.cert, *(make(f"node{i}.bok", 20 + i, groups=["x" * 60 + f"{j:03}" for j in range(58)]) for i in range(6))])
+
+    def damaged(raw, out):
+        """The last part has another byte, so the hash is wrong."""
+        m = parse_message(out)
+        return [out[:-1] + bytes([out[-1] ^ 1])] if m.offset + len(m.part) == len(b.data) else [out]
+    b.change = damaged
+    p.start()
+    t.wait(lambda: p.states() == ["failed"], 5, "the first transfer has failed")
+    first, seen = b.requests[0][0], len(p.inputs())
+    t.need(seen > 16, "precondition: more than 16 KiB were received")
+    while time.time() < first + 57:
+        p.ask("unknown.bok")
+        time.sleep(1)
+    t.equal([round(at - first) for at, _ in p.inputs()[seen:]], [], "seconds at which requests came before 57 seconds were over")
+    while time.time() < first + 66 and len(p.inputs()) == seen:
+        p.ask("unknown.bok")
+        time.sleep(0.5)
+    t.check(len(p.inputs()) > seen, "the next round comes after 60 seconds")
 
 
 @test(secs=24, library=True)
