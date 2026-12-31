@@ -295,7 +295,7 @@ def parse_cert(version, raw):
             elif tag in (0xA1, 0xA2):
                 (c.networks if tag == 0xA1 else c.unsafe).extend(_address(x) for _, x in _der_items(v))
             elif tag == 0xA3:
-                c.groups = [x.decode() for _, x in _der_items(v)]
+                c.groups = [x.decode(errors="surrogateescape") for _, x in _der_items(v)]
             elif tag == 0x84:
                 c.is_ca = v != b"\0"
             elif tag in (0x85, 0x86):
@@ -305,18 +305,20 @@ def parse_cert(version, raw):
         return c
     outer = dict((n, v) for n, v in _protobuf(raw))
     c.signed, c.signature = outer[1], outer[2]
-    addresses = []
+    addresses, subnets = [], []
     for n, v in _protobuf(outer[1]):
         if n == 1:
             c.name = v.decode()
         elif n == 2:
             addresses += [_varint(v, i) for i in _starts(v)] if isinstance(v, bytes) else [v]
+        elif n == 3:
+            subnets += [_varint(v, i) for i in _starts(v)] if isinstance(v, bytes) else [v]
         elif n == 4:
             c.groups.append(v.decode())
         elif n in (5, 6, 7, 8, 9, 100):
             v = v.hex() if n == 9 else bool(v) if n == 8 else v
             setattr(c, {5: "not_before", 6: "not_after", 7: "public", 8: "is_ca", 9: "issuer", 100: "curve"}[n], v)
-    c.networks = [f"{ipaddress.ip_address(a)}/{m.bit_count()}" for a, m in zip(addresses[::2], addresses[1::2])]
+    c.networks, c.unsafe = ([f"{ipaddress.ip_address(a)}/{m.bit_count()}" for a, m in zip(x[::2], x[1::2])] for x in (addresses, subnets))
     return c
 
 
@@ -388,7 +390,7 @@ class Authority:
             return der(tag, b"".join(der(4, n.packed + bytes([n.network.prefixlen])) for n in nets))
         body = der(0x80, name.encode()) + addresses(0xA1, networks) + addresses(0xA2, unsafe)
         if groups:
-            body += der(0xA3, b"".join(der(0x0C, g.encode()) for g in groups))
+            body += der(0xA3, b"".join(der(0x0C, g.encode(errors="surrogateescape")) for g in groups))
         if ca:
             body += der(0x84, b"\xff")
         body += der(0x85, _der_int(start)) + der(0x86, _der_int(end))

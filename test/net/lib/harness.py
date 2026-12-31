@@ -19,7 +19,7 @@ class Test:
     doc: str
     default: bool
     library: bool   # needs libbok.so
-    previous: bool  # needs Bok 1.0.0
+    previous: bool  # needs Bok 1.0.0 or 1.1.0
 
 
 def test(secs=10, timeout=None, cost=1, namespace=True, default=True, library=False, previous=False):
@@ -54,6 +54,7 @@ class T:
         self.libbok = env["libbok"]
         self.root = env["root"]
         self.previous = env["previous"]  # directory with bin/bok and libbok/libbok.so of 1.0.0, or None
+        self.release_110 = env["release_110"]  # the same of 1.1.0
         self.race = env["race"]     # the program was built with the race detector, which needs far more memory
         self.pki = env["pki"]
         self.failures = []

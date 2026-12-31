@@ -176,10 +176,10 @@ def build_nebula(out):
     return path
 
 
-def build_previous(out):
-    """Bok 1.0.0 from its tag, for tests of old and new nodes in one network. None without the tag,
-    for example in an unpacked source package."""
-    folder, tag = f"{out}/previous", "v1.0.0"
+def build_previous(out, tag="v1.0.0", name="previous"):
+    """A published version of Bok from its tag, for tests of old and new nodes in one network. None without
+    the tag, for example in an unpacked source package."""
+    folder = f"{out}/{name}"
     if os.path.isfile(f"{folder}/build/libbok/libbok.so"):
         return f"{folder}/build"
     if subprocess.run(["git", "-C", ROOT, "rev-parse", "-q", "--verify", tag], capture_output=True).returncode:
@@ -189,7 +189,7 @@ def build_previous(out):
     script = 'git -C "$1" archive "$2" | tar -x -C "$3" && make -C "$3" BOK_VERSION="$2" build libbok'
     r = subprocess.run(["sh", "-c", script, "sh", ROOT, tag, folder], capture_output=True, text=True)
     if r.returncode:
-        sys.exit("run: cannot build Bok 1.0.0 for the comparison\n" + r.stderr[-2000:])
+        sys.exit(f"run: cannot build Bok {tag} for the comparison\n" + r.stderr[-2000:])
     return f"{folder}/build"
 
 
@@ -268,7 +268,8 @@ def main():
     preflight(args, tests)
     nebula = os.path.abspath(args.nebula) if args.nebula else build_nebula(out)
     env = {"libbok": os.path.abspath(args.libbok), "root": ROOT, "bok": args.bok, "bok_cert": args.bok_cert, "nebula": nebula, "pki": make_pki(args.bok_cert, out),
-           "previous": build_previous(out) if any(t.previous for t in tests) else None}
+           "previous": build_previous(out) if any(t.previous for t in tests) else None,
+           "release_110": build_previous(out, "v1.1.0", "release-1.1.0") if any(t.previous for t in tests) else None}
     work = f"{out}/work"
     shutil.rmtree(work, ignore_errors=True)
 

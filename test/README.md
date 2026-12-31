@@ -45,8 +45,10 @@ take the place of the library, to try the tests of step 2 without it:
 test/net/run --libbok test/net/lib/model_phone.py names.lookups names.fetching
 ```
 
-Some tests need Bok 1.0.0. It is built once from the tag `v1.0.0` into `build/test-net/previous`. Without
-the tag these tests are skipped.
+Some tests need Bok 1.0.0 and 1.1.0. They are built once from the tags `v1.0.0` and `v1.1.0` into
+`build/test-net/previous` and `build/test-net/release-1.1.0`. Without the tags these tests are skipped.
+
+Most tests of the groups `groups` and `size` fail with 1.1.0, because they are about functions of 1.2.0.
 
 The exit code is 0 only if every test passed. A skipped test counts as a failure unless
 `--allow-skip` is given. The files of failed tests stay in `build/test-net/work/TEST/`:
@@ -75,6 +77,8 @@ for data races. A race in which only Nebula's code takes part is shown, but is n
 | `enroll` | enrolment of phones: `bok enroll`, `bok_enroll_request` and `bok_enroll_open`, each against the suite's own implementation in `net/lib/enroll.py`, and both together with real nodes |
 | `invite` | invitations of phones: `bok invite` and `bok_invite_open`, each against the suite's own implementation in `net/lib/enroll.py`. The QR codes are read back from a pseudo terminal (`net/lib/screen.py`) |
 | `names` | names of hosts: the section `bok_names`, the list of a lighthouse, `bok ctl bok-names`, the warnings of `bok invite` and `bok enroll`, `bok_check` and `bok_names`, and on a phone fetching, lookups, the socket to the app and its descriptor. Each against the suite's own implementation in `net/lib/names.py`, `lookup.py` and `phone.py` |
+| `groups` | groups of certificates in `bok_check`, `bok_names` and `bok ctl bok-names -json`, that the firewall uses the real ones, the warning about a phone without groups, the order of all warnings, and that all other output is that of 1.1.0 |
+| `size` | large certificates: the size of the first packets, calculated a second time in `net/lib/size.py` and compared with the capture, the warning in every place, what `bok-cert sign` refuses, and which sizes connect if fragments are dropped or with the default receive buffer |
 | `docs` | the instructions in the main README and `doc/examples`, read from there and followed |
 | `perf` | speed, only with `--perf` |
 | `self` | shows that the checks can fail |
@@ -222,6 +226,15 @@ A is `doc/ARCHITECTURE.md`, D is `doc/DESIGN.md`.
 | `bok_names` and `bok_status` in all states, reload, `restart_required` (D 15.10, 15.11) | `names.calls`, `names.reloads`, `names.reloads_of_dns`, `names.without_socket` |
 | `names_fd`, stops, floods (D 15.12) | `names.descriptors`, `names.stopping`, `names.flood` |
 | Names with real program and library together | `names.together`, `names.first_list` |
+| Groups for display (D 16.1, 16.2) | `groups.check`, `groups.hosts`, `groups.running`, `groups.command`, `groups.full_lists`, `groups.hostile` |
+| Groups for display never reach the firewall (A 7.6, D 16.1) | `groups.firewall` |
+| A phone without groups (D 16.3) | `groups.without_groups`, `groups.existing` |
+| Order of all warnings, everything else as in 1.1.0 (D 16.3, 16.8) | `groups.order`, `groups.unchanged` |
+| Size of the first packets (D 16.4, 16.9) | `size.table`, `size.capture_25519_v1`, `size.capture_25519_v2`, `size.capture_p256_v1`, `size.capture_p256_v2`. Control: `size.own_checks` |
+| Warning about a large certificate (D 16.5) | `size.test_mode`, `size.sources`, `size.node_log`, `size.check`, `size.library_log`, `size.invite`, `size.enrolment` |
+| `bok-cert sign` (D 16.6) | `size.sign`, `size.sign_unreadable` |
+| Limits: fragments and receive buffer (D 16.4) | `size.limit_ipv4_direct`, `size.limit_ipv4_relayed`, `size.limit_ipv6_direct`, `size.limit_ipv6_relayed`, `size.limit_buffer_direct`, `size.limit_buffer_relayed` |
+| Large certificates together with 1.0.0 and 1.1.0 (D 16.8) | `size.older_versions` |
 | No C compiler for program and package (D 6.2) | `build.no_compiler` |
 | Throughput and latency (A 2.2) | `perf.direct`, `perf.offloads`, `perf.relayed` |
 | Throughput with names compared with 1.0.0 (D 15.14) | `perf.names_lighthouse`, `perf.names_library` |
@@ -247,6 +260,8 @@ A is `doc/ARCHITECTURE.md`, D is `doc/DESIGN.md`.
   what a lighthouse remembers about certificates for which it has no room, a service that has failed, storage under systemd itself, and that no
   system call at all is made while nothing is looked up. The tests only see that nothing is sent. Also a second
   reply with the same hash and another length, which the documents leave open.
+- Large certificates on real lines with less than 1500 bytes, and whether real networks drop fragments. The
+  nodes of the tests put none together, which has the same effect.
 - Android, the real NDK, 32-bit libraries, and the use through JNI.
 - That the library itself makes the tun descriptor non-blocking. Nebula does it too on Linux.
 - A log line after the end of a node. The tests look for one, but cannot provoke it.

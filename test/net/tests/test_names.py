@@ -1516,7 +1516,7 @@ def command(t):
     t.check("web.bok  10.20.30.8  until " in r.out and "printer.bok  192.0.2.10  fixed" in r.out and "problem: replaced" in r.out and "\n-  -  until " in r.out and "gr\\u00f6\\u00dfe" in r.out, "literal parts of the output")
     raw = json.loads(h.n.ctl("bok-names", "-json").out)
     t.equal(list(raw), ["hosts"], "fields of the JSON form")
-    got = [{k: v for k, v in e.items() if k != "connected"} for e in raw["hosts"]]
+    got = [{k: v for k, v in without_groups(e).items() if k != "connected"} for e in raw["hosts"]]
     t.equal(in_order(got), in_order([entry_json(e) for e in entries]), "entries of the JSON form")
     # Without a problem of this kind, the last line is missing.
     h.n.config["pki"]["blocklist"] = [c[0].fingerprint.hex()]
@@ -1530,6 +1530,10 @@ def in_order(entries):
     is a matter of the output for people, see ambiguous_names."""
     named = [e for e in entries if e["names"]]
     return named + sorted((e for e in entries if not e["names"]), key=lambda e: e["fingerprint"])
+
+
+def without_groups(e):
+    return {k: v for k, v in e.items() if k not in ("groups", "groups_cut")}
 
 
 def entry_json(e):
@@ -1793,7 +1797,7 @@ def check(t):
     base = base_config()
     r = result("the base", base)
     t.equal(r["names"], {"zones": ["bok"], "servers": ["10.20.30.10"], "search_domains": ["bok"], "hosts": []}, "without the section")
-    t.equal((r["certificate"]["fingerprint"], sorted(r["certificate"])), (cert.fingerprint.hex(), ["fingerprint", "name", "not_after", "not_before"]), "certificate")
+    t.equal((r["certificate"]["fingerprint"], sorted(without_groups(r["certificate"]))), (cert.fingerprint.hex(), ["fingerprint", "name", "not_after", "not_before"]), "certificate")
     t.equal((r["dns"], r["warnings"]), (None, []), "dns and warnings stay as they are")
     t.write("p.crt", pki["cert"])
     shown = json.loads(t.run(t.bok_cert, "print", "-json", "-path", t.path("p.crt")).out)
@@ -1845,6 +1849,12 @@ def check(t):
         t.equal([w for w in r["warnings"] if "bok_names" in w], [], "no such warning while it is switched off")
 
 
+def bok_names(host, *args):
+    """The result of bok_names without the groups of the entries, which 1.1.0 does not have. They are in test_groups.py."""
+    r = host.json("bok_names", *args)
+    return {**r, "hosts": [without_groups(e) for e in r["hosts"]]} if "hosts" in r else r
+
+
 def names_json(table_, now, node, stored, lighthouses, connected=None):
     """The result of bok_names that the suite expects. connected says whether there is a tunnel to a certificate, None without a node."""
     return {"node": node, "zones": [table_.zone], "hosts": [{**entry_json(e), "connected": connected(e.cert) if connected and e.cert else None} for e in table_.hosts(now)],
@@ -1865,7 +1875,7 @@ class Asking:
     def ask(self, lists, what, stored=None):
         """lists contains the certificates of each lighthouse, by address."""
         packed = [(a, pack_list(c) if isinstance(c, list) else c) for a, c in lists.items()]
-        r = self.host.json("bok_names", self.config, self.pki, stored or stored_text(packed))
+        r = bok_names(self.host, self.config, self.pki, stored or stored_text(packed))
         self.t.need("error" not in r, f"{what}: {str(r)[:300]}")
         return r
 
@@ -1917,7 +1927,7 @@ def hosts_rules(t):
         got = a.same({"10.20.30.10": certs[:cut], "10.20.30.11": certs[cut // 2:], "10.20.30.77": pool[:3]}, f"set {i}")
         # The stored text of the result leads to the same result, and the order of a list has no effect.
         if i % 10 == 0:
-            t.check(host.json("bok_names", a.config, a.pki, got["stored"]) == got, f"set {i}: the text of the result as argument")
+            t.check(bok_names(host, a.config, a.pki, got["stored"]) == got, f"set {i}: the text of the result as argument")
             mixed = {"10.20.30.10": b"".join(names.entry(c) for c in certs[::-1] + certs[:2])}
             t.equal(a.ask(mixed, "another order")["hosts"], a.ask({"10.20.30.10": certs}, "sorted")["hosts"], f"set {i}: another order, and duplicates")
 
@@ -1935,9 +1945,9 @@ def hosts_calls(t):
     empty = a.expected({})
     # Without a text, stored is the text for no lighthouses. It is null only if a text was given that cannot be used.
     for text in (None, ""):
-        t.equal(host.json("bok_names", a.config, a.pki, text), {**empty, "stored": "boknames1:AA"}, f"names is {text!r}")
+        t.equal(bok_names(host, a.config, a.pki, text), {**empty, "stored": "boknames1:AA"}, f"names is {text!r}")
     for what, text in BROKEN_TEXTS(names.entry(c)):
-        got = host.json("bok_names", a.config, a.pki, text)
+        got = bok_names(host, a.config, a.pki, text)
         t.check(got == {**empty, "stored": None}, f"stored text, {what}: only fixed names, stored is null: {str(got)[:200]}")
     # The largest text: two lists, the second of which just fits.
     group = ["x" * 60 + f"{i:03}" for i in range(58)]
@@ -1947,13 +1957,13 @@ def hosts_calls(t):
     t.check(len(a.same(lists, "two large lists")["hosts"]) == 65, "64 hosts and the printer")
     exact = [("10.20.30.10", names.entry(big[0]) + bytes_of(MAX_LIST - len(names.entry(big[0])))), ("10.20.30.11", bytes_of(names.MAX_STORED - 1 - 18 - MAX_LIST))]
     t.need(len(to_text(pack_lists(exact))) == names.MAX_TEXT, "precondition: the longest text")
-    got = host.json("bok_names", a.config, a.pki, to_text(pack_lists(exact)))
+    got = bok_names(host, a.config, a.pki, to_text(pack_lists(exact)))
     t.check(got["stored"] == to_text(pack_lists(exact)) and len(got["hosts"]) == 2, "the longest text can be read and is returned")
     # Codes of bok_check, without network keys, private key and routes.
     config, pki = json.loads(a.config), json.loads(a.pki)
 
     def bad(what, code, config=config, pki=pki):
-        r = host.json("bok_names", config if isinstance(config, str) else json.dumps(config), pki if isinstance(pki, str) else json.dumps(pki), None)
+        r = bok_names(host, config if isinstance(config, str) else json.dumps(config), pki if isinstance(pki, str) else json.dumps(pki), None)
         t.check(sorted(r) == ["code", "error"] and r["code"] == code, f"{what}: expected the code {code}, got {str(r)[:200]}")
     bad("YAML", "config", "a: [")
     bad("no section bok", "config", "a: 1")
@@ -1966,24 +1976,24 @@ def hosts_calls(t):
     bad("pki is no object", "internal", pki="[]")
     bad("unknown field in pki", "internal", pki={**pki, "x": "y"})
     for what, more in (("with a key", {"key": phone_pki()[0]["key"]}), ("key null", {"key": None})):
-        t.equal(host.json("bok_names", a.config, json.dumps({**pki, **more}), None)["node"], node, f"pki {what}")
+        t.equal(bok_names(host, a.config, json.dumps({**pki, **more}), None)["node"], node, f"pki {what}")
     # The certificate of the phone has expired.
     old, cert = phone_pki(days=(-300, -40), key=False)
-    got = host.json("bok_names", a.config, json.dumps(old), stored_text([("10.20.30.10", pack_list([c]))]))
+    got = bok_names(host, a.config, json.dumps(old), stored_text([("10.20.30.10", pack_list([c]))]))
     t.equal((got.get("node"), [e["names"] for e in got.get("hosts", [])]), (cert.fingerprint.hex(), [["printer.bok"], ["nas.bok"]]), f"an expired phone still shows the hosts: {str(got)[:200]}")
     # Both versions for one key: the one that bok_check describes.
     first = names.issue_v1(CA, "phone.bok", a.cert.public, a.cert.not_before, a.cert.not_after, a.cert.networks)
     both = json.dumps({"ca": pki["ca"], "cert": first.pem + pki["cert"]})
-    t.equal(host.json("bok_names", a.config, both, None)["node"], node, "certificates of both versions")
+    t.equal(bok_names(host, a.config, both, None)["node"], node, "certificates of both versions")
     # Clocks differ: a certificate counts from two minutes before its beginning.
     ahead = [make(f"in{s}.bok", 60 + i, (s / DAY, 100)) for i, s in enumerate((60, 110, 140, 600))]
     got = a.ask({"10.20.30.10": ahead}, "certificates that begin soon")
     t.equal([e["names"] for e in got["hosts"]], [["printer.bok"], ["in110.bok"], ["in60.bok"]], "certificates that begin in 60, 110, 140 and 600 seconds")
     # Switched off, and calls without arguments.
-    off = host.json("bok_names", json.dumps(put(config, "bok_names", {"enabled": False, "zone": "bok"})), a.pki, stored_text([("10.20.30.10", pack_list([c]))]))
+    off = bok_names(host, json.dumps(put(config, "bok_names", {"enabled": False, "zone": "bok"})), a.pki, stored_text([("10.20.30.10", pack_list([c]))]))
     t.equal(off, {"node": node, "zones": ["bok"], "hosts": [], "lighthouses": [], "stored": None}, "switched off")
     for args in ((None, None, None), ("", "", ""), (None, "", None)):
-        t.equal(host.json("bok_names", *args), {"code": "no_names", "error": "no node with names"}, f"arguments {args}")
+        t.equal(bok_names(host, *args), {"code": "no_names", "error": "no node with names"}, f"arguments {args}")
     many = [f"10.20.30.{i}" for i in (7, *range(20, 35))]
     b = Asking(t, host, lighthouses=many)
     t.equal([x["addr"] for x in b.same({}, "16 lighthouses, one of them the phone")["lighthouses"]], many[1:], "the order of lighthouse.hosts, without the phone")

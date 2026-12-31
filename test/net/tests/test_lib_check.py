@@ -59,7 +59,8 @@ def check_valid(t):
     for field, key in (("not_before", "notBefore"), ("not_after", "notAfter")):
         t.check(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", r["certificate"][field]), f"{field} in UTC: {r['certificate'][field]}")
         t.equal(datetime.datetime.fromisoformat(r["certificate"][field]), datetime.datetime.fromisoformat(details[key]), field)
-    t.equal(sorted(r["certificate"]), [*(["fingerprint"] if more else []), "name", "not_after", "not_before"], "fields of the certificate")
+    # groups and groups_cut are new in 1.2.0, see groups.check.
+    t.equal(sorted(set(r["certificate"]) - {"groups", "groups_cut"}), [*(["fingerprint"] if more else []), "name", "not_after", "not_before"], "fields of the certificate")
     t.equal((r["networks"], r["unsafe_routes"], r["mtu"], r["warnings"]), (["10.20.30.7/24"], [], 1300, []), "values without options")
     routes = [{"route": "192.0.2.0/24", "via": "10.20.30.1"}, {"route": "198.51.100.0/24", "via": "10.20.30.1", "install": False},
               {"route": "2001:db8::/32", "via": "10.20.30.1", "install": True}, {"route": "0.0.0.0/0", "via": "10.20.30.1", "mtu": 1000}]

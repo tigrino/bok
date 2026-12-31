@@ -1357,7 +1357,7 @@ def calls(t):
     t.equal((r["node"], fingerprint, r["zones"]), (p.node.cert.fingerprint.hex(), fingerprint, ["bok"]), "node and zone")
     by = {tuple(e["names"]) or e["certificate"]: e["connected"] for e in r["hosts"]}
     t.equal((by[("lighthouse10.bok",)], by[("nas.bok",)], by["desk.lab"], by[("printer.bok",)]), (True, False, False, None), "connected")
-    t.equal(sorted(r["hosts"][-1]), ["addrs", "certificate", "connected", "expires", "fingerprint", "names", "problem"], "fields of an entry")
+    t.equal(sorted(set(r["hosts"][-1]) - {"groups", "groups_cut"}), ["addrs", "certificate", "connected", "expires", "fingerprint", "names", "problem"], "fields of an entry")
     t.equal([{"names": e["names"], "addrs": e["addrs"]} for e in r["hosts"] if e["certificate"] is None], host.check(*p.node.arguments())["names"]["hosts"], "fixed names as in bok_check")
     # Stopping: closing the device takes a while.
     host.delay({f"close {fds[0]}": 1.5})
