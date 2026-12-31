@@ -3,7 +3,6 @@
 package resolver
 
 import (
-	"bytes"
 	"errors"
 	"io"
 	"net/netip"
@@ -211,23 +210,39 @@ func TestOrdinaryPacketsDoNotAllocate(t *testing.T) {
 	}
 }
 
+// BenchmarkQueue compares the wrapped queue with the one inside. Packets to and from the DNS server,
+// which is a lighthouse without the section dns, have to be looked at more closely than all others.
 func BenchmarkQueue(b *testing.B) {
 	l := newLab(b)
-	inner := &repeating{newTestQueue(), ordinary()}
-	p := bytes.Clone(ordinary()[0].Bytes)
-	for name, q := range map[string]tio.Queue{"unwrapped": inner, "wrapped": must[[]tio.Queue](b)(l.Wrap(inner).Queues(1))[0]} {
-		b.Run("read4/"+name, func(b *testing.B) {
-			b.ReportAllocs()
-			for b.Loop() {
-				q.Read()
-			}
-		})
-		b.Run("write/"+name, func(b *testing.B) {
-			b.ReportAllocs()
-			for b.Loop() {
-				q.Write(p)
-			}
-		})
+	tcp := func(f flow) []byte {
+		p := f.packetTo(make([]byte, 1200))
+		p[9] = 6
+		return p
+	}
+	peer := netip.MustParseAddrPort("10.20.30.9:5201")
+	server := netip.AddrPortFrom(server4.Addr(), 5201)
+	for _, c := range []struct {
+		name    string
+		out, in []byte
+	}{
+		{"other", tcp(flow{client: peer, server: client4}), tcp(flow{client: client4, server: peer})},
+		{"server", tcp(flow{client: server, server: client4}), tcp(flow{client: client4, server: server})},
+	} {
+		inner := &repeating{newTestQueue(), []tio.Packet{{Bytes: c.out}, {Bytes: c.out}, {Bytes: c.out}, {Bytes: c.out}}}
+		for name, q := range map[string]tio.Queue{"unwrapped": inner, "wrapped": must[[]tio.Queue](b)(l.Wrap(inner).Queues(1))[0]} {
+			b.Run(c.name+"/read4/"+name, func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					q.Read()
+				}
+			})
+			b.Run(c.name+"/write/"+name, func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					q.Write(c.in)
+				}
+			})
+		}
 	}
 }
 

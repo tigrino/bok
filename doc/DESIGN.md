@@ -4664,7 +4664,7 @@ In isolated networks, with real programs:
   certificate. It equals `certificate.fingerprint` of `bok_check` and the output of `bok-cert print
   -json`.
 - Throughput of a lighthouse with the patch, and of the library with the wrapped device: at most 2%
-  below 1.0.0.
+  below 1.0.0. Results in section 15.15.
 - `make test-nebula` with the new patch.
 
 On Android, by the app: 8192 bytes in one packet (done on Android 15 with 8094), ICMP code 13 for
@@ -4686,7 +4686,10 @@ port 853, all modes of Private DNS, change of the network below, Android 8 and 9
 | Resolver of Android (source, branch main) | Buffer of 8192 bytes, OPT record only with encrypted DNS. A name with a dot is asked as it is first, then with each search domain, also after an error of the server. SERVFAIL is asked again |
 | Rules of section 15.5 | A model of steps 1 to 4 gives the results in the table of cases. In 100000 random sets the order of the certificates had no effect, and no certificate got a name with a dot outside of the zone |
 | Time until the first list, 100 starts of the library with a real lighthouse | The tunnel is up after 0.3 to 1.2 s, median 0.7 to 1.0 s, because replies of the first second after the start are refused (section 3.6). The list follows at most 10 ms later, since Nebula has kept the request |
-| Cost of the wrapped device for ordinary packets | 3 ns for each packet from the phone and 2.5 ns for each one to it, without an allocation. At the 2.4 Gbit/s that the library reaches, one packet takes about 4300 ns |
+| Cost of the wrapped device for each packet, benchmark on amd64 | Other addresses: 3 ns from the phone and 2.5 ns to it. The DNS server, without the section `dns` the first lighthouse: about 30 ns for a packet to it and 25 ns for one from it, because its header has to be read. No allocation |
+| Throughput of a lighthouse compared with 1.0.0 | +10.1, +0.3 and +1.8% in 3 runs, standard error 2 to 7. As fast as 1.0.0 |
+| Throughput of the library with lookups, full configuration, compared with `bok_start` of 1.0.0, amd64 | -3.5, -3.4 and -2.5% (7 pairs each, standard error 1.8 to 2.4), -1.1% (14 pairs, 1.4), -1.5% (45 pairs, 1.0). Together roughly 1 to 3% slower, at about 2700 Mbit/s. The limit of 2% in section 15.14 is neither confirmed nor clearly missed |
+| Which part makes it slower | Not found. The present library with `bok_start` -0.6%, names without lookups +0.6%, both with a standard error above 1. Possible cause: the measured traffic went to the first lighthouse, so each packet took the longer way of the first row. 30 of about 3800 ns are close to 1%. This is calculated, not measured, and would not concern traffic with other nodes |
 | Data of a first list, certificates of 177 bytes | 100 nodes: 17.7 KB, pause 1 minute. 350 nodes: 62 KB, 2 minutes. 700 nodes: 124 KB, 4 minutes. Longer certificates, for example with groups, make it more |
 | Time from the start of a lighthouse until the phone has its list, lookups every 0.2 s or more, 15 delays from 0.5 to 25 s after the start of the phone, each 3 times with and without pings to the lighthouse | At most 1.8 s with a delay up to 4.5 s, at most 3.0 s up to 9 s, at most 4.0 s after that. With 30 s between all rounds it took 21 s with a delay of 10 s |
 | The same without lookups | Delay of 3, 5.5, 10, 25 and 60 s: 1, 3, 2, 13 and 98 s, by the times of the rounds without a cause |

@@ -1181,6 +1181,8 @@ after the phone was blocked. A lighthouse with `enabled: false` hands out nothin
   former zone fail until the next start. The app is told that a restart is necessary.
 - The DNS server of a website can answer with an address in the VPN, with Bok as without it.
   Services in the VPN should not trust a browser only because it is on the phone.
+- With lookups, the library is roughly 1 to 3% slower than version 1.0.0, at about 2700 Mbit/s on
+  amd64. A lighthouse is as fast as before (DESIGN 15.15).
 - `bok ctl bok-names` shows the list of one lighthouse. Phones use those of all lighthouses, so
   equal names in two lists are only noticed by the phone.
 - Chrome 124 sends `nas.bok` typed into its address bar to the search engine. `nas.bok/`,
