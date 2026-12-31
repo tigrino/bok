@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	mathrand "math/rand/v2"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/slackhq/nebula/cert"
 
+	"github.com/tigrino/bok/internal/codec"
 	bokconfig "github.com/tigrino/bok/internal/config"
 	"github.com/tigrino/bok/internal/enroll"
 	"github.com/tigrino/bok/internal/names"
@@ -558,7 +560,7 @@ func TestUpdaterPermission(t *testing.T) {
 	f := newUpdaterFixture(t, a, one)
 	f.answers[one] = honest(a.pack(f.phone, f.clock, "x"))
 	// The request for the list of names was answered first.
-	f.noteAnswer()
+	f.noteAnswer(false)
 	f.begin(UpdateState{Problem: ProblemDeclined, ProblemWith: 9})
 	f.run(3 * time.Hour)
 	if len(f.asked) != 1 || f.asked[0] != (names.Question{Problem: ProblemOff}) || len(f.got) != 0 || f.contact != 1 {
@@ -612,7 +614,7 @@ func TestUpdaterEarlyAnswer(t *testing.T) {
 	f := newUpdaterFixture(t, newAuthority(t), one)
 	f.at = 5 * time.Second
 	f.begin(UpdateState{Allowed: true})
-	f.noteAnswer()
+	f.noteAnswer(false)
 	f.run(time.Second)
 	f.wantSent("after the start", "5 1")
 
@@ -621,7 +623,7 @@ func TestUpdaterEarlyAnswer(t *testing.T) {
 	f.run(5 * time.Second)
 	f.sent = nil
 	f.begin(UpdateState{Allowed: true})
-	f.noteAnswer()
+	f.noteAnswer(false)
 	f.run(time.Second)
 	f.wantSent("allowed later, during the first attempt", "5 1")
 }
@@ -691,5 +693,308 @@ func TestUpdaterChangingContent(t *testing.T) {
 	f.run(2 * time.Second)
 	if len(f.got) != 1 || f.updater.asked[0].problem != 0 || f.updater.asked[1].problem != 0 {
 		t.Errorf("%d updates, problems %d and %d", len(f.got), f.updater.asked[0].problem, f.updater.asked[1].problem)
+	}
+}
+
+// updaterStates bring an updater into each of its states. The lighthouses are silent afterwards.
+var updaterStates = []struct {
+	name string
+	make func(f *updaterFixture)
+}{
+	{"before the call of the app", func(f *updaterFixture) {}},
+	{"first question on its way", func(f *updaterFixture) { f.allow(); f.run(time.Second) }},
+	{"first question without an answer", func(f *updaterFixture) { f.allow(); f.run(5 * time.Second) }},
+	{"between two questions", func(f *updaterFixture) { f.allow(); f.run(45 * time.Second) }},
+	{"late in the search", func(f *updaterFixture) { f.allow(); f.run(20 * time.Minute) }},
+	{"answered", func(f *updaterFixture) { f.answered(time.Minute) }},
+	{"answered long ago", func(f *updaterFixture) { f.answered(30 * time.Minute) }},
+	{"next question without an answer", func(f *updaterFixture) {
+		f.answered(time.Minute)
+		f.at += 5 * time.Hour // asleep
+		f.run(5 * time.Second)
+	}},
+	{"transfer stuck", func(f *updaterFixture) { f.stuck(5 * time.Second) }},
+	{"transfer broken off", func(f *updaterFixture) { f.stuck(20 * time.Second) }},
+	{"not allowed, no answer", func(f *updaterFixture) { f.begin(UpdateState{}); f.run(5 * time.Second) }},
+	{"not allowed, answered", func(f *updaterFixture) {
+		f.answers[one] = offering(nil)
+		f.begin(UpdateState{})
+		f.run(time.Second)
+		f.answers[one] = nil
+		f.run(time.Minute)
+	}},
+	{"lighthouse left out", func(f *updaterFixture) {
+		f.answers[one] = offering(make([]byte, 5000))
+		f.allow()
+		f.run(time.Second)
+		f.answers[one] = nil
+		f.run(time.Minute)
+	}},
+}
+
+func (f *updaterFixture) allow() { f.begin(UpdateState{Allowed: true}) }
+
+func (f *updaterFixture) answered(d time.Duration) {
+	f.answers[one] = offering(nil)
+	f.allow()
+	f.run(time.Second)
+	f.answers[one] = nil
+	f.run(d)
+}
+
+// stuck leaves a transfer after its first part.
+func (f *updaterFixture) stuck(d time.Duration) {
+	whole := offering(f.a.pack(f.phone, f.clock, strings.Repeat("#", 5000)))
+	number := 0
+	f.answers[one] = func(m []byte) []byte {
+		if number++; number > 1 {
+			return nil
+		}
+		return whole(m)
+	}
+	f.allow()
+	f.run(d)
+}
+
+var updaterEvents = []struct {
+	name string
+	do   func(f *updaterFixture)
+}{
+	{"nothing", func(f *updaterFixture) {}},
+	{"names answered", func(f *updaterFixture) { f.noteAnswer(false) }},
+	{"new network", func(f *updaterFixture) { f.rebind() }},
+	{"call to allow", func(f *updaterFixture) { f.allow() }},
+	{"call with a problem", func(f *updaterFixture) {
+		f.begin(UpdateState{Allowed: f.updater.state.Allowed, Problem: ProblemAsking, ProblemWith: 9})
+	}},
+	{"reload", func(f *updaterFixture) { f.configure([]netip.Addr{one}) }},
+	{"new lighthouse", func(f *updaterFixture) { f.configure([]netip.Addr{one, two}) }},
+}
+
+// TestUpdaterStates: how long a package takes to arrive for each event in each state, if the lighthouses
+// answer from then on. A question that is lost must never be put off by an hour.
+func TestUpdaterStates(t *testing.T) {
+	const (
+		now   = 3 * time.Second  // asked at once, or the repetition of a question on its way
+		soon  = 65 * time.Second // within the search
+		later = 11 * time.Minute // late in the search, or after a broken transfer
+		hour  = 76 * time.Minute
+		day   = 25*time.Hour + 16*time.Minute // left out
+		never = 30 * time.Hour
+	)
+	// In the order of updaterEvents.
+	want := map[string][]time.Duration{
+		"before the call of the app":       {never, never, never, now, never, never, never},
+		"first question on its way":        {now, now, now, now, now, now, now},
+		"first question without an answer": {soon, now, now, soon, soon, soon, now},
+		"between two questions":            {soon, now, now, soon, soon, soon, now},
+		"late in the search":               {later, now, now, later, later, later, now},
+		"answered":                         {hour, hour, hour, hour, hour, hour, now},
+		"answered long ago":                {hour, hour, now, hour, hour, hour, now},
+		"next question without an answer":  {soon, soon, now, soon, soon, soon, now},
+		"transfer stuck":                   {later, later, now, later, later, later, now},
+		"transfer broken off":              {later, later, now, later, later, later, now},
+		"not allowed, no answer":           {never, never, never, now, never, never, never},
+		"not allowed, answered":            {never, never, never, now, never, never, never},
+		"lighthouse left out":              {day, day, day, day, day, day, now},
+	}
+	a := newAuthority(t)
+	for _, state := range updaterStates {
+		for i, event := range updaterEvents {
+			f := newUpdaterFixture(t, a, one)
+			state.make(f)
+			whole := honest(a.pack(f.phone, f.clock.Add(time.Hour), "new"))
+			event.do(f)
+			f.answers[one], f.answers[two] = whole, whole
+			start := f.at
+			for len(f.got) == 0 && f.at-start < never {
+				f.run(time.Second)
+			}
+			took, limit := f.at-start, want[state.name][i]
+			if took > limit || limit == never && len(f.got) != 0 {
+				t.Errorf("%s, %s: after %v, want at most %v", state.name, event.name, took, limit)
+			}
+		}
+	}
+}
+
+// TestUpdaterRandom: whatever happens while there is no network, the phone asks at once when a new one is
+// there, and within minutes if nobody tells it.
+func TestUpdaterRandom(t *testing.T) {
+	a := newAuthority(t)
+	for seed := range uint64(400) {
+		r := mathrand.New(mathrand.NewPCG(seed, 1))
+		f := newUpdaterFixture(t, a, one)
+		f.allow()
+		var steps []string
+		for range 1 + r.IntN(12) {
+			switch n := r.IntN(6); n {
+			case 0:
+				f.answers[one] = nil
+			case 1:
+				f.answers[one] = offering(nil)
+			case 2:
+				f.at += time.Duration(r.IntN(7200)) * time.Second // asleep
+			default:
+				updaterEvents[n-2].do(f)
+			}
+			f.run(time.Duration(r.IntN(90)) * time.Second)
+			steps = append(steps, fmt.Sprint(f.at))
+		}
+		// The network is gone long enough for each answer to be old.
+		f.answers[one] = nil
+		f.run(80 * time.Minute)
+		f.answers[one] = honest(a.pack(f.phone, f.clock.Add(f.at), "new"))
+		limit := 11 * time.Minute
+		if seed%2 == 0 {
+			f.rebind()
+			limit = 3 * time.Second
+		}
+		if f.run(limit); len(f.got) != 1 {
+			t.Fatalf("seed %d: no package within %v after %q", seed, limit, steps)
+		}
+	}
+}
+
+// TestUpdaterTraffic: the search does not become a flood.
+func TestUpdaterTraffic(t *testing.T) {
+	a := newAuthority(t)
+	for name, c := range map[string]struct {
+		answer func(f *updaterFixture) func([]byte) []byte
+		names  bool
+		most   int
+	}{
+		"honest":     {func(*updaterFixture) func([]byte) []byte { return offering(nil) }, true, 25},
+		"only names": {func(*updaterFixture) func([]byte) []byte { return nil }, true, 160},
+		"silent":     {func(*updaterFixture) func([]byte) []byte { return nil }, false, 160},
+		"breaks off each time": {func(f *updaterFixture) func([]byte) []byte {
+			whole := offering(a.pack(f.phone, f.clock, strings.Repeat("#", 5000)))
+			return func(m []byte) []byte {
+				if binary.BigEndian.Uint32(m[10:]) > 0 {
+					return nil
+				}
+				return whole(m)
+			}
+		}, true, 26},
+	} {
+		f := newUpdaterFixture(t, a, one)
+		f.answers[one] = c.answer(f)
+		f.allow()
+		for range 24 * 60 {
+			f.run(time.Minute)
+			if c.names {
+				f.noteAnswer(false)
+			}
+		}
+		if n := len(f.sent); n > c.most || n < 19 {
+			t.Errorf("%s: %d questions in a day", name, n)
+		}
+	}
+}
+
+// TestUpdaterWired: the node passes on what the updater has to know.
+func TestUpdaterWired(t *testing.T) {
+	a := newAuthority(t)
+	f := newUpdaterFixture(t, a, one)
+	f.answered(time.Hour / 2)
+	n := &Node{updater: f.updater}
+	n.Rebind()
+	f.sent = nil
+	if f.run(time.Second); len(f.sent) != 1 {
+		t.Error("a new network does not reach the updater")
+	}
+
+	// The list of names counts as contact, also before the app has called.
+	var secret [codec.KeyLen]byte
+	rand.Read(secret[:])
+	key := must[*codec.Key](t)(codec.Derive(secret))
+	port := freePort(t)
+	lighthouse := newMeshNode(t, a, key, "lighthouse.bok", "10.20.30.1", fmt.Sprintf("listen: {host: 127.0.0.1, port: %d}\nlighthouse: {am_lighthouse: true}\n", port))
+	lighthouse.Node = lighthouse.fixture.start()
+	phone := newMeshNode(t, a, key, "phone", "10.20.30.7", "listen: {host: 127.0.0.1, port: 0}\nlighthouse: {hosts: [10.20.30.1], interval: 1}\n"+
+		fmt.Sprintf("static_host_map: {10.20.30.1: ['127.0.0.1:%d']}\n", port))
+	reached := make(chan struct{}, 2)
+	phone.fixture.options.Fetch = true
+	phone.fixture.options.Updates = &UpdateOptions{Reached: func() { reached <- struct{}{} }}
+	phone.Node = phone.fixture.start()
+	select {
+	case <-reached:
+	case <-time.After(20 * time.Second):
+		t.Error("no contact")
+	}
+}
+
+// TestUpdaterProblems: which problem a question names.
+func TestUpdaterProblems(t *testing.T) {
+	f := newUpdaterFixture(t, newAuthority(t), one)
+	at := uint32(f.clock.Unix())
+	for name, c := range map[string]struct {
+		app, own uint32 // times of the problems asking and settings, 0 for none
+		used     uint32
+		lies     uint8 // with the last package of this lighthouse
+		allowed  bool
+		want     names.Question
+	}{
+		"none":              {0, 0, 0, 0, true, names.Question{}},
+		"the app":           {at - 5, 0, 0, 0, true, names.Question{Problem: ProblemAsking, ProblemWith: at - 5}},
+		"the library":       {0, at - 5, 0, 0, true, names.Question{Problem: ProblemSettings, ProblemWith: at - 5}},
+		"newer one of both": {at - 5, at - 4, 0, 0, true, names.Question{Problem: ProblemSettings, ProblemWith: at - 4}},
+		"older one of both": {at - 4, at - 5, 0, 0, true, names.Question{Problem: ProblemAsking, ProblemWith: at - 4}},
+		"over":              {at - 5, at - 4, at - 4, 0, true, names.Question{Used: at - 4, Seen: at - 4}},
+		"off":               {at - 5, at - 4, 0, 0, false, names.Question{Problem: ProblemOff}},
+		"this lighthouse":   {at - 5, at - 4, 0, ProblemOtherCA, false, names.Question{Problem: ProblemOtherCA}},
+	} {
+		f.updater.state = UpdateState{Allowed: c.allowed, Used: c.used}
+		if c.app != 0 {
+			f.updater.state.Problem, f.updater.state.ProblemWith = ProblemAsking, c.app
+		}
+		f.refused, f.with = 0, 0
+		if c.own != 0 {
+			f.refused, f.with = ProblemSettings, c.own
+		}
+		if got := f.question(&updateAttempt{problem: c.lies}); got != c.want {
+			t.Errorf("%s: %+v, want %+v", name, got, c.want)
+		}
+	}
+}
+
+// TestUpdaterNonsense: a lighthouse that sends nonsense after more than 1 KB is left out.
+func TestUpdaterNonsense(t *testing.T) {
+	a := newAuthority(t)
+	for size, rests := range map[int]bool{100: false, 5000: true} {
+		f := newUpdaterFixture(t, a, one)
+		whole := offering(a.pack(f.phone, f.clock, strings.Repeat("#", 9000)))
+		sent := 0
+		f.answers[one] = func(m []byte) []byte {
+			m = whole(m)
+			if sent += len(m); sent > size {
+				return m[:len(m)-1] // a part that is too short
+			}
+			return m
+		}
+		f.allow()
+		f.run(3 * time.Second)
+		if got := f.updater.asked[0].rests > 0; got != rests || len(f.got) != 0 {
+			t.Errorf("after %d bytes: left out %v", size, got)
+		}
+	}
+}
+
+// TestUpdateReplacedSize: a package that was replaced by a newer one does not count for the limit.
+func TestUpdateReplacedSize(t *testing.T) {
+	a := newAuthority(t)
+	s, _ := newUpdateFixture(t, a)
+	directory := t.TempDir()
+	config := strings.Repeat("#", 60000)
+	p := a.target("n", "10.20.30.7")
+	for i := range 300 { // 18 MB
+		data := a.pack(p, time.Now().Add(time.Duration(i)*time.Second), config)
+		if err := os.WriteFile(filepath.Join(directory, fmt.Sprintf("%03d.update", i)), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.load(directory)
+	if present := s.present.Load(); len(present.packages) != 1 || len(present.unusable) != 299 || strings.Contains(s.problems(), "MiB") {
+		t.Errorf("%d packages, %d problems", len(present.packages), len(present.unusable))
 	}
 }

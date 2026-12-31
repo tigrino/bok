@@ -33,6 +33,23 @@ type updateRun struct {
 	available string     // the last update as JSON, if nobody has fetched it yet
 	ended     bool
 	waiting   int // calls of UpdateWait
+
+	applying sync.Mutex       // so that a reload and a call of the app are not mixed. It is taken before mu
+	asked    bool             // state is there
+	state    node.UpdateState // as the app has said it
+	fetch    bool             // the permission in the settings
+}
+
+// apply changes what the node has to know, and tells it.
+func (u *updateRun) apply(n *node.Node, change func()) {
+	u.applying.Lock()
+	defer u.applying.Unlock()
+	change()
+	if u.asked {
+		state := u.state
+		state.Allowed = state.Allowed && u.fetch
+		n.BeginUpdates(state)
+	}
 }
 
 func newUpdateRun() *updateRun {
@@ -239,12 +256,7 @@ func (l *Library) UpdateBegin(used, seen string, ask bool, problem, problemWith 
 	if r == nil || r.updates == nil {
 		return notRunning
 	}
-	l.mu.Lock()
-	state.Allowed = state.Allowed && r.fetchUpdates
-	l.mu.Unlock()
-	if !r.node.BeginUpdates(state) {
-		return notRunning
-	}
+	r.updates.apply(r.node, func() { r.updates.asked, r.updates.state = true, state })
 	r.updates.change(func() { r.updates.began = true })
 	return ""
 }

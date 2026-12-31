@@ -311,10 +311,15 @@ func TestUpdateErrors(t *testing.T) {
 		{"nodes/phone1.crt", record + issued(nil), "nodes/phone1.crt: the certificates belong to different nodes", nil},
 		{"nodes/phone1.crt", record + issued(u.sameKey(func(tbs *cert.TBSCertificate) { tbs.Name = "x" })), "nodes/phone1.crt: the certificates belong to different nodes", nil},
 		{"nodes/phone1.crt", record + issued(u.sameKey(func(tbs *cert.TBSCertificate) { tbs.Networks[0] = netip.MustParsePrefix("10.20.30.8/24") })), "nodes/phone1.crt: the certificates belong to different nodes", nil},
+		{"nodes/phone1.crt", record + issued(u.sameKey(func(tbs *cert.TBSCertificate) {
+			tbs.UnsafeNetworks = []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}
+		})), "nodes/phone1.crt: the certificates belong to different nodes", nil},
 		{"nodes/phone1.crt", issued(u.sameKey(days(-10, -1))), "certificate: expired, this node needs an invitation", nil},
 		{"nodes/phone1.crt", issued(u.sameKey(days(1, 10))), "clock: behind the present certificate. If the clock was wrong before, remove the first certificate from nodes/phone1.crt and block it", nil},
 		{"ca.crt", foreign.read("ca.crt"), "certificate: was not issued by a CA in ca.crt", nil},
 		{"phone.yml", updateTemplate + "pki: {blocklist: [' " + strings.ToUpper(fingerprint) + "']}\n", "certificate: is on the block list of the template", nil},
+		// Also if the package would get a new certificate, which is not on the list.
+		{"phone.yml", updateTemplate + "pki: {blocklist: [" + fingerprint + "]}\n", "certificate: is on the block list of the template", []string{"-groups", "x"}},
 		{"phone.yml", phoneTemplate, "template: bok_updates.fetch is missing, the node would never ask again. Set it to true, or to false to end its updates", nil},
 		{"phone.yml", phoneTemplate + "bok_updates: {}\n", "template: bok_updates.fetch is missing, the node would never ask again. Set it to true, or to false to end its updates", nil},
 		{"phone.yml", updateTemplate + "logging: {level: info}\n", "template: logging must not be set", nil},
@@ -546,5 +551,39 @@ func TestReplaceFileLink(t *testing.T) {
 	<-ended
 	if info := must[os.FileInfo](t)(os.Stat(victim)); info.Mode() != 0o600 || info.Size() != 0 {
 		t.Errorf("%v, %d bytes", info.Mode(), info.Size())
+	}
+}
+
+// TestUpdateInterrupted: the record is written first, so a certificate that was signed is never lost, and the
+// next call signs no further one.
+func TestUpdateInterrupted(t *testing.T) {
+	u := newUpdater(t, oldCA, -31, 100)
+	blocked := filepath.Join(u.dir, "updates/phone1.update")
+	os.Mkdir(blocked, 0o700)
+	os.WriteFile(filepath.Join(blocked, "x"), nil, 0o600)
+	stdout, _ := u.want("the package cannot be written", 1)
+	if len(u.record()) != 2 || stdout != fmt.Sprintf("Certificate: nodes/phone1.crt, fingerprint %s, valid until %s\n", fingerprintOf(u.record()[0]), minutes(u.record()[0].NotAfter())) {
+		t.Fatalf("%d certificates, %s", len(u.record()), stdout)
+	}
+	os.RemoveAll(blocked)
+	if u.want("again", 0); len(u.record()) != 2 {
+		t.Errorf("%d certificates", len(u.record()))
+	}
+}
+
+// TestUpdateOfAnotherNode: a package for another phone in -out says nothing about this one.
+func TestUpdateOfAnotherNode(t *testing.T) {
+	u := newUpdater(t, oldCA, -1, 100)
+	ahead := time.Now().Add(5 * time.Hour).Unix()
+	u.write("updates/phone1.update.state", fmt.Sprintf("bokupdate1 %d %s\n", ahead, strings.Repeat("0", 64)))
+	u.want("ahead", 0)
+	foreign := u.read("updates/phone1.update")
+	os.Remove(filepath.Join(u.dir, "updates/phone1.update.state"))
+	u.phoneKey = must[*ecdh.PrivateKey](t)(ecdh.X25519().NewPrivateKey(bytes.Repeat([]byte{6}, 32)))
+	u.issue("nodes/phone1.crt", "phone2.bok", "10.20.30.8/24", u.sameKey(func(tbs *cert.TBSCertificate) { tbs.Groups = []string{"phones"} }))
+	u.write("updates/phone1.update", foreign)
+	u.want("another phone", 0)
+	if o := u.open(u.record()[0]); o.Created.Unix() >= ahead {
+		t.Errorf("created %v", o.Created)
 	}
 }

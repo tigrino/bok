@@ -48,8 +48,11 @@ func (l *Library) Reload(config, keys, pki string) (result string) {
 	r.changed = changed
 	r.lighthouses = n.lighthouses
 	r.names = n.names
-	r.identity, r.fetchUpdates = identity, n.updates.Fetch
+	r.identity = identity
 	l.mu.Unlock()
+	if r.updates != nil {
+		r.updates.apply(r.node, func() { r.updates.fetch = n.updates.Fetch })
+	}
 	if applied.Failed || applied.Err != nil {
 		return "the configuration was only partly applied, see the log"
 	}

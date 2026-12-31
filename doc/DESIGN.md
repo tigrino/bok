@@ -6003,22 +6003,29 @@ not change it, and must not call `MarshalForHandshakes` (section 16.5).
 
 ### 17.9 Phone: asking
 
-**When.** The node asks each lighthouse of `AskedLighthouses` (section 15.9)
+**When.** The node asks each lighthouse of `AskedLighthouses` (section 15.9) in a *search*. It asks
+at once, after 10 and 30 seconds, then every minute (90, 150 seconds and so on), and from 10 minutes
+on every 10 minutes. **Only the answer of a lighthouse to a question for updates ends the search.**
+A slow handshake would otherwise look like broken settings (section 17.10), and a question that was
+sent before there was a network would be lost. A search begins
 
 - when the app calls `bok_update_begin` for the first time after a start
 - when a later call changes `ask` from 0 to 1, because the user expects that something happens then.
   Every other later call, also with the problem `asking`, changes only the next question
-- after `bok_rebind`, if there was no answer yet or the last one is more than 10 minutes old
-- until the first answer of this run: 10, 30, 90, 150 seconds after the start and so on every
-  minute, and from 10 minutes after the start on every 10 minutes. An answer to a request for names
-  ends this as well. Otherwise a slow handshake would look like broken settings (section 17.10)
-- after that, when 60 to 75 minutes have passed since the last questions, a new random number each
+- when 60 to 75 minutes have passed since the last answer that ended one, a new random number each
   time
+- after `bok_rebind`, if the last answer is more than 10 minutes old, or if a question or a transfer
+  is waiting
+- with a new lighthouse after a reload
 
-After the first answer, a goroutine looks once a minute at `CLOCK_BOOTTIME`, which also counts the
-time asleep. Before it, simple timers are enough. Go's timers stand still while the phone sleeps, so
-it looks after one minute of being awake in total. It wakes no phone. **How often a phone gets this
-far in a night is not measured.**
+During a search, `bok_rebind` and the first answer of a lighthouse about names lead to a question at
+once: there is a way to it now. Questions that have waited for more than one second are given up for
+that. A transfer that breaks off is begun again after 10 minutes, but only once in a row, because a
+hacked lighthouse could do it each time.
+
+After the search, a goroutine looks once a minute at `CLOCK_BOOTTIME`, which also counts the time
+asleep. Go's timers stand still while the phone sleeps, so it looks after one minute of being awake
+in total. It wakes no phone. **How often a phone gets this far in a night is not measured.**
 
 **One attempt** for each lighthouse, at the same time, with the repetitions and the end of section
 15.9: after 1 and 3 seconds, 7 seconds for each question, 120 seconds in total. Each finished
@@ -6028,11 +6035,12 @@ it only if it is newer still. If two lighthouses have the same package, it is fe
 **A lighthouse with an unusable package** (`damaged`, an answer that makes no sense after more than
 1 KB, or a content that changes during the exchange and ends with a header that fails in step 3) is
 asked again after 24 hours or after the next start. All others are asked as before. An exchange that
-only falls silent has no consequence, because that is what a bad network looks like.
+only falls silent has no such consequence, because that is what a bad network looks like. "Nothing
+new" during an exchange ends it without a consequence: the package was removed.
 
-**Without permission,** that is with `ask` 0 or without `fetch: true`, the node asks once after each
-start, and then only until the first answer, fetches nothing, and names the problem `off`. So the
-app learns that a lighthouse was reached, and the administrator that this phone takes no updates.
+**Without permission,** that is with `ask` 0 or without `fetch: true`, there is only the search
+after the start. The node fetches nothing, and names the problem `off`. So the app learns that a
+lighthouse was reached, and the administrator that this phone takes no updates.
 
 **The two times.** The app stores them for good and passes them after each start.
 
@@ -6053,10 +6061,10 @@ app learns that a lighthouse was reached, and the administrator that this phone 
 | refused in steps 1 to 5, or too far ahead | unchanged | unchanged |
 | refused in steps 6 to 10 | unchanged | unchanged |
 
-**A `used` or `seen` more than one day ahead of the clock** counts as unknown in the library, so as
-0. The clock at the time of each question and check counts, because that of the phone can be wrong
-   at the start, and is right once there is a connection. Such a time comes from a reply or an
-   invitation that was made with a wrong clock, and would otherwise end the updates for good.
+**A `used` or `seen` more than one day ahead of the clock** counts as unknown in the library. The
+clock at the time of each question and check counts, because that of the phone can be wrong at the
+start, and is right once there is a connection. Such a time comes from a reply or an invitation that
+was made with a wrong clock, and would otherwise end the updates for good.
 
 **Within one run** the library also remembers the greatest time of a package that has passed step 5,
 whether it was given to the app or refused later. It uses the greatest of this one and the `seen` of
@@ -6185,7 +6193,8 @@ char *bok_update_wait(void);
   later.
 - The app stores the last problem with its time and passes it after each start, until `used` has
   reached this time. The lighthouses would otherwise forget the reason with the next start.
-- Within a run, a later call never lowers `seen`.
+- Within a run, a later call never lowers `seen`. After `bok_reload`, `fetch` and the certificates
+  of the new settings count at once.
 - Times are texts such as `2026-12-31T21:05:00Z`. Every `ask` other than 0 counts as 1. Errors:
   `used: not a time`, also `seen` and `problem_with`; `problem: unknown` for a word that is not one
   of the app in section 17.8; `problem: needs a time`; `no node with names is running`.
@@ -6292,8 +6301,10 @@ Without a network:
   another lighthouse after the first answer, takes a corrected one, and this one when its time has
   come. The same for `used` and `seen`.
 - Asking: times with a clock of the test, sleep, `bok_rebind`, silent lighthouses. `ask` changed
-  from 0 to 1 asks at once, a later call with `asking` does not. Each row of the table of `used` and
-  `seen`, also after a new start.
+  from 0 to 1 asks at once, a later call with `asking` does not. Each event in each state of the
+  search, with the time until a waiting package arrives. An answer about names before one about
+  updates, and `bok_rebind` with a question on its way. Each row of the table of `used` and `seen`,
+  also after a new start.
 - `bok_update_wait` with the end of the node, several threads and a new start, with the race
   detector. `reached` before `update`, and with `ask` 0.
 

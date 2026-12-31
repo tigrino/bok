@@ -496,6 +496,7 @@ on `bok update` keeps all certificates of this phone in it, the newest first.
 **4. Make the packages,** in the directory with `ca.crt`, `ca.key`, `keys` and `phone.yml`:
 
 ```
+mkdir -p updates
 bok update -cert phones/tablet.crt -groups phones -template phone.yml -out updates/tablet.update
 ```
 
@@ -507,8 +508,9 @@ it every night for every phone:
 #!/bin/sh
 # One line for each phone in the file "list": its name and its groups, separated by a space
 cd /srv/bok-ca || exit 1
+mkdir -p updates
 failed=0
-while read -r name groups; do
+while read -r name groups || [ -n "$name" ]; do
     bok update -cert "phones/$name.crt" -groups "$groups" -template phone.yml \
         -out "updates/$name.update" -ca-passphrase-file passphrase
     case $? in 0|3) ;; *) failed=1 ;; esac

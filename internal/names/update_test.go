@@ -137,7 +137,7 @@ func TestUpdateAnswers(t *testing.T) {
 	if state := f.Reply(make(f, 0, 3000, hash, data[:room])); state != FetchMore {
 		t.Fatal(state)
 	}
-	if state := f.Reply(AnswerUpdate(nil, f.Request())); state != FetchFailed {
+	if state := f.Reply(AnswerUpdate(nil, f.Request())); state != FetchUnchanged {
 		t.Errorf("a package that is gone: %d", state)
 	}
 }

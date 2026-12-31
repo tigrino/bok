@@ -54,8 +54,6 @@ type run struct {
 	lighthouses map[netip.Addr]bool
 	names       *nameSettings
 	identity    identityOfRun
-	// fetchUpdates is the permission in the settings. The user has to allow updates as well.
-	fetchUpdates bool
 
 	ending sync.Once
 	done   chan struct{} // closed when everything is closed and the state is stopped

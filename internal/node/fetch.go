@@ -650,7 +650,7 @@ func (n *Node) startFetching() {
 		return names.NewTable(n.names.Load(), n.networks, search, n.control.CAPool(), lists)
 	}
 	if n.updater != nil {
-		f.onAnswer = n.updater.noteAnswer
+		f.onAnswer = func() { n.updater.noteAnswer(false) }
 	}
 	f.configure(AskedLighthouses(n.options.Config, n.networks))
 	n.fetcher = f

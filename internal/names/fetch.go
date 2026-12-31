@@ -146,6 +146,10 @@ func (f *exchange) read(message []byte) FetchState {
 	if f.beginnings == 0 && f.have != nil && hash == *f.have {
 		return FetchUnchanged
 	}
+	// A lighthouse has nothing new any more, for example because the package was removed meanwhile.
+	if f.question == kindQuestion && hash == *f.have && length == 0 {
+		return FetchUnchanged
+	}
 	// The numbers are compared before one of them becomes an int, which can have 32 bits.
 	if length > f.limit {
 		f.tooLong = true

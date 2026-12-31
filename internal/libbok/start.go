@@ -131,8 +131,11 @@ func (l *Library) launch(r *run, a arguments, tun, app *descriptor, logFD int) (
 	l.mu.Lock()
 	r.lighthouses = n.lighthouses
 	r.names = n.names
-	r.identity, r.fetchUpdates = identity, n.updates.Fetch
+	r.identity = identity
 	l.mu.Unlock()
+	if r.updates != nil {
+		r.updates.apply(r.node, func() { r.updates.fetch = n.updates.Fetch })
+	}
 	return r.node.Start()
 }
 

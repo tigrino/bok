@@ -458,3 +458,47 @@ func TestWaysToLighthouses(t *testing.T) {
 		t.Error("a second text for the same address is overlooked")
 	}
 }
+
+// TestUpdateBadFile: one bad package lets the reload fail, and all others are handed out.
+func TestUpdateBadFile(t *testing.T) {
+	m := newMesh(t)
+	created := m.offer("a.update", time.Now(), text(m.sections), nil)
+	must(t, os.WriteFile(filepath.Join(m.directory, "b.update"), []byte("x"), 0o600))
+	if m.reload() {
+		t.Error("the reload has not failed")
+	}
+	m.phone.mustStartNames("", -1)
+	m.phone.begin("", "", true, "", "")
+	m.phone.next()
+	if e := m.phone.next(); e.Event != "update" || e.Created != created {
+		t.Errorf("%+v", e)
+	}
+}
+
+// TestUpdateReload: a reload counts at once, for the permission and for what an update is compared with.
+func TestUpdateReload(t *testing.T) {
+	m := newMesh(t)
+	second := newAuthority(t, -hour, year)
+	m.offer("a.update", time.Now(), text(m.sections), func(p *enroll.Reply) { p.CAs = append(p.CAs, second.crt) })
+	allowed := m.phone.config
+	m.phone.config = m.with("bok_updates", "{fetch: false}")
+	m.phone.mustStartNames("", -1)
+	m.phone.begin("", "", true, "", "")
+	m.phone.next()
+	m.phone.none()
+	m.phone.id.ca += second.pem
+	m.phone.config = allowed
+	if got := m.phone.reload(); got != "" {
+		t.Fatal(got)
+	}
+	if e := m.phone.next(); e.Event != "update" || len(e.Changed) != 0 {
+		t.Errorf("%+v", e)
+	}
+	// Without the permission of the user, a reload changes nothing.
+	m.phone.Stop()
+	m.phone.mustStartNames("", -1)
+	m.phone.begin("", "", false, "", "")
+	m.phone.next()
+	m.phone.reload()
+	m.phone.none()
+}
