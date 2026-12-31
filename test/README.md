@@ -206,19 +206,19 @@ A is `doc/ARCHITECTURE.md`, D is `doc/DESIGN.md`.
 | Names: own rules against the table of cases, own formats, own node (D 15.3 to 15.7) | `names.own_checks`, `names.own_rules`, `names.own_peer`. Control: `names.own_faults` |
 | Names: settings, errors with their lines, warnings of the zone, reload (D 15.2) | `names.settings_program`, `names.settings_files`, `names.settings_library`, `names.settings_reload` |
 | Names: requests and replies of a lighthouse, no amplification, nonsense (A 7.5, D 15.7) | `names.exchange`, `names.change_during_transfer`, `names.through_a_relay`, `names.largest_list` |
-| Names: what is collected and handed out (D 15.3, 15.8) | `names.list_content`, `names.collecting`, `names.clock_and_ca`, `names.largest_list` |
-| Names: file in the state directory (D 15.8) | `names.storage`, `names.storage_errors`, `names.collecting`, `names.package` |
+| Names: what is collected and handed out (D 15.3, 15.8) | `names.back_to_the_former`, `names.full_store`, `names.too_large`, `names.list_content`, `names.collecting`, `names.clock_and_ca`, `names.largest_list` |
+| Names: file in the state directory (D 15.8) | `names.storage`, `names.storage_errors`, `names.file_calls`, `names.stored_at_the_end`, `names.collecting`, `names.package` |
 | Names: who answers, `enabled`, firewall, no tun device (D 15.8) | `names.who_answers`, `names.switched_off` |
 | Names: together with 1.0.0 and with plain Nebula (A 7.5) | `names.previous_version`, `names.old_lighthouse`, `names.previous_library`, `names.silent_lighthouse` |
-| `bok ctl bok-names` (D 15.8) | `names.command`, `names.who_answers` |
-| Names in `bok invite -settings`, warning about equal names (D 15.13) | `names.invite_settings`, `names.equal_names` |
+| `bok ctl bok-names` (D 15.8), advice for ambiguous names | `names.command`, `names.ambiguous_names`, `names.advice`, `names.connected`, `names.hidden_rest`, `names.who_answers` |
+| Names in `bok invite -settings`, warning about equal names (D 15.13) | `names.invite_settings`, `names.equal_names`, `names.unreadable_names` |
 | Names in `bok_check`, `bok_names` with arguments (D 15.4, 15.5, 15.11) | `names.check`, `names.hosts_rules`, `names.hosts_calls` |
-| Names on a phone: fetching, repetitions, rounds, waiting (D 15.7, 15.9) | `names.fetching`, `names.new_host`, `names.silent_lighthouse`, `names.waiting_queries`, `names.largest_fetch`, `names.without_lighthouse` |
+| Names on a phone: fetching, repetitions, rounds, waiting (D 15.7, 15.9) | `names.fetching`, `names.new_host`, `names.short_pause`, `names.silent_lighthouse`, `names.waiting_queries`, `names.largest_fetch`, `names.without_lighthouse` |
 | Names on a phone: hostile lighthouses (A 7.5, D 15.7) | `names.hostile_lighthouses` |
 | Names on a phone: own answers, packets, what stays inside (D 15.5, 15.10) | `names.lookups`, `names.over_ipv6`, `names.resolver`, `names.dns_section`. Control: `names.own_phone` |
 | Names on a phone: answers of the app, TTL, sizes, 256 places (D 15.10, 15.12) | `names.app_answers`. Control: `names.own_phone` |
 | Names on a phone: ports 53 and 853, fragments, forged answers (D 15.10) | `names.other_packets`, `names.without_socket` |
-| `bok_names` and `bok_status` in all states, reload, `restart_required` (D 15.11) | `names.calls`, `names.reloads`, `names.without_socket` |
+| `bok_names` and `bok_status` in all states, reload, `restart_required` (D 15.10, 15.11) | `names.calls`, `names.reloads`, `names.without_socket` |
 | `names_fd`, stops, floods (D 15.12) | `names.descriptors`, `names.stopping`, `names.flood` |
 | Names with real program and library together | `names.together`, `names.first_list` |
 | No C compiler for program and package (D 6.2) | `build.no_compiler` |
@@ -242,7 +242,8 @@ A is `doc/ARCHITECTURE.md`, D is `doc/DESIGN.md`.
 - NAT and NAT64 gateways. The address arithmetic for 64:ff9b::/96 is tested by injection.
 - A computer that really sleeps. The tests simulate it, but `CLOCK_MONOTONIC` does not stop.
 - Names of hosts: panics in fetching and lookups, 32-bit lengths with `GOARCH=386`, segmented packets
-  of the tun device, the limit of 1 hour for a list, storage under systemd itself, and that no
+  of the tun device, the limit of 1 hour for a list, pauses of more than 60 seconds after a large list,
+  what a lighthouse remembers about certificates for which it has no room, a service that has failed, storage under systemd itself, and that no
   system call at all is made while nothing is looked up. The tests only see that nothing is sent. Also a second
   reply with the same hash and another length, which the documents leave open.
 - Android, the real NDK, 32-bit libraries, and the use through JNI.

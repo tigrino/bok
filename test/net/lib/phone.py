@@ -4,6 +4,7 @@ import hashlib
 import os
 import select
 import socket
+import struct
 import threading
 import time
 
@@ -13,6 +14,7 @@ import wire
 from lookup import A, parse, parse_packet, query
 
 PACKET_OUTGOING = 4
+SO_TIMESTAMPNS = 35
 
 
 class App:
@@ -83,12 +85,14 @@ class App:
 
 
 class Tap:
-    """Every packet of the tun device, in both directions."""
+    """Every packet of the tun device, in both directions, with the time at which the kernel saw it. The
+    thread can read it much later, when a test already waits for the next one."""
 
     def __init__(self, lab, place, device="tun0"):
         def opened():
             s = socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, socket.htons(3))
             s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 24)
+            s.setsockopt(socket.SOL_SOCKET, SO_TIMESTAMPNS, 1)
             s.bind((device, 3))
             return s
         self.packets = []  # (time, whether it goes to the VPN, packet)
@@ -98,12 +102,13 @@ class Tap:
     def _run(self):
         while True:
             try:
-                raw, at = self.socket.recvfrom(1 << 16)
+                raw, extra, _, at = self.socket.recvmsg(1 << 16, 64)
             except OSError:
                 if self.socket.fileno() < 0:
                     return
                 continue
-            self.packets.append((time.time(), at[2] == PACKET_OUTGOING, raw))
+            seconds, nanoseconds = struct.unpack("qq", next(data for _, kind, data in extra if kind == SO_TIMESTAMPNS))
+            self.packets.append((seconds + nanoseconds / 1e9, at[2] == PACKET_OUTGOING, raw))
 
     def to_phone(self, since=0.0):
         """Packets that the library wrote."""
@@ -262,7 +267,11 @@ class Phone:
         got = self.receive(seconds, s)
         self.took, self.asked = time.monotonic() - begun, q
         s.close()
-        return got and parse(got)
+        try:
+            return got and parse(got)
+        except lookup.DNSError as e:
+            self.t.check(False, f"a program cannot read the answer for {str(name)[:40]!r}: {e}")
+            return None
 
     def raw(self, *packets):
         """Sends finished IP packets, as a program with its own network code would."""
@@ -275,8 +284,16 @@ class Phone:
         self.lab.inside(self.node.name, work)
 
     def inputs(self):
-        """Requests for the list since the start, over all lighthouses."""
-        return [(at, names.parse_message(m)) for b in self.beacons for at, m in b.requests]
+        """Different requests for the list, over all lighthouses, each with the time of its first arrival.
+        Without a reply in time, the same message comes up to three times. Nebula keeps it until there is
+        a tunnel, so after a handshake of more than a second the first two arrive together."""
+        seen, count = {}, {}
+        for b in self.beacons:
+            for at, m in list(b.requests):
+                seen.setdefault(m, at)
+                count[m] = count.get(m, 0) + 1
+        self.t.check(max(count.values(), default=0) <= 3, f"a request comes at most three times: {sorted(count.values())}")
+        return [(at, names.parse_message(m)) for m, at in seen.items()]
 
 
 def digest(data):

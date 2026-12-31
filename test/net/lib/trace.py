@@ -31,11 +31,13 @@ import clock
 NAMES = {
     "x86_64": {2: "open", 257: "openat", 437: "openat2", 85: "creat", 3: "close", 436: "close_range",
                41: "socket", 49: "bind", 50: "listen", 42: "connect", 32: "dup", 33: "dup2", 292: "dup3",
-               56: "clone", 57: "fork", 59: "execve", 82: "rename", 87: "unlink", 263: "unlinkat", 83: "mkdir", 258: "mkdirat"},
+               56: "clone", 57: "fork", 59: "execve", 82: "rename", 87: "unlink", 263: "unlinkat", 83: "mkdir", 258: "mkdirat",
+               74: "fsync", 75: "fdatasync", 264: "renameat", 316: "renameat2"},
     "aarch64": {56: "openat", 437: "openat2", 57: "close", 436: "close_range", 198: "socket", 200: "bind",
-                201: "listen", 203: "connect", 23: "dup", 24: "dup3", 221: "execve", 35: "unlinkat", 34: "mkdirat"},
+                201: "listen", 203: "connect", 23: "dup", 24: "dup3", 221: "execve", 35: "unlinkat", 34: "mkdirat",
+                82: "fsync", 83: "fdatasync", 38: "renameat", 276: "renameat2"},
 }
-PATHS = {"open": 0, "creat": 0, "openat": 1, "openat2": 1, "execve": 0, "unlink": 0, "unlinkat": 1, "mkdir": 0, "mkdirat": 1}
+PATHS = {"open": 0, "creat": 0, "openat": 1, "openat2": 1, "execve": 0, "unlink": 0, "unlinkat": 1, "mkdir": 0, "mkdirat": 1, "rename": 0, "renameat": 1, "renameat2": 1}
 CONTINUE = 1
 
 

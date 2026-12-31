@@ -17,6 +17,7 @@ import enroll
 
 DAY = 86400
 GRACE = 30 * DAY
+AHEAD = 120  # a certificate may begin that much later, because clocks differ
 MAX_CERTIFICATE, MAX_LIST, MAX_STORE, MAX_STORED = 4096, 128 << 10, 256 << 10, 256 << 10
 MAX_TEXT = 349536
 REQUEST_SIZE, HEAD = 1100, 50
@@ -179,10 +180,11 @@ def pack_list(certs):
 
 
 class Store:
-    """What a lighthouse has seen."""
+    """What a lighthouse has seen. A certificate that the pool does not accept neither keeps out nor replaces
+    another one, and is the first to go if there is no room."""
 
-    def __init__(self, certs=()):
-        self.certs = []
+    def __init__(self, certs=(), pool=None):
+        self.certs, self.accepts = [], pool.accepts if pool else lambda c: True
         for c in certs:
             self.add(c)
 
@@ -190,11 +192,12 @@ class Store:
         if any(c.raw == x.raw for x in self.certs) or len(c.raw) > MAX_CERTIFICATE or c.is_ca:
             return
         same = [x for x in self.certs if lower(x.name) == lower(c.name)]
-        if any(order(x) > order(c) and set(addresses(c)) <= set(addresses(x)) for x in same):
+        if any(order(x) > order(c) and set(addresses(c)) <= set(addresses(x)) for x in same if self.accepts(x)):
             return
+        same = same if self.accepts(c) else []
         self.certs = [x for x in self.certs if x not in same or order(x) > order(c) or not set(addresses(x)) <= set(addresses(c))] + [c]
         while sum(len(entry(x)) for x in self.certs) > MAX_STORE:
-            self.certs.remove(min(self.certs, key=lambda x: x.not_after))
+            self.certs.remove(min(self.certs, key=lambda x: (self.accepts(x), x.not_after)))
 
     def list(self, pool, now):
         """The certificates that are handed out."""
@@ -316,7 +319,7 @@ class Table:
         """The steps 1 to 3 at a given time: valid and past ones, owner of each address, those that take part."""
         if self.seen_at and self.seen_at[0] == now:
             return self.seen_at[1]
-        seen = [c for c in self.certs if c.not_before <= now <= c.not_after + GRACE]
+        seen = [c for c in self.certs if c.not_before - AHEAD <= now <= c.not_after + GRACE]
         if "no grace" in self.faults:
             seen = [c for c in seen if now <= c.not_after]
         owner = {}

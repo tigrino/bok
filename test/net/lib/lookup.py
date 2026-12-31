@@ -238,8 +238,11 @@ class Waiting:
 class Resolver:
     """Decides about one query after the other. ask returns (what, content): reply, drop, app, pass or wait."""
 
-    def __init__(self, table, now=time.time, dns=None, faults=()):
-        self.table, self.now, self.dns, self.faults = table, now, dns, faults
+    """start is the table of the start. The device keeps its zone and search domains, so what belonged to
+    the VPN then stays closed after a reload."""
+
+    def __init__(self, table, now=time.time, dns=None, faults=(), start=None):
+        self.table, self.now, self.dns, self.faults, self.start = table, now, dns, faults, start
         self.count, self.places = 0, {}
 
     def own(self, m, code, answers=(), zone=None, with_question=True):
@@ -288,6 +291,8 @@ class Resolver:
             if r.retry and not waited:
                 return "wait", None
             return "reply", self.own(m, SERVFAIL) if r.empty else self.own(m, NXDOMAIN, zone=r.zone)
+        if self.start and self.start.lookup(name, self.now()).kind != "foreign":
+            return "reply", self.own(m, SERVFAIL)
         if self.dns and (not (match := self.dns.get("match_domains")) or any(names.lower(name) == d or names.is_below(names.lower(name), d) for d in match)):
             return "pass", None
         return self.foreign(m, sender, server)
@@ -324,6 +329,10 @@ class Resolver:
         for r in (*m.answers, *m.authority, *m.additional):
             if r.kind != OPT and "foreign ttl" not in self.faults:
                 out[r.at:r.at + 4] = min(r.ttl, 60).to_bytes(4, "big")
+        try:
+            parse(bytes(out))  # a name can have a pointer into a TTL
+        except DNSError:
+            return w, self.failed(w)
         if len(out) > w.limit:
             short = self.own(w.query, NOERROR)
             return w, short[:2] + bytes([short[2] | 2]) + short[3:]

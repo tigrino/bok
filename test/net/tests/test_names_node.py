@@ -4,15 +4,18 @@ other end of the socket. Most lighthouses are the suite's own (lib/peer.py), so 
 
 names.own_phone runs some of these tests with a model of a phone (lib/model_phone.py) and with mistakes in it."""
 import contextlib
+import faulthandler
 import functools
 import io
 import json
 import os
 import random
 import re
+import signal
 import socket
 import struct
 import sys
+import threading
 import time
 
 import lookup
@@ -249,14 +252,24 @@ def judge_foreign(t, p):
     # Everything wrong becomes SERVFAIL.
     good = lambda raw, *rest, name="www.example.com", kind=A, flags=0x8180: message(int.from_bytes(raw[:2], "big"), flags, [question(name, kind)], *rest)  # noqa: E731
     broken = record("x", A, 5, b"abcd")
+
+    def into_ttl(raw):
+        """The name of the second record points to the last byte of the first TTL. That is a zero, the root, until
+        the TTL becomes 60, which would be a label of 60 bytes."""
+        at = len(good(raw)) + 2 + 4 + 3
+        return good(raw, [record(b"\xc0\x0c", A, 0x7FFFFF00, b"abcd"), record((0xC000 | at).to_bytes(2, "big"), A, 5, b"abcd")])
     for what, answer in (("no content", lambda raw: None), ("11 bytes", lambda raw: good(raw)[:11]), ("the query itself", lambda raw: raw), ("another name", lambda raw: good(raw, name="www.example.net")),
                          ("another type", lambda raw: good(raw, kind=AAAA)), ("no question", lambda raw: message(1, 0x8180)), ("two questions", lambda raw: message(1, 0x8180, [question("www.example.com")] * 2)),
                          ("8193 bytes", lambda raw: filled(raw, 8193)), ("a record that is cut off", lambda raw: good(raw, [broken])[:-1]), ("more records than there are", lambda raw: good(raw, [broken, b""])),
-                         ("a record with a damaged name", lambda raw: good(raw, [b"\xc0\xff" + broken])), ("data beyond the end", lambda raw: good(raw, [broken[:-6] + b"\xff\xff" + broken[-4:]])), ("garbage", lambda raw: os.urandom(300))):
+                         ("a record with a damaged name", lambda raw: good(raw, [b"\xc0\xff" + broken])), ("data beyond the end", lambda raw: good(raw, [broken[:-6] + b"\xff\xff" + broken[-4:]])), ("garbage", lambda raw: os.urandom(300)), ("a name that points into a TTL", into_ttl)):
         for size in (None, 1232):
             q, sent, got = exchange(answer, size=size)
             t.need(sent, f"{what}: the app was asked")
-            judge_own(t, f"answer with {what}", q, got and parse(got), SERVFAIL)
+            try:
+                got = got and parse(got)
+            except lookup.DNSError:
+                got = None  # ask has reported it
+            judge_own(t, f"answer with {what}", q, got, SERVFAIL)
     p.receive = keep
 
 
@@ -667,6 +680,11 @@ def silent_lighthouse(t):
         t.check(a and a.code == code and p.took < 0.5, f"{name}: {a and a.code} after {p.took:.1f} s")
     t.wait(lambda: p.states() == ["silent"] * 2, 9, "both are silent", 0.2)
     t.equal((p.result()["stored"], p.host.status()["names"]), ("boknames1:AA", {"hosts": 2, "changed": 0}), "only the fixed names are known")
+    # One lighthouse has a tunnel and is silent, so it is one of 1.0.0: the next round comes after 30 seconds.
+    while time.time() < p.started + 28:
+        p.ask("x.bok")
+        time.sleep(1)
+    t.equal(len(p.inputs()), 1, "different requests in the first 28 seconds")
     # A second round begins, but nobody waits for it.
     time.sleep(max(0, p.started + 31 - time.time()))
     before = len(p.beacons[0].requests)
@@ -679,6 +697,37 @@ def silent_lighthouse(t):
     p.beacons[0].old = False
     p.arrives(KNOWN + 2, 4)
     t.check(p.ask("nas.bok").addrs == ["10.20.30.5"], "the list arrives with the next repetition")
+
+
+@test(secs=40, library=True)
+def short_pause(t):
+    """No lighthouse could be reached in the first round, as at the start in a dead zone: the next round comes after 8 seconds, not 30"""
+    p = prepare(t, hosts(), bok_names={"hosts": FIXED})
+    b, text = p.beacons[0], stored_text([(p.beacons[0].vpn, pack_list([make("old.bok", 60)]))])
+    for what, stored, name in (("an unknown name", None, "x.bok"), ("a known name", text, "old.bok")):
+        b.silent = True
+        b.requests.clear()
+        p.start(stored)
+        while time.time() < p.started + 7.4:
+            p.ask(name)
+            time.sleep(0.4)
+        t.equal((p.states(), b.requests), (["silent"], []), f"{what}: the first round has ended without a tunnel")
+        b.silent = False
+        while time.time() < p.started + 16 and "nas.bok" not in p.known():
+            p.ask(name)
+            time.sleep(0.2)
+        took = time.time() - p.started
+        t.check("nas.bok" in p.known(), f"{what}: the list arrives within 16 seconds after the start")
+        t.check(not b.requests or b.requests[0][0] - p.started > 7.5, f"{what}: no round before the 8 seconds are over")
+        t.note(**{f"seconds_with_{what.replace(' ', '_')}": round(took, 1)})
+        # A reply was accepted, so from now on it is 30 seconds.
+        count = len(p.inputs())
+        end = time.time() + 10
+        while time.time() < end:
+            p.ask("y.bok")
+            time.sleep(0.5)
+        t.equal(len(p.inputs()), count, f"{what}: no further round within 10 seconds after a reply")
+        p.stop()
 
 
 @test(secs=50, library=True)
@@ -875,7 +924,7 @@ def without_socket(t):
     p.start()
     off = p.host.json("bok_names", None, None, None)
     t.equal(off, {"node": p.node.cert.fingerprint.hex(), "zones": ["bok"], "hosts": [], "lighthouses": [], "stored": None}, "bok_names while it is switched off")
-    t.need(t.wait(lambda: b.peer.of(me), 5, "tunnel") and b.peer.alive(b.peer.of(me)), "tunnel")
+    t.need(t.wait(lambda: (x := b.peer.of(me)) and b.peer.alive(x, 0.5), 8, "tunnel"), "tunnel")  # not that of the former run
     t.check(reaches(p, b, udp_packet(me, 5000, b.vpn, 53, query("nas.bok"))) and p.host.status()["restart_required"] is False, "a query passes through the tunnel")
     t.equal(len(b.requests), before, "no request")
     p.node.config["bok_names"] = {}
@@ -1232,6 +1281,26 @@ def previous_library(t):
 
 # --- the suite's own phone ---
 
+@contextlib.contextmanager
+def watched(t, node, what, seconds):
+    """If the block takes too long, the threads of the test and of the foreign process go to the output, and the process is
+    ended. Its device disappears then, so that nothing here waits for it any more."""
+    def late():
+        t.check(False, f"{what}: no end after {seconds} s, all threads are in test.out and {node.name}.host.log")
+        faulthandler.dump_traceback(sys.__stderr__, all_threads=True)
+        if node.host:
+            os.kill(node.pid, signal.SIGUSR1)
+            time.sleep(1)
+            node.host.proc.kill()
+    timer = threading.Timer(seconds, late)
+    timer.daemon = True
+    timer.start()
+    try:
+        yield
+    finally:
+        timer.cancel()
+
+
 class Judge(T):
     """Collects failures instead of reporting them. Files and outputs go to the real test."""
 
@@ -1254,12 +1323,14 @@ def own_phone(t):
         node.host = None
         j = Judge(t)
         p.t, p.app.queries, p.app.policy = j, [], App.normal
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.suppress(Abort, AttributeError):
-            p.start()
-            p.arrives(KNOWN + 2)
-            judge(j, p)
-        p.stop()
-        node.host.end()
+        with watched(t, node, f"{judge.__name__}, {fault or 'no mistake'}", 40):
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.suppress(Abort, AttributeError, OSError):
+                p.start()
+                p.arrives(KNOWN + 2)
+                judge(j, p)
+            if node.host.alive():
+                p.stop()
+            node.host.end()
         found[fault or judge.__name__] = len(j.failures)
         return j.failures
     node.host.end()

@@ -13,6 +13,7 @@ import os
 import random
 import re
 import shutil
+import signal
 import socket
 import stat
 import struct
@@ -253,7 +254,12 @@ def case_not_answered(rng, form):
     return certs, {"desk": None, "google.com": None, "wpad": None, "far": None}, {20: None}, {c.raw: p for c, (_, p) in zip(certs, [*rows, (0, "address")])}
 
 
-CASES = {f.__name__[5:]: f for f in (case_renewal, case_dismantled, case_same_name, case_expired_29, case_expired_31, case_moved, case_versions, case_not_answered)}
+def case_expired_outside(rng, form):
+    c = make(form("far"), ["10.20.31.5/24"], (-300, -rng.uniform(0.1, 29)))
+    return [c], {"far": None}, {}, {c.raw: "expired"}
+
+
+CASES = {f.__name__[5:]: f for f in (case_renewal, case_dismantled, case_same_name, case_expired_29, case_expired_31, case_moved, case_versions, case_not_answered, case_expired_outside)}
 ZONES = ("bok", "bok.example.com")
 
 
@@ -523,6 +529,13 @@ def settings_files(t):
         c.section(text, "\n")
         r = c.run()
         t.check(r.returncode == 1 and re.fullmatch(r"bok: \S+:\d+: bok\.x: unknown option\n", r.err), f"errors in both sections: {r.err!r}")
+    # Then the values that Nebula cannot use.
+    refused = c.head + "handshakes: {retries: 5000}\n"
+    c.section(KEYED + "bok_names: {zone: local}\n", refused)
+    r = c.run()
+    t.check(r.returncode == 1 and "bok_names.zone: reserved" in r.err and "retries" not in r.err, f"an error in bok_names comes before refused values: {r.err!r}")
+    c.section(KEYED + "bok_names: {zone: bok}\n", refused)
+    t.check("handshakes.retries: must be between" in c.run().err, "precondition: the value is refused")
     c.section(KEYED + "---\nbok_names: 5\n")
     c.valid("only the first document counts")
     c.section("bok_names: {zone: lab}\n")
@@ -601,6 +614,12 @@ def settings_reload(t):
     t.equal(n.ctl("reload").returncode, 0, "a valid section")
     shows(n, [["camera.lab"], ["node-lighthouse.lab"]], "new zone and new fixed name")
     t.check(ZONE.format("lab") in n.log()[since:], "the warning appears again")
+    # An error in the section bok does not hold back a valid section bok_names.
+    good, n.config["bok"], n.config["bok_names"] = n.config["bok"], {**n.config["bok"], "max_datagram": 5}, {"zone": "corp"}
+    n.write()
+    t.equal(n.ctl("reload").returncode, 1, "a wrong section bok with a valid section bok_names")
+    shows(n, [["node-lighthouse.corp"]], "the valid section applies")
+    n.config["bok"] = good
     del n.config["bok_names"]
     n.write()
     t.equal(n.ctl("reload").returncode, 0, "without the section")
@@ -620,7 +639,7 @@ class House:
         self.t, self.net = t, Net(t, nodes, **more)
         self.lab, self.n, self.state = self.net.lab, self.net.lab.L, state
         self.visitor = self.net.issue("visitor.bok", 90)
-        self.known = [self.n.cert, self.visitor, *certs]
+        self.known, self.recorder = [self.n.cert, self.visitor, *certs], []
         os.mkdir(STATE, 0o700)
         if certs or content is not None:
             self.store(self.known, content)
@@ -634,7 +653,8 @@ class House:
         os.chmod(f"{STATE}/names", 0o600)
 
     def start(self, wait=True):
-        self.n.start(wait, ["env", f"STATE_DIRECTORY={self.state}"] if self.state else ["env", "-u", "STATE_DIRECTORY"])
+        # A relative path would lead to the right directory from here, so only the rule keeps the node from using it.
+        self.n.start(wait, ["env", "-C", "/run", *([f"STATE_DIRECTORY={self.state}"] if self.state else ["-u", "STATE_DIRECTORY"]), *self.recorder])
         return self
 
     def restart(self, change=None):
@@ -663,7 +683,7 @@ class House:
 
     def expected(self, now=None):
         """The list that the suite would make from all known certificates."""
-        return Store(self.known).list(self.pool, now or self.n.now())
+        return Store(self.known, self.pool).list(self.pool, now or self.n.now())
 
     def handed_out(self, p, what, seconds=12):
         """Waits until the list is the expected one, and returns its bytes."""
@@ -688,7 +708,7 @@ class House:
 
     def stores(self, what, seconds=12):
         """Waits until the file contains the known certificates."""
-        want = {c.raw for c in Store(self.known).certs}
+        want = {c.raw for c in Store(self.known, self.pool).certs}
 
         def same():
             return os.path.exists(f"{STATE}/names") and {c.raw for c in self.stored()} == want
@@ -902,6 +922,18 @@ def storage(t):
         for f in os.listdir(STATE):
             shutil.rmtree(f"{STATE}/{f}") if os.path.isdir(f"{STATE}/{f}") else os.unlink(f"{STATE}/{f}")
         h.store(h.known)
+    # A link is no regular file, even if it leads to a good one.
+    t.write("elsewhere", good)
+    os.unlink(f"{STATE}/names")
+    os.symlink(t.path("elsewhere"), f"{STATE}/names")
+    h.start()
+    shows(h.n, [["node-lighthouse.bok"]], "a link to a good file is not followed")
+    h.n.stop()
+    with open(t.path("elsewhere"), "rb") as f:
+        t.check(f.read() == good, "and the other file is unchanged")
+    for f in os.listdir(STATE):
+        os.unlink(f"{STATE}/{f}")
+    h.store(h.known)
     # What an interrupted attempt has left, also a link to another file.
     t.write("other", "precious")
     os.symlink(t.path("other"), f"{STATE}/names.new")
@@ -914,7 +946,7 @@ def storage(t):
     h.n.stop()
     # STATE_DIRECTORY.
     os.mkdir("/run/second")
-    for value, folder in (("/run/second:/run/state", "/run/second"), ("relative", None), ("", None), (None, None), ("relative:/run/second", None)):
+    for value, folder in (("/run/second:/run/state", "/run/second"), ("state", None), ("./state", None), ("", None), (None, None), ("state:/run/second", None)):
         for f in ("/run/second/names", f"{STATE}/names"):
             if os.path.exists(f):
                 os.unlink(f)
@@ -943,6 +975,7 @@ def storage_errors(t):
     time.sleep(1)
     lines = h.n.grep(cannot)
     t.check(len(lines) == 1 and "level=WARN" in lines[0] and "error=" in lines[0] and "file=" in lines[0], f"one log line after two attempts: {lines}")
+    t.check(re.search(r"^list: .*, not stored$", h.n.ctl("bok-names").out.splitlines()[0]), "bok-names says that nothing is stored")
     # ip netns exec gave the node a view of the mounts of its own.
     sh(f"{remount.format('rw')} && nsenter -t {h.n.pid} -m {remount.format('rw')}")
     h.stores("it can be written again, without a new node")
@@ -961,8 +994,11 @@ def storage_errors(t):
     t.wait(lambda: len(h.n.grep(cannot)) == 2, 12, "a second log line, because it had worked in between")
     with open(f"{STATE}/names", "rb") as f:
         t.check(f.read() == before, "the old file is untouched")
+    t.check(not os.path.exists(f"{STATE}/names.new"), "nothing is left of the new file, because a full disk needs the space")
+    t.check(h.n.ctl("bok-names").out.splitlines()[0].endswith("not stored"), "bok-names says that the names are not stored now")
     os.unlink(f"{STATE}/filler")
     h.stores("there is room again")
+    t.check(h.n.ctl("bok-names").out.splitlines()[0].endswith(f"stored in {STATE}/names"), "and that they are again")
     t.equal(len(h.n.grep(cannot)), 2, "log lines")
     t.check(h.n.proc.poll() is None and p.alive(p.tunnel), "the node runs")
 
@@ -1158,6 +1194,262 @@ def through_a_relay(t):
     judge_exchange(t, lambda q: p.exchange(tunnel, q, 0.3), data)
 
 
+def fingerprints(node, name):
+    """The certificates that the node shows under a name."""
+    return [e["fingerprint"] for e in entries_of(node) if e["names"] == [name]]
+
+
+@test(secs=45)
+def back_to_the_former(t):
+    """A renewed certificate is blocked, or its CA removed, and the node uses the previous one again: the name comes back, also after a restart"""
+    second = Authority("second-net", start=int(time.time()) - 400 * DAY, end=int(time.time()) + 3000 * DAY)
+    h = House(t)
+    both = CA.cert.pem + second.cert.pem
+    h.n.config["pki"].update(ca=both, blocklist=[])
+    h.start()
+    hosts = {}
+    for name, number, ca in (("nas.bok", 5, None), ("cam.bok", 6, second)):
+        hosts[name] = h.net.issue(name, number), h.net.issue(name, number, (-1, 300), ca=ca)
+
+    def use(which, what):
+        """Both hosts contact the lighthouse with that certificate, and it is the one that belongs to the name."""
+        peers = [h.visit(c[which]) for c in hosts.values()]
+        want = {n: [c[which].fingerprint.hex()] for n, c in hosts.items()}
+        t.wait(lambda: {n: fingerprints(h.n, n) for n in hosts} == want, 12, what, 0.3)
+        for n in hosts:
+            t.equal(fingerprints(h.n, n), want[n], f"{what}: {n}")
+        return peers
+    for p in use(0, "the first certificates"):
+        p.close()
+    for p in use(1, "the renewed ones"):
+        p.close()
+    h.n.config["pki"].update(ca=CA.cert.pem, blocklist=[hosts["nas.bok"][1].fingerprint.hex()])
+    h.n.write()
+    t.equal(h.n.ctl("reload").returncode, 0, "the reload that blocks one and removes the CA of the other")
+    use(0, "back to the first ones")
+    data = {c.raw for c in names.parse_list(names.fetch(h.visit().ask)[0])[0]}
+    t.equal([[c.raw in data for c in x] for x in hosts.values()], [[True, False]] * 2, "what is handed out")
+    h.restart()
+    for n, c in hosts.items():
+        t.equal(fingerprints(h.n, n), [c[0].fingerprint.hex()], f"after a restart, with both hosts switched off: {n}")
+    # The CA comes back. Both certificates are still there, and the newest wins.
+    h.n.config["pki"]["ca"] = both
+    h.n.write()
+    h.n.ctl("reload")
+    t.wait(lambda: fingerprints(h.n, "cam.bok") == [hosts["cam.bok"][1].fingerprint.hex()], 2, "the CA is back")
+    t.equal([fingerprints(h.n, n) for n in hosts], [[hosts["nas.bok"][0].fingerprint.hex()], [hosts["cam.bok"][1].fingerprint.hex()]], "with the CA, the renewed certificate counts again")
+
+
+@test(secs=16)
+def full_store(t):
+    """A store full of certificates of a CA that was removed: they make room for the nodes that are there"""
+    stolen = Authority("stolen-net", start=int(time.time()) - 400 * DAY, end=int(time.time()) + 3000 * DAY)
+    group = ["x" * 60 + f"{i:03}" for i in range(58)]
+    old = [make(f"fake{i:03}.bok", 100 + i, (-10, 2000), ca=stolen, groups=group) for i in range(70)]
+    old = old[:MAX_STORE // len(names.entry(old[0]))]
+    filler = [make(f"small{i:03}.bok", 200, (-10, 2000), ca=stolen) for i in range((MAX_STORE - len(pack_list(old))) // 190)]
+    t.need(0 <= MAX_STORE - len(pack_list(old + filler)) < 1000, "precondition: the file is full")
+    h = House(t)
+    h.store(content=names.FILE_HEAD + pack_list(old + filler))
+    h.start()
+    nodes = [h.visit(h.net.issue(f"node{i}.bok", 20 + i)) for i in range(4)]
+    want = sorted(["node-lighthouse.bok", *(p.cert.name for p in nodes)])
+    t.wait(lambda: sorted(n for e in entries_of(h.n) for n in e["names"]) == want, 12, "all nodes are in the list", 0.3)
+    shows(h.n, [[n] for n in want], "nodes that are there", 1)
+    t.check(os.path.getsize(f"{STATE}/names") <= MAX_STORE + 10, "size of the file")
+
+
+@test(secs=16)
+def stored_at_the_end(t):
+    """A node that only a reload has collected is in the file if the lighthouse stops directly afterwards"""
+    h = House(t).start()
+    t.wait(lambda: os.path.exists(f"{STATE}/names"), 3, "the first file")
+    for i, end in enumerate(("SIGTERM", "SIGTERM", "SIGINT")):
+        new = h.net.issue(f"new{i}.bok", 20 + i)
+        h.visit(new).close()
+        t.equal(h.n.ctl("reload").returncode, 0, "reload")
+        t.need([f"new{i}.bok"] in [e["names"] for e in entries_of(h.n)], "precondition: the reload has collected it")
+        t.need(new.raw not in {c.raw for c in h.stored()}, "precondition: it is not in the file yet")
+        t.equal(h.n.stop(getattr(signal, end)), 0, "exit code")
+        t.check(new.raw in {c.raw for c in h.stored()}, f"new{i}.bok is in the file after {end}")
+        h.start()
+        t.check([f"new{i}.bok"] in [e["names"] for e in entries_of(h.n)], f"new{i}.bok is in the list after the start")
+
+
+@test(secs=16)
+def file_calls(t):
+    """The system calls around the file: opened without following links or waiting, a new file, flushed before the rename, and the directory after it"""
+    h = House(t, [make("nas.bok", 5)])
+    trace = t.path("L.trace")
+    h.recorder = [sys.executable, "-B", f"{os.path.dirname(os.path.abspath(names.__file__))}/trace.py", trace, t.path("L.control")]
+
+    def calls():
+        with open(trace) as f:
+            return [json.loads(x) for x in f if x.endswith("\n")]
+    os.symlink("/dev/null", f"{STATE}/names.new")  # the rest of an interrupted attempt
+    h.start()
+    h.visit(h.net.issue("late.bok", 6))
+    t.wait(lambda: len(h.stored()) == 4, 13, "the file with the new node", 0.3)
+    seen = calls()
+    reads = [e for e in seen if e["name"] == "openat" and e.get("path") == f"{STATE}/names"]
+    t.need(reads, "precondition: the recorder sees that the file is read")
+    for flag, value in (("O_NOFOLLOW", os.O_NOFOLLOW), ("O_NONBLOCK", os.O_NONBLOCK)):
+        t.check(all(e["args"][2] & value for e in reads), f"the file is read with {flag}")
+    at = next((i for i, e in enumerate(seen) if e["name"] == "openat" and e.get("path") == f"{STATE}/names.new"), None)
+    t.need(at is not None, "the new file is created")
+    flags = seen[at]["args"][2]
+    t.check(flags & os.O_CREAT and flags & os.O_EXCL and not flags & os.O_TRUNC, f"it is a new one: flags {flags:#x}")
+    t.check(any(e["name"].startswith("unlink") and e.get("path") == f"{STATE}/names.new" for e in seen[:at]), "an old one is removed before")
+    order = [(e["name"].removesuffix("at2").removesuffix("at"), e.get("path")) for e in seen[at:] if e["name"] in ("fsync", "fdatasync", "rename", "renameat", "renameat2") or e.get("path") == STATE]
+    t.equal(order[:4], [("fsync", None), ("rename", f"{STATE}/names.new"), ("open", STATE), ("fsync", None)], "flushed, renamed, and the directory flushed")
+
+
+@test(secs=14)
+def too_large(t):
+    """A node with a certificate above 4096 bytes is not in the list, and the log says so once"""
+    h = House(t).start()
+    large = h.net.issue("large.bok", 9, groups=["x" * 97 + f"{i:03}" for i in range(45)])
+    t.need(len(large.raw) > 4500, "precondition: size of the certificate")
+    p = h.net.peer(large)
+    tunnel = p.connect(h.n)
+    t.need(tunnel and p.alive(tunnel), "the node has a tunnel with its large certificate")
+    time.sleep(11)
+    t.check("large.bok" not in [n for e in entries_of(h.n) for n in e["names"]], "it is not in the list")
+    time.sleep(10)  # one more collection
+    lines = [x for x in h.n.grep("does not fit") if large.fingerprint.hex() in x]
+    t.equal(len(lines), 1, "log lines about it")
+
+
+@test(secs=6)
+def ambiguous_names(t):
+    """bok-names for ambiguous names: name in the zone, in the certificate, beginning and end, newest first and next to each other. The log names all of them"""
+    def moment(seconds):
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
+    cam = [make("cam", 22, (-3, 200)), make("cam.bok", 23, (-10, 200)), make("CAM.bok", 21, (-30, 200))]
+    tv, past = [make("TV", 32, (-2, 200)), make("tv.bok", 31, (-20, 200))], make("Cam", 24, (-300, -5))
+    others = [make("Living room", 40), make("desk.lab", 41), make("nas.bok", 5), make("Zoo", 42), make("bad_one", 44)]
+    h = House(t, [*cam, *tv, past, *others])
+    h.n.config["pki"]["blocklist"] = []
+    h.start()
+    shows(h.n, [["nas.bok"], ["node-lighthouse.bok"], ["visitor.bok"], ["zoo.bok"], *[[]] * 9], "names")
+    lines = h.n.ctl("bok-names").out.splitlines()
+
+    def place(c):
+        return next((i for i, x in enumerate(lines) if c.fingerprint.hex() in x), None)
+    for what, group in (("cam.bok", [*cam, past]), ("tv.bok", tv)):
+        for c in group:
+            want = f"-  {c.networks[0].split('/')[0]}  since {moment(c.not_before)}  until {moment(c.not_after)}  problem: {'expired' if c is past else 'ambiguous'}  name: {what}  {quoted(c.name)}  {c.fingerprint.hex()}"
+            t.equal(next((x for x in lines if c.fingerprint.hex() in x), None), want, f"the line for {c.name!r}")
+        at = [place(c) for c in group]
+        t.equal(at, list(range(at[0] or 0, (at[0] or 0) + len(group))), f"{what}: next to each other, the newest first")
+    first_other = min(place(c) for c in others if c.name in ("Living room", "desk.lab", "bad_one"))
+    t.check(max(i for i, x in enumerate(lines) if x.startswith("zoo.bok")) < min(place(c) for c in (*cam, *tv)) and max(place(c) for c in (*cam, *tv, past)) < first_other,
+            "first the entries with a name, then the ambiguous ones, then all others")
+    t.equal(lines[-3:], ADVICE, "the advice at the end")
+
+    def logged(full, since=0):
+        return [x for x in h.n.grep("Two certificates have the same name, it is not answered", since) if full in x]
+    found = logged("cam.bok")
+    t.check(len(found) == 1 and all(c.fingerprint.hex() in found[0] for c in (*cam, past)), f"one line in the log with all four certificates of cam.bok, also the expired one: {found}")
+    t.check(len(logged("tv.bok")) == 1 and "advice=" in logged("tv.bok")[0], "one line for tv.bok, with the advice")
+    since = len(h.n.log())
+    h.n.config["pki"]["blocklist"] = [cam[2].fingerprint.hex()]
+    h.n.write()
+    h.n.ctl("reload")
+    t.wait(lambda: logged("cam.bok", since), 2, "another line after one of them was blocked")
+    found = logged("cam.bok", since)
+    t.check(len(found) == 1 and all(c.fingerprint.hex() in found[0] for c in (*cam[:2], past)) and cam[2].fingerprint.hex() not in found[0], f"a new line with the certificates that are left: {found}")
+    t.equal(logged("tv.bok", since), [], "nothing new about tv.bok")
+
+
+@test(secs=3)
+def hidden_rest(t):
+    """A name that looks like the beginning of a private key does not hide what comes behind it in the output of bok-names"""
+    begin = "-----BEGIN NEBULA X25519 PRIVATE KEY-----"
+    c = [make(begin, 43), make("cam.bok", 21), make("cam.bok", 22), make("desk.lab", 41)]
+    h = House(t, c).start()
+    t.wait(lambda: h.n.ctl("bok-names").returncode == 0, 2, "the command")
+    out = h.n.ctl("bok-names").out
+    t.equal([x.name for x in c if x.fingerprint.hex() not in out], [], "certificates that are missing in the text")
+    t.equal(out.splitlines()[-3:], ADVICE, "the advice behind it")
+    raw = h.n.ctl("bok-names", "-json").out
+    try:
+        shown = {e["fingerprint"] for e in json.loads(raw)["hosts"]}
+    except ValueError as e:
+        shown = set()
+        t.check(False, f"-json gives JSON: {e}")
+    t.equal([x.name for x in c if x.fingerprint.hex() not in shown], [], "certificates that are missing in the JSON form")
+
+
+ADVICE = ["Ambiguous names:", "- If a host got a new address, put the fingerprint of its old certificate into pki.blocklist on every lighthouse.",
+          "- If two hosts have the same name, sign a new certificate with another name for one of them, install it, and then block its old one in the same way."]
+
+
+def judge_advice(t, where, text):
+    """The two cases in README and manual: a host with a new address, and two hosts with one name."""
+    text = one_line(text)
+    t.check(re.search("(?i)(new|another|different) address", text) and re.search("(?i)block", text), f"{where}: a host with a new address: block its old certificate: {text[:400]!r}")
+    t.check(re.search(r"(?i)(another|different|new|other) name\b", text) and re.search("(?i)new certificate|sign", text), f"{where}: two hosts with one name: a new certificate with another name: {text[:400]!r}")
+
+
+@test(secs=40)
+def advice(t):
+    """Two real computers have the same name. After following the advice both are connected and both names are answered"""
+    h = House(t, nodes="LAB")
+    lab, nodes = h.lab, (h.lab.A, h.lab.B)
+    old = [h.net.certify(n, "cam.bok", [f"{n.vpn}/24"], days=days) for n, days in zip(nodes, ((-30, 200), (-3, 200)))]
+    h.start()
+    for n in nodes:
+        n.start()
+
+    def of(n):
+        return next((e for e in entries_of(h.n) if e["addrs"] == [n.vpn]), {})
+    t.wait(lambda: [of(n).get("problem") for n in nodes] == ["ambiguous"] * 2, 13, "the name is ambiguous", 0.3)
+    out = h.n.ctl("bok-names").out
+    t.equal(out.splitlines()[-3:], ADVICE, "the advice of bok-names")
+    for path in ("README.md", "doc/man/bok.1"):
+        with open(f"{t.root}/{path}") as f:
+            text = one_line(re.sub(r"(?m)^\.[A-Z][a-z] ", "", f.read()))
+        # The place that names the block list next to equal names.
+        found = [text[max(0, m.start() - 500):m.end() + 700] for m in re.finditer("ambiguous|same name|have this name", text) if "blocklist" in text[max(0, m.start() - 500):m.end() + 700]]
+        t.need(found, f"{path} says what to do about equal names")
+        judge_advice(t, path, " ".join(found))
+    # Sign a new certificate with another name for one of them, install it, block its old one.
+    new = h.net.certify(lab.A, "cam2.bok", [f"{lab.A.vpn}/24"], days=(-0.01, 200))
+    lab.A.stop()
+    lab.A.start()
+    t.need(lab.connected(lab.A, h.n), "the computer with the new certificate is connected")
+    h.n.config["pki"]["blocklist"] = [old[0].fingerprint.hex()]
+    h.n.write()
+    t.equal(h.n.ctl("reload").returncode, 0, "the old certificate is blocked")
+    want = [(lab.A, "cam2.bok", new), (lab.B, "cam.bok", old[1])]
+    t.wait(lambda: all(of(n).get("names") == [name] for n, name, _ in want), 13, "both names are answered", 0.3)
+    for n, name, c in want:
+        e = of(n)
+        t.equal((e.get("names"), e.get("fingerprint"), e.get("problem"), e.get("connected")), ([name], c.fingerprint.hex(), None, True), f"{name}")
+        t.check(lab.connected(h.n, n), f"{name} is connected")
+    data = names.parse_list(names.fetch(h.visit().ask)[0])[0]
+    found = Table(Settings(), ["10.20.30.7/24"], data)
+    t.equal([[str(a) for a in found.lookup(name, time.time()).addrs] for _, name, _ in want], [[n.vpn] for n, _, _ in want], "addresses that a phone would answer")
+    # What the advice prevents: blocking alone takes a computer off the network.
+    h.n.config["pki"]["blocklist"].append(old[1].fingerprint.hex())
+    h.n.write()
+    h.n.ctl("reload")
+    t.check(t.wait(lambda: not h.n.ping(lab.B, 1), 12, "the tunnel is closed", 0.2), "precondition: blocking the certificate in use disconnects a computer")
+
+
+@test(secs=6)
+def connected(t):
+    """connected in bok-names -json: the lighthouse itself, hosts with and without a tunnel, by any address of the certificate"""
+    h = House(t, [make("absent.bok", 50), make("part.bok", 19, (-50, 200))]).start()
+    h.visit()
+    twice = h.net.issue("twice.bok", ["10.20.30.9/24", "10.20.30.19/24"])
+    h.visit(twice)
+    h.n.ctl("reload")  # collects at once
+    got = {e["certificate"]: e["connected"] for e in entries_of(h.n)}
+    t.equal(got, {"node-lighthouse": True, "visitor.bok": True, "twice.bok": True, "part.bok": True, "absent.bok": False}, "connected. part.bok has the second address of twice.bok")
+
+
 def quoted(name):
     """strconv.QuoteToASCII for the names of these tests."""
     return json.dumps(name)
@@ -1174,9 +1466,12 @@ def command(t):
          make("backup.bok", 15, (-100, 50)), make("guest.bok", 15), make("printer.bok", 16), make("far.bok", ["10.20.31.5/24"])]
     h = House(t, c, options={"bok_names": {"hosts": {"printer": "192.0.2.10", "a.b.bok": ["10.20.30.91", "2001:db8::10"], "bok": "192.0.2.1"}}}).start()
     data, table_ = pack_list(h.expected()), Table(Settings("bok", h.n.config["bok_names"]["hosts"]), ["10.20.30.10/24"], h.expected())
-    want = [f"list: {len(h.known)} certificates, {len(data)} bytes, stored in {STATE}/names"]
+    want, unclear = [f"list: {len(h.known)} certificates, {len(data)} bytes, stored in {STATE}/names"], []
     entries = table_.hosts(time.time())
     for e in entries:
+        if e.problem == "ambiguous":  # see ambiguous_names
+            unclear.append(e.cert.fingerprint.hex())
+            continue
         fields = [", ".join(e.names) or "-", ", ".join(map(str, e.addrs)) or "-"]
         if e.cert:
             fields.append(f"until {until(e.cert)}")
@@ -1184,22 +1479,31 @@ def command(t):
         else:
             fields.append("fixed")
         want.append("  ".join(fields))
-    want.append('To solve "ambiguous", put the fingerprint of the old certificate into pki.blocklist on every lighthouse.')
-    t.wait(lambda: len(h.n.ctl("bok-names").out.splitlines()) == len(want), 2, "the list is made")
     r = h.n.ctl("bok-names")
     t.equal((r.returncode, r.err), (0, ""), "exit code and errors")
-    for got, line in itertools.zip_longest(r.out.splitlines(), want):
+    lines = r.out.splitlines()
+    t.equal([sum(x in line for line in lines) for x in unclear], [1, 1], "one line for each certificate of an ambiguous name")
+    last = max(i for i, line in enumerate(lines) if line.startswith(("-  ", "nas.bok")) or "  until " in line)
+    for got, line in itertools.zip_longest([x for x in lines[:last + 1] if not any(f in x for f in unclear)], want):
         t.equal(got, line, "line")
+    t.equal(lines[last + 1:], ADVICE, "advice for ambiguous names at the end")
     t.check("web.bok  10.20.30.8  until " in r.out and "printer.bok  192.0.2.10  fixed" in r.out and "problem: replaced" in r.out and "\n-  -  until " in r.out and "gr\\u00f6\\u00dfe" in r.out, "literal parts of the output")
     raw = json.loads(h.n.ctl("bok-names", "-json").out)
     t.equal(list(raw), ["hosts"], "fields of the JSON form")
     got = [{k: v for k, v in e.items() if k != "connected"} for e in raw["hosts"]]
-    t.equal(got, [entry_json(e) for e in entries], "entries of the JSON form")
+    t.equal(in_order(got), in_order([entry_json(e) for e in entries]), "entries of the JSON form")
     # Without a problem of this kind, the last line is missing.
     h.n.config["pki"]["blocklist"] = [c[0].fingerprint.hex()]
     h.n.write()
     h.n.ctl("reload")
     t.check(t.wait(lambda: "ambiguous" not in h.n.ctl("bok-names").out, 2, "the old certificate is blocked"), "no line about ambiguous names")
+
+
+def in_order(entries):
+    """Entries with a name as they are, those without behind them in an order of the suite. Which of these comes first
+    is a matter of the output for people, see ambiguous_names."""
+    named = [e for e in entries if e["names"]]
+    return named + sorted((e for e in entries if not e["names"]), key=lambda e: e["fingerprint"])
 
 
 def entry_json(e):
@@ -1219,14 +1523,36 @@ def unwrapped(text):
     return "".join(text.split())
 
 
-def warning(name, full, c, address):
-    return f'Warning: "{name}" would be reached as {full}, like "{c.name}" at {address}, fingerprint {c.fingerprint.hex()}. Neither is answered until one of them is blocked.'
+def warning(name, full, c):
+    """The text for a new certificate and a known one. full is the name of the new one in the zone."""
+    address, fingerprint, zone = c.networks[0].split("/")[0], c.fingerprint.hex(), full.partition(".")[2]
+    known = names.answered(c.name, zone)[0][0]
+    if known != full:
+        return f'"{name}" takes the address {address} from "{c.name}", fingerprint {fingerprint}. Phones do not find it as {known} any more.'
+    return (f'"{name}" would be reached as {full}, like "{c.name}" at {address}, fingerprint {fingerprint}. Phones answer neither of them. '
+            "If this host got a new address, block the old certificate. If they are two hosts, use another name.")
+
+
+def judge_warnings(t, what, text, wanted):
+    """wanted contains (new name, name in the zone, known certificate) for each warning about names."""
+    text = unwrapped(text)
+    found = re.findall('Warning:("[^"]*"(?:takestheaddress|wouldbereached).*?(?:anymore|useanothername)[.])', text)
+    t.equal(found, [unwrapped(warning(*x)) for x in wanted], f"{what}: warnings")
+    # The same without the exact text, so that no other form of it is overlooked.
+    t.equal(sum(x.count("fingerprint") for x in text.split("Warning:")[1:]), len(wanted), f"{what}: warnings that contain a fingerprint")
+
+
+def meaning(section):
+    """Zone and complete names with addresses, however they are written."""
+    s = Settings(names.lower(section.get("zone", "bok")), section.get("hosts") or {})
+    return s.zone, s.fixed
 
 
 @test(secs=3, namespace=False)
 def invite_settings(t):
     """bok invite -settings copies the section without enabled and puts it before bok"""
     program(t)
+    host, key, pki = library(t), t.add_key(wire.Key()).text, json.dumps(pki_texts(t, "node-alpha"))
     office, count = Office(t, nodes=False), 0
 
     def derive(section):
@@ -1242,9 +1568,26 @@ def invite_settings(t):
         r = derive(section)
         t.need(r.returncode == 0, f"{what}: {r.err!r}")
         got = simple_yaml.load(r.out)
-        t.equal(got.get("bok_names"), want, f"{what}: section")
+        section = got.get("bok_names")
+        t.equal(section and "enabled" in section, want and False, f"{what}: enabled is left out")
+        t.equal(section and meaning(section), want and meaning(want), f"{what}: section")
         t.check(not want or list(got).index("bok_names") < list(got).index("bok"), f"{what}: it stands before bok: {list(got)}")
         results.append((what, r.out))
+        if want:  # the same section by hand and by the program, on a phone
+            by_hand, copied = (host.check(x, key, pki) for x in (yaml_head(base_config()) + f"bok_names: {json.dumps(want)}\n", r.out))
+            t.equal(copied.get("names", copied)["hosts"], by_hand["names"]["hosts"], f"{what}: fixed names on a phone")
+            t.equal(copied["names"]["zones"], by_hand["names"]["zones"], f"{what}: zone on a phone")
+    # Names that YAML could take for a number or a date. They are names in the source, and must be so in the copy.
+    odd = ["1e3", "0x10", "2026-12-30", "0o17", "1e-3", "0b11", "null", "true", "inf"]
+    office.write("odd.yml", json.dumps({**base_config(), "pki": {}, "bok": {"key_file": "/etc/bok/keys"}})[:-1] + ', "bok_names": {"hosts": {' + ", ".join(f'"{n}": "10.20.30.{i + 100}"' for i, n in enumerate(odd)) + "}}}")
+    plain = yaml_head({**base_config(), "pki": {}, "bok": {"key_file": "/etc/bok/keys"}}) + "bok_names:\n  hosts:\n" + "".join(f"    {n}: 10.20.30.{i + 100}\n" for i, n in enumerate(odd[:3]))
+    office.write("plain.yml", plain)
+    for file, count_ in (("odd.yml", len(odd)), ("plain.yml", 3)):
+        r = office.command("-settings", "-config", file)
+        t.need(r.returncode == 0, f"{file}: {r.err!r}")
+        got = host.check(r.out, key, pki)
+        t.equal((got.get("names") or got)["hosts"] if "error" not in got else got, sorted(({"names": [f"{n}.bok"], "addrs": [f"10.20.30.{i + 100}"]} for i, n in enumerate(odd[:count_])), key=lambda x: x["names"]),
+                f"{file}: fixed names that look like numbers")
     for section, error in (({"zone": "local"}, "zone: reserved"), ({"zones": ["bok"]}, "zones: unknown option"), ({"hosts": {"a.lab": "192.0.2.1"}}, "hosts: the name is not in the zone")):
         r = derive(section)
         t.check(r.returncode == 1 and r.out == "" and f"bok_names.{error}" in r.err, f"{error}: {r.err!r}")
@@ -1260,9 +1603,9 @@ def invite_settings(t):
             t.equal(ZONE.format("lab") in one_line(w.plain), w.what == "zone", f"{w.what}: warning about the zone")
 
 
-@test(secs=5, cost=3)
+@test(secs=8, cost=3)
 def equal_names(t):
-    """bok invite and bok enroll warn about a name that would be ambiguous, and only then"""
+    """bok invite and bok enroll warn about a name that would be ambiguous and about an address of another host, and only then"""
     program(t)
     sh("mount -t tmpfs tmpfs /var/lib && mkdir /var/lib/bok")
     office, now = Office(t, nodes=False), int(time.time())
@@ -1279,47 +1622,82 @@ def equal_names(t):
 
     def zone(name):
         return lambda o: o.write("phone.yml", json.dumps({**base_config(), "bok_names": {"zone": name}}))
+
+    def blocked(o):
+        o.write("phone.yml", json.dumps({**base_config(), "pki": {"blocklist": [nas.fingerprint.hex(), local.fingerprint.hex()]}}))
     rows = [("NAS", 30, None, nas, "nas.bok"), ("nas.bok", 30, None, nas, "nas.bok"), ("nas", 30, None, nas, "nas.bok"), ("Printer.BOK", 30, None, stored[1], "printer.bok"), ("late.bok", 30, None, stored[2], "late.bok"),
             ("future", 30, None, stored[5], "future.bok"), ("local", 30, None, local, "local.bok"), ("web", 30, zone("lab"), stored[6], "web.lab"), ("nas.bok", 5, None, None, ""), ("NAS", 5, None, None, ""), ("gone.bok", 30, None, None, ""),
-            ("desk", 30, None, None, ""), ("desk.lab", 30, None, None, ""), ("nas", 30, zone("lab"), None, ""), ("new.bok", 30, None, None, "")]
-    windows = table(t, office, [(f"{name} at {number}{', other zone' if change else ''}", change, [name, "-networks", f"10.20.30.{number}/24"], {}) for name, number, change, _, _ in rows])
-    for w, (name, number, _, c, full) in zip(windows, rows):
+            ("desk", 30, None, None, ""), ("desk.lab", 30, None, None, ""), ("nas", 30, zone("lab"), None, ""), ("new.bok", 30, None, None, ""),
+            # Blocked in the template: phones do not see it any more, so there is nothing to solve.
+            ("nas", 30, blocked, None, ""), ("local", 30, blocked, None, ""), ("guest.bok", 5, blocked, None, ""),
+            # The address of another host: the new certificate takes it over.
+            ("guest.bok", 5, None, nas, "guest.bok"), ("Guest", 6, None, stored[1], "guest.bok")]
+    how = {None: "", blocked: ", blocked in the template"}
+    windows = table(t, office, [(f"{name} at {number}{how.get(change, ', other zone')}", change, [name, "-networks", f"10.20.30.{number}/24"], {}) for name, number, change, _, _ in rows])
+    for w, (name, _, _, c, full) in zip(windows, rows):
         t.check(w.asked, f"bok invite {w.what}: the question appears: {w.err!r}")
-        want = [warning(name, full, c, c.networks[0].split("/")[0])] if c else []
-        t.equal(re.findall(r'Warning:"[^"]*"wouldbereached.*?isblocked\.', unwrapped(w.plain.split("Type yes")[0])), [unwrapped(x) for x in want], f"bok invite {w.what}")
+        judge_warnings(t, f"bok invite {w.what}", w.plain.split("Type yes")[0], [(name, full, c)] if c else [])
     # A renewal of a phone, with the same address, is no collision, a new address is one.
     phone = known("phone.bok", 40)
     os.makedirs(f"{office.dir}/phones", mode=0o700)
     office.write(f"phones/{phone.fingerprint.hex()}.crt", phone.pem, 0o600)
     same, moved = table(t, office.copy("renewals"), [("renewal", None, ["phone.bok"], {}), ("renewal with another address", None, ["phone.bok", "-networks", "10.20.30.41/24"], {})])
-    t.check(same.asked and "would be reached" not in same.plain, "a renewal")
-    t.check(moved.asked and unwrapped(warning("phone.bok", "phone.bok", phone, "10.20.30.40")) in unwrapped(moved.plain), "a renewal with another address")
-    # A file of names that cannot be read is ignored without a message.
-    for what, content in (("damaged", b"hello"), ("cut off", names.FILE_HEAD + pack_list(stored)[:-5]), ("missing", None)):
-        os.unlink("/var/lib/bok/names")
-        if content:
-            with open("/var/lib/bok/names", "wb") as f:
-                f.write(content)
-        w, = table(t, office.copy(f"files-{what.replace(' ', '-')}"), [(what, None, ["nas.bok", "-networks", "10.20.30.30/24"], {})])
-        t.check(w.asked and "would be reached" not in w.plain and "/var/lib" not in w.text + w.err, f"{what} file: no message: {w.plain[:300]!r}")
-        if not content:
-            t.write("x", "")
-            open("/var/lib/bok/names", "w").close()
+    t.check(same.asked and moved.asked, "both renewals reach the question")
+    judge_warnings(t, "a renewal", same.plain, [])
+    judge_warnings(t, "a renewal with another address", moved.plain, [("phone.bok", "phone.bok", phone)])
     # bok enroll. The files in the directory and the stored names, with a new and with an existing certificate.
     with open("/var/lib/bok/names", "wb") as f:
         f.write(names.FILE_HEAD + pack_list([nas]))
     desk, phone = Desk(t), Phone("NAS")
     desk.write("local.crt", local.pem)
+    desk.write("blocked.yml", json.dumps({**base_config(), "pki": {"blocklist": [nas.fingerprint.hex(), local.fingerprint.hex()]}}))
     os.mkdir(f"{desk.dir}/out")  # new certificates in the directory itself would count for the next one
-    for i, (name, number, c, full) in enumerate((("NAS", 30, nas, "nas.bok"), ("NAS", 5, None, ""), ("local.bok", 30, local, "local.bok"), ("local.bok", 21, None, ""), ("new.bok", 30, None, ""))):
-        r = desk.run(phone.request.text, "-name", name, "-check", phone.request.code, networks=f"10.20.30.{number}/24", out=f"out/{i}.reply")
-        t.need(r.returncode == 0, f"bok enroll {name}: {r.err!r}")
-        want = [warning(name, full, c, c.networks[0].split("/")[0])] if c else []
-        t.equal(re.findall(r"Warning: \S+ would be reached.*?is blocked\.", one_line(r.err)), want, f"bok enroll {name} at {number}")
+    for i, (name, number, c, full, *more) in enumerate((("NAS", 30, nas, "nas.bok"), ("NAS", 5, None, ""), ("local.bok", 30, local, "local.bok"), ("local.bok", 21, None, ""), ("new.bok", 30, None, ""),
+                                                       ("guest", 5, nas, "guest.bok"), ("NAS", 30, None, "", "-template", "blocked.yml"), ("local", 30, None, "", "-template", "blocked.yml"))):
+        what = f"bok enroll {name} at {number}{', blocked in the template' if more else ''}"
+        r = desk.run(phone.request.text, "-name", name, "-check", phone.request.code, *more, networks=f"10.20.30.{number}/24", out=f"out/{i}.reply")
+        t.need(r.returncode == 0, f"{what}: {r.err!r}")
+        judge_warnings(t, what, r.err, [(name, full, c)] if c else [])
         t.equal(phone.open(desk.read(f"out/{i}.reply")).cert.name, name, "the reply is made in any case")
     r = desk.run(phone.request.text, "-cert", "out/0.reply.crt", "-check", phone.request.code, networks=None, out="out/again.reply")
-    t.check(r.returncode == 0 and warning("NAS", "nas.bok", nas, "10.20.30.5") in one_line(r.err), f"also with -cert: {r.err!r}")
+    t.equal(r.returncode, 0, "also with -cert")
+    judge_warnings(t, "also with -cert", r.err, [("NAS", "nas.bok", nas)])
     desk.refused("existing errors come first", "duration: must be positive", phone.request.text, "-name", "nas.bok", "-check", phone.request.code, "-duration", "0s", networks="10.20.30.30/24")
+
+
+@test(secs=6, cost=2)
+def unreadable_names(t):
+    """If the stored names cannot be read, bok invite and bok enroll say so in one line with the reason, and go on. A missing file is no error"""
+    program(t)
+    sh("mount -t tmpfs tmpfs /var/lib && mkdir /var/lib/bok")
+    path, good = "/var/lib/bok/names", names.FILE_HEAD + pack_list([make("nas.bok", 5)])
+    office, desk, phone = Office(t, nodes=False), Desk(t), Phone("tablet.bok")
+    os.mkdir(f"{desk.dir}/out")
+    # Root of a namespace reads every file, unless it gives up its rights.
+    plain = ["setpriv", "--bounding-set", "-all", "--inh-caps", "-all"]
+
+    def content(raw):
+        def write():
+            with open(path, "wb") as f:
+                f.write(raw)
+        return write
+
+    def closed():
+        content(good)()
+        os.chmod(path, 0)
+    for what, prepare, count, reason in (("missing", lambda: None, 0, ""), ("good", content(good), 0, ""), ("damaged", content(b"hello"), 1, "."), ("cut off", content(good[:-5]), 1, "."),
+                                         ("not readable", closed, 1, "permission denied"), ("a directory", lambda: os.mkdir(path), 1, "."), ("a pipe", lambda: os.mkfifo(path), 1, "."), ("a link", lambda: os.symlink("/etc/passwd", path), 1, ".")):
+        if os.path.lexists(path):
+            os.rmdir(path) if os.path.isdir(path) and not os.path.islink(path) else os.unlink(path)
+        prepare()
+        w, = table(t, office.copy(f"office-{what.replace(' ', '-')}"), [(what, None, ["tablet.bok", "-networks", "10.20.30.30/24"], {"command": [*plain, t.bok, "invite"]})])
+        t.check(w.asked, f"bok invite, {what}: the question appears: {w.err!r}")
+        r = t.run(*plain, t.bok, *desk.arguments(phone.request.text, "-name", "tablet.bok", "-check", phone.request.code, networks="10.20.30.30/24", out=f"out/{what.replace(' ', '-')}.reply"), cwd=desk.dir, input=b"", start_new_session=True)
+        t.check(r.returncode == 0, f"bok enroll, {what}: {r.err!r}")
+        for program_, text in (("bok invite", w.plain.split("Type yes")[0]), ("bok enroll", r.err)):
+            found = [x for x in re.split("(?=Warning:)", one_line(text))[1:] if "compared" in x or path in x]
+            t.equal(len(found), count, f"{program_}, {what}: lines about names that could not be compared: {found}")
+            t.check(all(re.match(f"Warning: names could not be compared with {path}: .*{reason}", x) for x in found), f"{program_}, {what}: text and reason {reason!r}: {found}")
 
 
 @test(secs=2)
@@ -1467,7 +1845,7 @@ class Asking:
                 self.t.check(got.get(k) == want[k], f"{what}: {k}: expected {str(want[k])[:300]}, got {str(got.get(k))[:300]}")
         self.t.equal(sorted(got), sorted(want), f"{what}: fields")
         self.t.equal(len(got["hosts"]), len(want["hosts"]), f"{what}: number of entries")
-        for a, b in zip(got["hosts"], want["hosts"]):
+        for a, b in zip(in_order(got["hosts"]), in_order(want["hosts"])):
             self.t.equal(a, b, f"{what}: entry")
         return got
 
@@ -1559,6 +1937,10 @@ def hosts_calls(t):
     first = names.issue_v1(CA, "phone.bok", a.cert.public, a.cert.not_before, a.cert.not_after, a.cert.networks)
     both = json.dumps({"ca": pki["ca"], "cert": first.pem + pki["cert"]})
     t.equal(host.json("bok_names", a.config, both, None)["node"], node, "certificates of both versions")
+    # Clocks differ: a certificate counts from two minutes before its beginning.
+    ahead = [make(f"in{s}.bok", 60 + i, (s / DAY, 100)) for i, s in enumerate((60, 110, 140, 600))]
+    got = a.ask({"10.20.30.10": ahead}, "certificates that begin soon")
+    t.equal([e["names"] for e in got["hosts"]], [["printer.bok"], ["in110.bok"], ["in60.bok"]], "certificates that begin in 60, 110, 140 and 600 seconds")
     # Switched off, and calls without arguments.
     off = host.json("bok_names", json.dumps(put(config, "bok_names", {"enabled": False, "zone": "bok"})), a.pki, stored_text([("10.20.30.10", pack_list([c]))]))
     t.equal(off, {"node": node, "zones": ["bok"], "hosts": [], "lighthouses": [], "stored": None}, "switched off")

@@ -8,11 +8,13 @@ BOK_MODEL_FAULTS contains mistakes, separated by commas, that the tests must fin
 peer.py. The model is for the tests of names only: no roaming, no firewall, configurations in JSON.
 Everything that is not about names comes from the real library.
 """
+import faulthandler
 import fcntl
 import ipaddress
 import json
 import os
 import select
+import signal
 import socket
 import sys
 import threading
@@ -103,12 +105,13 @@ class Fetching:
     def __init__(self, node):
         self.node, self.states, self.replied, self.first = node, {}, {}, True
         self.version, self.changed, self.begun, self.asking = 0, 0, None, set()
+        self.pause, self.received = 30, 0
         self.lock = threading.Condition()
 
     def round(self):
         if self.begun is not None:
             self.first = False
-        self.begun = time.monotonic()
+        self.begun, self.received = time.monotonic(), 0
         for h in self.node.setup.hosts:
             if h not in self.asking:
                 self.asking.add(h)
@@ -122,7 +125,7 @@ class Fetching:
                 return None
             now = time.monotonic()
             due = missing or not self.replied or now - max(self.replied.values()) > 3600
-            if due and now - self.begun >= (5 if "impatient" in FAULTS else 30):
+            if due and now - self.begun >= (5 if "impatient" in FAULTS else self.pause):
                 self.round()
             return self.version if self.counted() and now < self.begun + 2 else None
 
@@ -147,7 +150,9 @@ class Fetching:
                 stop = time.monotonic() + pause
                 while time.monotonic() < stop and self.node.running and not step:
                     while inbox and not step:
-                        got = f.step(inbox.pop(0))
+                        raw = inbox.pop(0)
+                        got = f.step(raw)
+                        self.received += 0 if got == "ignored" else len(raw)
                         step = None if got == "ignored" else got
                         if step in ("more", "unchanged", "done"):
                             self.replied[host] = time.monotonic()
@@ -173,6 +178,9 @@ class Fetching:
                 self.node.to_app(b"\3" + bytes(4))
             self.states[host] = state
             self.asking.discard(host)
+            if not self.asking:
+                self.pause = 30 if self.replied or any(self.node.peer.of(h) for h in self.node.setup.hosts) else 8
+                self.pause = max(self.pause, min(300, 30 * -(-self.received // 16384)))
             self.lock.notify_all()
 
 
@@ -182,10 +190,11 @@ class Node:
     def __init__(self, setup, key, lists, tun, app, log, ended):
         self.log, self.ended = log, ended
         self.setup, self.lists, self.tun, self.app, self.running = setup, lists, tun, app, True
-        self.at_start = setup.check() if setup.enabled else None
+        self.at_start = self.device()
         self.lookups = app is not None and setup.enabled and bool(setup.servers)
         self.servers, self.inboxes, self.kept, self.waiting = setup.servers, {}, {}, 0
-        self.lock, self.writing = threading.RLock(), threading.Lock()
+        # lock comes before that of the rounds, and sending is the last one: nothing else is taken with it.
+        self.lock, self.writing, self.sending = threading.RLock(), threading.Lock(), threading.Lock()
 
         class Here:
             pass
@@ -193,7 +202,7 @@ class Node:
         lab.key, lab.inside = key, lambda place, func: func()
         self.peer = Peer(lab, setup.cert, enroll.from_pem(setup.pki["key"])[0][1], names=self.from_lighthouse, packet=self.from_vpn)
         self.make()
-        self.resolver = lookup.Resolver(lambda: self.table if self.setup.enabled else None, now=lambda: int(time.time()), dns=setup.dns, faults=FAULTS)
+        self.resolver = lookup.Resolver(lambda: self.table if self.setup.enabled else None, now=lambda: int(time.time()), dns=setup.dns, faults=FAULTS, start=setup.table({}) if setup.enabled else None)
         self.fetching = Fetching(self)
         for h in setup.hosts:
             threading.Thread(target=self.contact, args=(h,), daemon=True).start()
@@ -201,6 +210,11 @@ class Node:
             self.fetching.round()
         self.threads = [threading.Thread(target=self.read_tun, daemon=True)] + ([threading.Thread(target=self.read_app, daemon=True)] if app else [])
         [t.start() for t in self.threads]
+
+    def device(self):
+        """What belongs to the tun device, and to the rules for its packets."""
+        s = self.setup
+        return s.enabled and (s.settings.zone, s.servers, s.search, s.dns and s.dns.get("match_domains"))
 
     def make(self):
         self.table = self.setup.table(self.lists)
@@ -224,14 +238,15 @@ class Node:
             threading.Thread(target=later, daemon=True).start()
 
     def from_lighthouse(self, tunnel, message):
-        if tunnel.vpn in self.inboxes and "anybody" not in FAULTS:
-            self.inboxes[tunnel.vpn].append(message)
-        elif "anybody" in FAULTS:
-            [box.append(message) for box in self.inboxes.values()]
+        # One lighthouse can be asked at two addresses. The number shows to which request a reply belongs.
+        senders = {str(a) for a in names.addresses(tunnel.cert)}
+        for host, box in self.inboxes.items():
+            if host in senders or "anybody" in FAULTS:
+                box.append(message)
 
     def from_vpn(self, _, raw):
         p = lookup.parse_packet(raw)
-        if p.protocol == 17 and not self.setup.dns and p.src in self.servers and p.ports[0] == 53 and self.lookups and "forged" not in FAULTS:
+        if p.protocol == 17 and not self.resolver.dns and p.src in self.servers and p.ports[0] == 53 and self.lookups and "forged" not in FAULTS:
             return
         self.write(raw)
 
@@ -244,7 +259,8 @@ class Node:
                     pass
 
     def to_app(self, raw):
-        with self.lock:
+        """Called with the lock of the rounds for a new list, and with that of the node for a query."""
+        with self.sending:
             try:
                 self.app.send(raw)
                 return True
@@ -275,7 +291,7 @@ class Node:
                     return
                 if p.protocol == 17 and port == 53:
                     return self.query(p, raw)
-                if port == 853 or port == 53 and not self.setup.dns:
+                if port == 853 or port == 53 and not self.resolver.dns:
                     out = lookup.rejection(raw)
                     return self.write(out) if out and "853" not in FAULTS else None
         self.forward(p, raw)
@@ -388,7 +404,7 @@ class Phone(libhost.Host):
             except ValueError as e:
                 return {"code": "config", "error": f"config:1: {e}"}
             r["names"] = s.check() if s.enabled else None
-            r["warnings"] += s.warnings()
+            r["warnings"] += [w for w in s.warnings() if w not in r["warnings"]]  # a real library with names has them
             r["certificate"]["fingerprint"] = s.cert.fingerprint.hex()
         return r
 
@@ -443,13 +459,16 @@ class Phone(libhost.Host):
             return refuse(r["error"])
         copy = os.dup(log) if log >= 0 else os.open("/dev/null", os.O_WRONLY)
 
+        guard = threading.Lock()
+
         def write(level, text, **fields):
             nonlocal copy
-            if level is None:
-                os.close(copy)
-                copy = None
-            elif copy is not None:
-                os.write(copy, f'level={level} msg="{text}" subsystem=bok {" ".join(f"{k}={v}" for k, v in fields.items())}\n'.encode())
+            with guard:
+                if level is None:
+                    os.close(copy)
+                    copy = None
+                elif copy is not None:
+                    os.write(copy, f'level={level} msg="{text}" subsystem=bok {" ".join(f"{k}={v}" for k, v in fields.items())}\n'.encode())
         try:
             lists = {str(a): x for a, x in names.parse_text(stored).items()} if stored else {}
         except names.FormatError as e:
@@ -505,8 +524,7 @@ class Phone(libhost.Host):
             n.setup = Setup(config, pki)
             n.lists = {h: x for h, x in n.lists.items() if h in n.setup.hosts}
             n.make()
-            now = n.setup.check() if n.setup.enabled else None
-            self.restart = (now and {k: v for k, v in now.items() if k != "hosts"}) != (n.at_start and {k: v for k, v in n.at_start.items() if k != "hosts"})
+            self.restart = n.device() != n.at_start
         with n.fetching.lock:
             n.fetching.version += 1
             n.fetching.lock.notify_all()
@@ -528,4 +546,5 @@ class Phone(libhost.Host):
 
 
 if __name__ == "__main__":
+    faulthandler.register(signal.SIGUSR1, all_threads=True)  # for a test that hangs
     Phone(sys.argv[1], socket.socket(fileno=int(sys.argv[2]))).run()
