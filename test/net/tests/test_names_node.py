@@ -821,7 +821,7 @@ def only_old(t):
 
 @test(secs=80, cost=0, library=True)
 def rebind_forgives(t):
-    """bok_rebind sets back what was counted: after it, a lighthouse has two attempts again"""
+    """bok_rebind forgets what was counted: the next round comes at the end of the short pause, and a lighthouse has two attempts again"""
     p = prepare(t)
     b = p.beacons[0]
     b.old = True
@@ -830,7 +830,9 @@ def rebind_forgives(t):
     p.host.call("bok_rebind")
     time.sleep(max(0, p.started + 75 - time.time()))
     at = rounds(p, b)
-    t.check(len(at) == 3 and 58 < at[2] < 70, f"seconds of the rounds: {at}, expected one more about 60 seconds after the start")
+    # Rounds begin at 0, at 8, because it is also forgotten that a request went through a tunnel, and 30 later. Then two attempts
+    # were silent. If the first one still counted, there would be none at 38. The first request can be late with its tunnel.
+    t.check(len(at) == 3 and 7 < at[1] < 12 and 36 < at[2] < 42, f"seconds of the rounds: {at}, expected about 0, 8 and 38")
 
 
 @test(secs=45, cost=0, library=True)
