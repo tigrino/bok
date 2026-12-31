@@ -1,8 +1,7 @@
 # Bok implementation design
 
-Author: Albert 'Tigr' Zenkoff
-Status: Reviewed
-Date: 2026-12-30
+Author: Albert 'Tigr' Zenkoff Status: Reviewed, except for section 16, which is the design for
+version 1.2.0 Date: 2026-12-31
 
 This document fixes the implementation details that [ARCHITECTURE.md](ARCHITECTURE.md)
 leaves open. ARCHITECTURE.md is the source of truth for behaviour and reasons. "A 5.6"
@@ -1165,7 +1164,7 @@ A lighthouse has `lighthouse.am_lighthouse` true, a relay `relay.am_relay`. The
 true returns true.
 
 The warnings appear at the start, with `-test`, and after each successful reload. Those about names
-are in section 15.13.
+are in section 15.13. Version 1.2.0 adds one about the size of the own certificate, section 16.5.
 
 Without the attribute, as in Nebula's own command: `Failed to start`, `Error while running`,
 `Stopped because of a fatal error`, `Failed to notify systemd`,
@@ -1416,6 +1415,8 @@ for future versions, so the experiment must be repeated when Nebula is upgraded.
  }
  
 ```
+
+Version 1.2.0 adds the size of the first packets and a warning in `bok-cert sign`, section 16.6.
 
 When Nebula is upgraded, also check that `Shutdown` is still the only method that Nebula
 looks for on a socket by type assertion, that tunnel data is still not read after it
@@ -1808,6 +1809,7 @@ Library, by the points of the request from the app:
 | 7.2 | enrolment | 13 |
 | 7.3 | invitations | 14 |
 | 7.5 | names of hosts | 15 |
+| 7.6 | groups for display, large certificates | 16 |
 
 Enrolment, by the points of the request from the app:
 
@@ -2052,6 +2054,7 @@ otherwise:
 - `dns` is `null` if the section is missing or `dns.enabled` is not true. The lists have the
   meaning of Nebula's options, including the default of `match_domains`.
 - `names` and `fingerprint` are described in section 15.11.
+- From version 1.2.0 on, `certificate` also has `groups` and `groups_cut`, section 16.2.
 - `warnings` contains those of sections 5.7, 12.7 and 15.13 as texts.
 
 | `code` | Error |
@@ -2782,7 +2785,9 @@ it to the user by telephone or in person, never send it in a message.
   it, a name with the right length could look like another line of the summary. If the window is
   too low for the summary and the question, a text in front of the question says so:
   `The window has 24 lines, but this needs 31. Scroll up and read all of it.`
-- Warnings of the check of the template appear before the question as `Warning: TEXT`.
+- Warnings of the check of the template appear before the question as `Warning: TEXT`. From version
+  1.2.0 on, there are two more: for a phone without groups although others have some (section 16.3),
+  and for a certificate that is too large (section 16.5).
 - The fingerprint is printed completely. With `-cert`, the lines about the certificate are
   missing.
 - The expected code is never printed, not even after a wrong answer. Otherwise it would be
@@ -3251,6 +3256,8 @@ Reached:   10.20.30.1 at 203.0.113.10:23817
   and a line without a label below it the one with the latest `NotBefore`.
 - If a renewed certificate has unsafe networks, there is a warning: `the earlier certificate has
   unsafe networks, the new one has none`.
+- From version 1.2.0 on, `Groups:    none` is followed by a warning if other phones have groups,
+  section 16.3.
 - `Reached:` has one line for each lighthouse with its addresses in `static_host_map`.
 - If all of these are private, link-local or loopback addresses, there is a warning: `the
   lighthouses only have private addresses, the phone cannot connect from the Internet`.
@@ -4448,6 +4455,7 @@ The field `certificate` of `bok_check` also gets `fingerprint`, in the form of `
   `lighthouse.hosts`. `state` is that of the last attempt: `asking`, `current`, `silent`, `failed`,
   or `none` without one. `certificates` is the number in its list, 0 without a list.
 - `problem` has the values of section 15.5 or null. Unknown values are possible later.
+- From version 1.2.0 on, each entry also has `groups` and `groups_cut`, section 16.2.
 - `stored` is the text for the next start.
 
 | Call | Result |
@@ -4772,3 +4780,449 @@ this step.
 - `Fetch`, the rounds, `resolver`
 - `bok_start_names`, `bok_names` with NULL, `names` in `bok_status`, `restart_required`
 - `"names": 1` in `bok_version`, which says that all of it is there
+
+## 16. Groups and large certificates
+
+Design for version 1.2.0, not implemented yet. The reasons are in A 7.6. Two functions: programs
+show the groups of a certificate, and warn about a certificate that is too large for some networks.
+No format on the wire and none of the files change, and nothing that works with 1.1.0 is refused.
+
+### 16.1 Groups for display
+
+The groups of a certificate come from whoever has signed it, and those of other nodes through a
+lighthouse. For display, `node.DisplayGroups` turns them into a list that is safe to show:
+
+```go
+// DisplayGroups returns the groups of a certificate for display. cut is false only if shown contains
+// exactly the texts of the certificate. nil becomes an empty list.
+func DisplayGroups(groups []string) (shown []string, cut bool)
+```
+
+1. Only the first 256 groups count, in the order of the certificate. Equal ones stay.
+2. Each one passes `Clean` (section 4.4), which hides secrets, and then `DisplayName` (section
+   13.6). So control characters, line breaks, tabs, invisible characters, invalid UTF-8, a space at
+   the beginning or end and a combining mark at the beginning become U+FFFD, and the text ends after
+   64 characters (code points). Nothing is appended to a text that was cut.
+3. `cut` is true if a group was left out, or if one of the shown texts differs from the one in the
+   certificate, whatever the reason: shortened, a character replaced, a secret hidden.
+
+| In the certificate | Shown | `cut` |
+|---|---|---|
+| no groups | `[]` | false |
+| `phones`, `family` | `phones`, `family` | false |
+| 64 times `ä` | the same | false |
+| 65 times `ä` | 64 times `ä` | true |
+| `a`, line break, `b` | `a`, U+FFFD, `b` | true |
+| `x` and a space | `x`, U+FFFD | true |
+| a network key in the form `bok1:...` | `bok1:(hidden)` | true |
+| U+FFFD itself | the same | false |
+| 256 groups | all | false |
+| 257 groups | the first 256 | true |
+
+- **One field for all reasons,** because an app needs only one sentence for it: what you see is not
+  exactly what is in the certificate. A replaced character counts, since two different groups can
+  look the same after it, as after a cut.
+- **256 and not 100,** because the number that a network can use depends on the length of the names.
+  With the shortest possible different names, 232 groups fit into packets of 1232 bytes (section
+  16.9). So nothing is ever left out in a network without the warning of section 16.4.
+- **The result is limited** without a limit of its own: a list has at most 128 KiB of certificates.
+  A character of a group becomes at most 6 bytes of JSON, for example `<`. All groups of a full list
+  then have at most about 713 KiB (calculated), with ordinary names about as much as the
+  certificates.
+- **For display only.** Firewall, signing and comparisons use the certificate itself. The result of
+  this function must not get there.
+
+### 16.2 Fields
+
+Both fields are new and always present. `BOK_INTERFACE` stays 1. `bok_version` gets no field,
+because callers see from the presence of `groups` whether the library knows it. If it is missing,
+the groups are not known.
+
+**bok_check:** `groups` and `groups_cut` in `certificate`, behind `fingerprint`. They belong to the
+certificate that the object describes, so with certificates of both versions to that of version 2.
+
+```json
+"certificate": {"name": "phone", "not_before": "2026-12-01T00:00:00Z", "not_after": "2027-12-01T00:00:00Z", "fingerprint": "77aa...", "groups": ["phones"], "groups_cut": false}
+```
+
+`groups` is `[]` for a certificate without groups, never null.
+
+**bok_names:** `groups` and `groups_cut` in each entry of `hosts`, behind `fingerprint`.
+
+| Entry | `groups` | `groups_cut` |
+|---|---|---|
+| fixed name, without a certificate | null | null |
+| certificate without groups | `[]` | false |
+| every other one, also with a `problem` | the list | true or false |
+
+An entry always describes exactly one certificate, that of its `fingerprint`, and shows the groups
+of this one. If a host has several certificates, section 15.5 decides which of them have an entry.
+Groups of several certificates are never put together, because a node never has the rights of two
+certificates at the same time.
+
+`bok ctl bok-names -json` has the same entries and so gets both fields. Its text form stays as it
+is: it is made to find problems with names, and groups would make the lines too long.
+
+**Before joining.** The app has to call `bok_check` with the opened reply or invitation before it
+stores it (sections 13.9 and 14.5). This shows the groups that the device gets, so `bok_enroll_open`
+and `bok_invite_open` need no field of their own.
+
+### 16.3 A phone without groups
+
+`bok invite` and `bok enroll` print a line `Groups:    none`, which is easy to overlook. In addition
+there is a warning if both are true:
+
+1. The new certificate has no groups, with `-cert` the existing one.
+2. At least one certificate in the directory `phones` has groups and is valid now for a CA of
+   `-ca-crt`, by `VerifyCertificate` with the current time and with `pki.blocklist` of the template.
+   Certificates of CAs do not count. One with the same name does, since an empty `-groups` in a
+   renewal takes the groups away.
+
+```
+Warning: no groups, although certificates in phones have some: "family", "phones". Firewall rules for groups do not let this phone in. Use -groups to set them.
+```
+
+- With `-cert`, the last sentence is `Sign a new certificate with -groups to set them.`
+- The groups are the different ones of all certificates from point 2, after `DisplayGroups`, in
+  quotes by `strconv.QuoteToASCII`, sorted by their bytes and separated by a comma and a space.
+  There are at most five. If there are more, ` and N more` follows, for example `"a", "b", "c", "d",
+  "e" and 3 more`.
+- It is the last warning, directly before the question. The line `Groups:` stays.
+- Without the directory `phones` there is no warning. Nodes in the current directory do not count,
+  because groups for computers say nothing about phones.
+- Files that cannot be used are treated as before: an error in `bok invite`, a warning in `bok
+  enroll`.
+
+### 16.4 Size of the first packets
+
+A connection begins with two messages, and each contains the whole certificate of its sender. The
+second one is always the longer one, and it is longest on the way through a relay. S is the length
+of this datagram:
+
+```
+H = length of the certificate as it is sent, without its public key (MarshalForHandshakes)
+K = length of a public key: 32 with Curve25519, 65 with P256
+v(x) = bytes of the number x as a varint of Protocol Buffers: 1 below 128, 2 below 16384, 3 below 2097152
+
+D1 = 1 + v(H) + H + 6 + 10 + 2           content of message 1: certificate, index, time, version
+D2 = D1 + 6                              message 2 has a second index
+P  = 1 + v(D) + D
+M1 = 16 + 2 K + P1                       header, two public keys, content
+M2 = 16 + 2 K + 16 + P2 + 16             two tags more
+direct = M + 52                          the envelope, section 2.4
+relayed = M + 32 + 52                    header and tag of the relay
+S = M2 + 84
+```
+
+For H from 128 to 16356 this is `S = H + 226` with Curve25519 and `S = H + 292` with P256. Padding
+does not count, because it never makes a datagram longer than `max_datagram` (section 2.6).
+
+H depends on the version. Version 1: the length of the message in Protocol Buffers without the field
+`publicKey`. Version 2: the length of the sequence without the elements for curve and public key. In
+both cases the lengths of the parts around it are those of the shorter content.
+
+**S is the upper limit.** An index is a random number and usually has 5 bytes, so a packet can be 1
+byte shorter for each index, rarely more. If S is just above a limit, a connection can therefore
+succeed sometimes.
+
+**Why this packet.** Every node can be reached through a relay, and nobody knows beforehand who
+begins. The size does not depend on the certificate of the other end.
+
+**Limits**
+
+| S | What happens |
+|---|---|
+| up to 1232 | fits through every line on which IPv6 works, as all packets of Bok with the default `max_datagram`. No warning |
+| above 1232 | some lines do not take it in one piece |
+| above 1452 | IPv6 divides it into fragments on an ordinary line of 1500 bytes, IPv4 above 1472. If fragments are dropped, the two nodes never connect |
+| above 9001 | does not fit into the buffer of the receiver with default settings, nor into that of a relay. The nodes never connect. With UDP offloads at all nodes they do, but not through a relay |
+
+A certificate of more than 4096 bytes is also missing in the list of names (section 15.3), with an
+entry in the log of the lighthouse. That is far above the first two limits, so the warning does not
+mention it.
+
+The limits are constants. A higher `max_datagram` does not move the first one, because it says what
+an administrator expects of his own lines, not of those that a phone uses.
+
+### 16.5 The warning
+
+One of three texts, in one line. NAME is the name by `strconv.QuoteToASCII`, G the number of groups,
+N that of networks and unsafe networks together. There is no form for the singular.
+
+```
+the certificate "NAME" is large (groups: G, networks: N). The first packets of a connection have up to S bytes. Some lines take only 1232, and there this node may not connect. Use fewer or shorter groups, or fewer networks.
+the certificate "NAME" is large (groups: G, networks: N). The first packets of a connection have up to S bytes. Above 1452 they can be sent in pieces, and where these are dropped, this node never connects. Use fewer or shorter groups, or fewer networks.
+the certificate "NAME" is large (groups: G, networks: N). The first packets of a connection have up to S bytes. Nodes with default settings receive at most 9001, so this node cannot connect to them. Use fewer or shorter groups, or fewer networks.
+```
+
+The first one stands for 1233 to 1452, the second for 1453 to 9001, the third above. It is only a
+warning everywhere: the node starts, the certificate is signed, and exit codes stay.
+
+| Place | Form |
+|---|---|
+| `bok`, at the start, with `-test` and after each successful reload | warning in the log, with those of section 5.7 and behind them |
+| `bok_check` | in `warnings`, in the same place |
+| `bok_start`, `bok_start_names`, `bok_reload` | in the log of the library |
+| `bok enroll`, `bok invite` | `Warning: TEXT` before the question, because the check of the template uses a certificate with the same content (section 13.7) |
+| `bok-cert sign` | `Warning: TEXT` on stderr, section 16.6 |
+
+**The own certificate of a node** is `pki.cert` of the settings that apply from now on, in a reload
+the new ones. It is a PEM text if it contains `-----BEGIN`, otherwise a file, as in Nebula.
+
+- If there are several certificates, there is one warning, for the one with the greatest S. On
+  equality it is the first.
+- The file is read once more, before Nebula does it. **Only a regular file is read,** at most 1 MiB:
+  from a pipe, such as `/dev/fd/63`, Nebula would get nothing afterwards, and the node would no
+  longer start. Then there is no warning.
+- Every error is ignored here, since Nebula reports it itself.
+- `MarshalForHandshakes` changes a certificate of version 1 for a moment. So the function works on a
+  certificate of its own that was read for this purpose, never on one that Nebula uses.
+
+### 16.6 bok-cert sign
+
+`bok-cert` is Nebula's `nebula-cert`. The patch gets two new files and four lines in an existing
+one. Section 6.1 contains them once they are implemented.
+
+`handshake/bok.go`, used by program, library and `bok-cert`, so that there is one calculation and
+one text:
+
+```go
+package handshake
+
+import (
+	"fmt"
+	"math"
+	"strconv"
+
+	"github.com/slackhq/nebula/cert"
+	"github.com/slackhq/nebula/header"
+)
+
+const (
+	tagLen  = 16
+	sealLen = 52 // the envelope of Bok
+
+	everywhereLen = 1232 // fits through every line on which IPv6 works
+	piecesLen     = 1452 // an ordinary line of 1500 bytes without the headers of IPv6 and UDP
+	receiveLen    = 9001 // udp.MTU
+)
+
+// DatagramLen returns the length of the longest datagram that contains the certificate: the second
+// message of a handshake, on its way through a relay. Nobody else may use the certificate meanwhile.
+func DatagramLen(c cert.Certificate) (int, error) {
+	b, err := c.MarshalForHandshakes()
+	if err != nil {
+		return 0, err
+	}
+	payload := MarshalPayload(nil, Payload{
+		Cert:           b,
+		InitiatorIndex: math.MaxUint32,
+		ResponderIndex: math.MaxUint32,
+		Time:           math.MaxInt64,
+		CertVersion:    uint32(c.Version()),
+	})
+	message := header.Len + 2*len(c.PublicKey()) + tagLen + len(payload) + tagLen
+	return header.Len + message + tagLen + sealLen, nil
+}
+
+// SizeWarning returns a warning if the certificate makes the first packets of a connection too long
+// for some networks, otherwise "".
+func SizeWarning(c cert.Certificate) string {
+	n, err := DatagramLen(c)
+	if err != nil || n <= everywhereLen {
+		return ""
+	}
+	effect := fmt.Sprintf("Some lines take only %d, and there this node may not connect.", everywhereLen)
+	if n > piecesLen {
+		effect = fmt.Sprintf("Above %d they can be sent in pieces, and where these are dropped, this node never connects.", piecesLen)
+	}
+	if n > receiveLen {
+		effect = fmt.Sprintf("Nodes with default settings receive at most %d, so this node cannot connect to them.", receiveLen)
+	}
+	return fmt.Sprintf("the certificate %s is large (groups: %d, networks: %d). The first packets of a connection have up to %d bytes. %s "+
+		"Use fewer or shorter groups, or fewer networks.",
+		strconv.QuoteToASCII(c.Name()), len(c.Groups()), len(c.Networks())+len(c.UnsafeNetworks()), n, effect)
+}
+```
+
+`cmd/nebula-cert/bok.go`:
+
+```go
+package main
+
+import (
+	"fmt"
+	"io"
+
+	"github.com/slackhq/nebula/cert"
+	"github.com/slackhq/nebula/handshake"
+)
+
+// checkSize warns about a new certificate that is too large for some networks. It returns an error
+// for one that nobody can read, so that it is not written.
+func checkSize(crts []cert.Certificate, errOut io.Writer) error {
+	for _, c := range crts {
+		b, err := c.MarshalPEM()
+		if err != nil {
+			return fmt.Errorf("error while marshalling certificate: %s", err)
+		}
+		if _, _, err := cert.UnmarshalCertificateFromPEM(b); err != nil {
+			return fmt.Errorf("refusing to write a certificate that nobody can read, it is too large")
+		}
+		if warning := handshake.SizeWarning(c); warning != "" {
+			fmt.Fprintln(errOut, "Warning:", warning)
+		}
+	}
+	return nil
+}
+```
+
+`cmd/nebula-cert/sign.go`, behind the signature and before the first file is written:
+
+```diff
+@@ -383,6 +383,10 @@
+ 		return fmt.Errorf("invalid version: %d", version)
+ 	}
+ 
++	if err := checkSize(crts, errOut); err != nil {
++		return err
++	}
++
+ 	if !isP11 && *sf.inPubPath == "" {
+```
+
+- The content of the message comes from `MarshalPayload`, so the calculation follows Nebula if a
+  later version adds a field. The number of keys and tags follows from the Noise pattern IX.
+- A unit test of Bok makes both messages with `handshake.Machine` and compares `DatagramLen` with
+  the longer one plus the relay and `codec.Overhead`. Another one checks the third text at `udp.MTU`
+  and one byte more. So changes of Nebula are noticed when it is upgraded.
+- With `-out-crt -`, stdout contains only the certificate, as before.
+- `ca`, `print` and `verify` do not warn. The certificate of a CA is not part of a handshake.
+
+**Refused: a certificate that nobody can read.** Nebula signs certificates of version 2 with more
+than 65536 bytes, but neither `bok-cert` nor a node can read them again, and the exit code is 0. In
+1.2.0 the command ends with exit code 1 and writes neither certificate nor key:
+
+```
+Error: refusing to write a certificate that nobody can read, it is too large
+```
+
+The condition is that it cannot be read back, not a number: certificates of version 1 of this size
+can be read, so they are written, with the warning.
+
+### 16.7 Packages and documents
+
+| Place | Change |
+|---|---|
+| `patches/` | section 16.6. Sections 6.1, A 7: two new files, one more changed one |
+| `internal/node` | `DisplayGroups`, imports `enroll` in addition. `NameEntry` gets the fields. `Warnings` calls `handshake.SizeWarning` for the own certificate |
+| `internal/names` | `Entry` gets `Groups []string`, unchanged from the certificate |
+| `internal/libbok` | the fields in `bok_check` |
+| `cmd/bok` | the warning of section 16.3 |
+| `README.md` | about how many groups are possible, and what the warning means |
+| bok(1) | both warnings, the fields of `bok-names -json` |
+| `debian/changelog` | version 1.2.0 |
+
+`bok.h` does not change, except for the sentence about unknown fields if one is missing there.
+
+### 16.8 Required tests
+
+Without a network:
+
+- `groups` and `groups_cut` of `bok_check` for each row of the table in section 16.1, and with
+  certificates of both versions with different groups.
+- `bok_names` with arguments and with NULL: a fixed name, a certificate without groups, with groups,
+  an expired one, an ambiguous one, and a renewal with other groups, which shows only the new ones.
+  The same entries in `bok ctl bok-names -json`. The text form is that of 1.1.0.
+- A full list in which each certificate has as many groups of `<` as possible: the result is
+  complete JSON of less than 1 MiB.
+- Groups with secrets, escape sequences and texts from right to left: none of them appears unchanged
+  in a result or on a terminal, and a firewall rule with the exact original group still works.
+- S for each row of the first table in section 16.9, with certificates made by `bok-cert sign`. The
+  calculation of the tests is written from section 16.4.
+- The three texts at 1232, 1233, 1452, 1453, 9001 and 9002 bytes, in `bok-cert sign`, `bok -test`,
+  the log of a node after start and reload, `bok_check`, `bok invite` and `bok enroll`, also with
+  `-cert`. Exit codes and files are those of 1.1.0. A group of suitable length sets the last bytes.
+- The same with one group of 900 characters, and with one group and 60 networks.
+- `bok-cert sign` above 65536 bytes: version 2 ends with 1 and writes no file, version 1 writes
+  both. Also with `-out-crt -`, and with `-in-pub`.
+- `pki.cert` as a file, as PEM text, with certificates of both versions, missing, damaged, and as a
+  named pipe: the node behaves as with 1.1.0, and with the pipe it starts.
+- A reload with a larger certificate warns, one with a smaller one no longer does.
+- A phone without groups: every condition of section 16.3 alone, with the certificates in `phones`
+  expired, not valid yet, blocked, of another CA, without groups. Five and six different groups. A
+  renewal with an empty `-groups`. `-cert`. Without `phones`.
+- Without groups in the network and with small certificates, the output of `bok invite`, `bok
+  enroll`, `bok-cert sign` and `bok -test` is that of 1.1.0, byte by byte.
+
+In isolated networks:
+
+- The lengths of both messages in the capture are those of section 16.4, for both curves, both
+  versions, direct and relayed. A difference of 1 byte for each index is allowed, not a longer
+  packet.
+- A certificate with S of 1472 bytes connects over IPv4 although fragments are dropped, one with
+  1473 does not. With IPv6 these are 1452 and 1453. With S of 9001 bytes nodes connect, with 9003
+  they do not.
+- Nodes with 1.0.0 and 1.1.0 and a certificate with 70 groups connect with 1.2.0 in both directions.
+- `make test-nebula` with the new patch.
+
+### 16.9 Experiments
+
+Real nodes of version 1.1.0 in isolated networks, 100 runs. The packets were opened with the network
+key, so the padding is not part of the lengths.
+
+**Calculated and measured.** Both ends have certificates with the same content. The table shows the
+longest datagram, calculated / measured. "60 groups" have 10 characters each, "long" are 4 groups
+with 200 characters, "networks" are 21 networks and 2 unsafe ones with version 2, and 3 unsafe ones
+with version 1.
+
+| Curve | Version | Content | H | Message 1, direct | Message 2, direct | Message 2, relayed = S |
+|---|---|---|---|---|---|---|
+| 25519 | 1 | no groups | 136 | 292 / 292 | 330 / 330 | 362 / 361 |
+| 25519 | 1 | 60 groups | 857 | 1013 / 1013 | 1051 / 1051 | 1083 / 1083 |
+| 25519 | 1 | 95 groups | 1277 | 1433 / 1433 | 1471 / 1471 | 1503 / 1503 |
+| 25519 | 1 | 650 groups | 7937 | 8093 / 8093 | 8131 / 8130 | 8163 / 8163 |
+| 25519 | 1 | long | 949 | 1105 / 1105 | 1143 / 1143 | 1175 / 1175 |
+| 25519 | 1 | networks | 229 | 385 / 385 | 423 / 423 | 455 / 455 |
+| 25519 | 2 | no groups | 137 | 293 / 293 | 331 / 331 | 363 / 363 |
+| 25519 | 2 | 60 groups | 864 | 1020 / 1020 | 1058 / 1058 | 1090 / 1090 |
+| 25519 | 2 | 95 groups | 1284 | 1440 / 1440 | 1478 / 1478 | 1510 / 1510 |
+| 25519 | 2 | 650 groups | 7944 | 8100 / 8100 | 8138 / 8138 | 8170 / 8170 |
+| 25519 | 2 | long | 956 | 1112 / 1112 | 1150 / 1149 | 1182 / 1182 |
+| 25519 | 2 | networks | 600 | 756 / 756 | 794 / 793 | 826 / 826 |
+| P256 | 1 | 60 groups | 867 | 1089 / 1089 | 1126 / 1126 | 1159 / 1159 |
+| P256 | 1 | 95 groups | 1286 | 1509 / 1508 | 1547 / 1546 | 1578 / 1578 |
+| P256 | 2 | 60 groups | 870 | 1093 / 1092 | 1131 / 1131 | 1163 / 1162 |
+| P256 | 2 | 95 groups | 1290 | 1513 / 1513 | 1551 / 1551 | 1583 / 1582 |
+| P256 | 2 | 650 groups | 7950 | 8173 / 8173 | 8211 / 8211 | 8242 / 8242 |
+
+A signature with P256 usually has 70 to 72 bytes and is another one each time, so H differs by up to
+2 between the two ends and between runs. In all runs together there were 400 pairs of values: 376
+equal, 24 with 1 byte less than calculated, none with more.
+
+**Limits**
+
+| Question | Result |
+|---|---|
+| Fragments dropped, IPv4 | 1472 bytes connect, 1473 never, direct and relayed |
+| Fragments dropped, IPv6 | 1452 bytes connect, 1453 never, direct and relayed |
+| Receive buffer | 9001 bytes connect, 9003 never, direct and relayed. With 9002, 2 of 9 direct runs connected. In the one whose packets were listed, both had one byte less, because of an index |
+| `listen.udp_offloads` and `tun.use_offloads` at all nodes | direct, 9100 and 12000 bytes connect. Relayed they never do |
+| Certificate of version 2 with 66173 bytes | is signed with exit code 0, and cannot be read: `bad wire format`. One of version 1 with 96164 bytes can be read |
+| Tests of Nebula for `handshake` and for `sign` with the additions of section 16.6 | pass |
+
+**How many groups.** The greatest number whose S is not above the limit, calculated with
+certificates made by `bok-cert`, for a name of 12 characters and one network:
+
+| Groups | 25519: 1232 | 1452 | 9001 | P256: 1232 | 1452 | 9001 |
+|---|---|---|---|---|---|---|
+| 5 characters | 122 | 154 | 1232 | 112 | 143 | 1222 |
+| 10 characters | 71 | 89 | 719 | 65 | 83 | 713 |
+| 20 characters | 39 | 49 | 392 | 35 | 45 | 388 |
+| shortest different ones | 230 | 285 | 1937 | 212 | 267 | 1923 |
+
+These are for version 2. Version 1 allows up to 2 more. The shortest different ones are the 62
+letters and digits, then names of 2 and 3 characters.
+
+Not tested: real lines with less than 1500 bytes, such as mobile networks and PPPoE, and whether and
+where fragments are dropped in practice.

@@ -533,8 +533,9 @@ wherever it works today. The largest relayed packet is 1364 bytes, which with
 IPv6 and UDP headers exceeds a 1400-byte path. This is existing Nebula behaviour.
 The documentation should recommend a lower `tun.mtu` for such paths.
 
-Sealed packets are 52 bytes larger than the original. Handshakes with very large
-certificates may exceed the path MTU and be fragmented, as in plain Nebula.
+Sealed packets are 52 bytes larger than the original. Handshakes with very large certificates may
+exceed the path MTU and be fragmented, as in plain Nebula. Section 7.6 has the numbers and a
+warning.
 
 ## 6. Implementation notes
 
@@ -612,6 +613,9 @@ without it are not exported. Bok therefore carries one patch:
 | `udp/wrap.go` | New file with the `WrapListener` hook and `Unwrap` |
 | `remote_list.go` | Keep at most 8 addresses from a DNS reply for a name in `static_host_map` |
 
+Version 1.2.0 adds `handshake/bok.go`, `cmd/nebula-cert/bok.go` and four lines in
+`cmd/nebula-cert/sign.go` (section 7.6).
+
 The change for the statistics is mandatory on Linux. `NewUDPStatsEmitter` contains an unchecked
 type assertion to the concrete socket type and panics at startup if it receives a
 wrapper.
@@ -659,7 +663,8 @@ Nebula security fix, since users cannot update the module on their own.
   `/run/bok/ctl.sock` instead of Nebula's path, so that `bok ctl` cannot reach a Nebula
   on the same host. The default must be set again on each reload, because Nebula
   replaces the settings.
-- Certificates are made with `nebula-cert`, built unchanged from the same module.
+- Certificates are made with `nebula-cert`, built from the same module. It is unchanged until
+  version 1.1.0, and warns about large certificates from 1.2.0 on.
 - The systemd notification code is part of Nebula's own command and has to be
   written again, a few lines.
 - The Linux socket has a `Shutdown` method that Nebula finds by type assertion.
@@ -1221,6 +1226,50 @@ possible without a change of the format:
 - random times for the repetitions and the rounds
 - continuing a transfer that broke off instead of beginning again
 
+### 7.6 Groups and large certificates
+
+Design for version 1.2.0, approved by the owner on 2026-12-31. Formats, texts and tests are in
+[DESIGN.md](DESIGN.md) section 16.
+
+**Groups are visible.** Firewall rules let nodes in by the groups in their certificates. If an
+administrator forgets them for a phone, it connects, some computers do not answer, and nobody sees
+why. So the library reports the groups of the own certificate and those of the hosts in the list,
+and `bok invite` and `bok enroll` warn if a phone gets none although others have some.
+
+- The groups of others are foreign text. They are cleaned like names and limited to 64 characters
+  each and 256 for each certificate. This never touches the firewall.
+- A field of its own says that the list is not exactly that of the certificate. A sign inside a text
+  could be part of a real group, and two long groups with the same beginning would look the same.
+- Nothing new becomes visible: every member of the network can read the certificates of all nodes
+  already (section 7.5).
+
+**Large certificates.** Each handshake contains the whole certificate, and every group makes it
+longer. From about 70 groups with 10 characters, the first packets have more than 1232 bytes, and
+from about 90 they are divided into fragments. Where a network drops those, two nodes never connect,
+without a word about the reason. This is the same in plain Nebula, where the packets are 52 bytes
+shorter. Now the program that signs warns, and so does the node itself.
+
+- **The size counts, not the number of groups.** Few long names or many networks have the same
+  effect. The size can be calculated exactly from the certificate. The formula was compared with 400
+  values from real nodes.
+- **A warning only.** A network with large certificates can work well for years, and nothing that
+  works today may stop. The one exception never worked: `bok-cert` could write a certificate that
+  nobody can read.
+
+| Rejected | Reason |
+|---|---|
+| Limit on the number of groups | 230 short ones are harmless, 35 long ones are not |
+| Refusing large certificates | They work wherever fragments arrive |
+| Dividing handshakes in Bok | A new format on the wire, and old nodes could not connect |
+| Program of our own around `bok-cert` | It would have to understand all flags of `sign` to find the certificate, also on stdout, and there would be two programs |
+| Copy of `sign.go` in this repository | About 500 lines that have to be compared with each version of Nebula |
+| Warning only at the start of a node | Too late: the certificate is on the computer by then, and the person who can change it is another one |
+| Calculation in an internal package of Bok | `bok-cert` cannot import it, so there would be two calculations and two texts |
+| Real groups in one field, cleaned ones in another | Everybody would show the wrong one some day |
+
+The addition to the patch consists of two new files, which cannot collide with changes of Nebula,
+and of four lines in `sign.go`.
+
 ## 8. Repository, build and packages
 
 ```
@@ -1462,6 +1511,7 @@ The permanent test suite must contain at least:
    real camera is next.
 8. **Automatic renewal** of certificates, required, not designed yet (section 7.4).
 9. **Names of hosts** on phones, version 1.1.0 (section 7.5).
+10. **Groups and large certificates**, version 1.2.0, designed (section 7.6).
 
 Nebula's in-memory test network parses packet headers in transit, so it can only run
 with a hook that returns the sockets unchanged.
@@ -1524,6 +1574,8 @@ Taken on 2026-12-29, unless another date is given:
     Confirmed by the owner on 2026-12-30.
 28. **Version 1.1.0 provides names on phones only.** Computers with Linux keep the names in
     `/etc/hosts`. Decided by the owner on 2026-12-30.
+29. **Version 1.2.0 shows groups and warns about large certificates** (section 7.6). Approved by the
+    owner on 2026-12-31.
 
 ## 12. Remaining exposure
 
