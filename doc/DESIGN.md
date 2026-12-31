@@ -4160,11 +4160,11 @@ pause since the beginning of the last round is over:
 **An old lighthouse** is one of version 1.0.0. The node takes a lighthouse for old after two
 attempts in a row in which it was silent until the end although a request was sent while there was a
 tunnel to it, if it has sent no accepted reply since the start. Every other end of an attempt, a
-reply, `bok_rebind`, a new start and a reload in which the address was missing set the count back.
-If the end of an attempt is noticed more than 2 seconds late, the phone has slept, and nothing
-follows from the silence. The goroutine looks for the tunnel directly before it sends, without its
-lock. This is only a guess: on a bad network, a newer lighthouse can look the same, so the search
-never ends.
+reply, `bok_rebind`, a new start, a reload in which the address was missing and switching the names
+off and on set the count back. If the end of an attempt is noticed more than 2 seconds late, the
+phone has slept, and nothing follows from the silence. The goroutine looks for the tunnel directly
+before it sends, without its lock. This is only a guess: on a bad network, a newer lighthouse can
+look the same, so the search never ends.
 
 **The pause** is 30 seconds if one of the present lighthouses has answered since the start, or if a
 request of its last attempt was sent through a tunnel. Otherwise it is 8 seconds: no request has got
@@ -4181,13 +4181,18 @@ count, also if they gave no usable list. Otherwise a hostile lighthouse could ke
 with a different list, or a broken one, in every round, and any website can cause rounds with names
 that do not exist. An unchanged list takes one reply, so 30 seconds stay.
 
+If an attempt with more than 16 KiB gives no list, this pause doubles with each further one, up to 6
+hours. Otherwise a phone that nobody uses would fetch data every 10 minutes from a lighthouse that
+never sends a complete list, or on a line that is too slow for the list. A complete or unchanged
+list, `bok_rebind` and a new start end this.
+
 **Rounds without a cause** make sure that a phone without lookups gets its list, too. They begin
 
 - 8 seconds, 30 seconds, 2 minutes and then every 10 minutes after the beginning of the round
   before, as long as no list has arrived since the start from one of the present lighthouses and one
-  of them is not old. The same applies to a lighthouse that a reload has added until its list has
-  arrived or it is old, also if there is a list of another one,
-- every 10 minutes if no list has arrived and all are old,
+  of them is not old. The same applies to a lighthouse that a reload has added while the names were
+  on, until its list has arrived, also if there is a list of another one,
+- every 10 minutes if all lighthouses whose lists are missing are old,
 - once after `bok_rebind`, if no list has arrived, if that of a lighthouse is missing that a reload
   has added, or if the last one is older than 1 hour. After that, the times start again with 8
   seconds. `bok_rebind` forgets for all lighthouses that they are old, and that requests were sent
@@ -4195,8 +4200,8 @@ that do not exist. An unchanged list takes one reply, so 30 seconds stay.
 
 A list that is unchanged counts as arrived. One whose transfer broke off does not, although there
 were replies: with 25 nodes and 30% loss in each direction, this happened to 10 of 50 phones. None
-begins before the end of the pause, or before one of these lighthouses can be asked. A `bok_rebind` in the pause is not lost: its round begins at the
-end.
+begins before the end of the pause, or before one of these lighthouses can be asked. A `bok_rebind`
+in the pause is not lost: its round begins at the end.
 
 Times are measured with `CLOCK_BOOTTIME`, as in section 3.6. A timer runs only during an attempt and
 before a round without a cause. It stands still while the phone sleeps, so a round also ends the
@@ -4660,9 +4665,10 @@ In isolated networks, with real programs:
   a list, with silent lighthouses, and with names such as `x.BOK.`. `nas` with a certificate `nas`
   or `nas.bok`, and `desk.lab` with a certificate of this name, appear there at once, without a
   wait.
-- Rounds: no network at the start and no lookup, all combinations of old and new lighthouses with
-  `bok_rebind` and a reload, 30% loss in each direction, a network that ends with the first tunnel,
-  sleep in the middle of an attempt, a new lighthouse in a reload, `bok_rebind` in the pause.
+- Rounds: random sequences of events, no network at the start and no lookup, all combinations of old
+  and new lighthouses with `bok_rebind` and a reload, 30% loss in each direction, a network that
+  ends with the first tunnel, sleep in the middle of an attempt, a new lighthouse in a reload,
+  `bok_rebind` in the pause.
 - Times: with one silent lighthouse that is old, an unknown name after the second round gets its
   answer within 0.5 seconds. With one that has answered before, `x.bok` and its repetitions take at
   most 2.5 seconds together, and `x` reaches the app without a wait. A new host is known at the

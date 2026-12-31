@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"log/slog"
+	mathrand "math/rand/v2"
 	"net/netip"
 	"slices"
 	"strings"
@@ -425,7 +426,7 @@ func TestFetchSearch(t *testing.T) {
 		{away, away, "", []int{0, 8, 38, 158, 758, 1000, 1008, 1038, 1158, 1758}},
 
 		{answers, answers, "both", []int{10}},
-		{answers, old, "both", []int{10, 40, 1000, 1030}},
+		{answers, old, "both", []int{10, 40, 640, 1000, 1030, 1630}},
 		{answers, away, "both", []int{10, 18, 48, 168, 768, 1000, 1008, 1038, 1158, 1758}},
 		{old, answers, "both", []int{10}},
 		{old, old, "both", []int{10, 40, 640, 1000, 1030, 1630}},
@@ -461,6 +462,205 @@ func TestFetchSearch(t *testing.T) {
 			p.rebind()
 			p.sleep(800 * time.Second)
 			p.wantBegins(fmt.Sprintf("%s, %s, %q", c.one, c.two, c.reload), two, c.want...)
+		})
+	}
+}
+
+// TestFetchListRemoved: the search was over, and then a reload removes the only lighthouse with a list.
+func TestFetchListRemoved(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := newAuthority(t)
+		p := newPhoneFixture(t, a, nil, one, two)
+		p.answers[one] = serve(listOf(t))
+		p.run()
+		defer p.stop()
+		p.sleep(time.Hour)
+		p.configure([]netip.Addr{two})
+		p.sleep(3 * time.Second)
+		p.setAnswer(two, serve(listOf(t, a.member("nas.bok", "10.20.30.5", -1, 1))))
+		p.sleep(time.Minute)
+		if !p.knows("nas.bok") {
+			t.Error(p.states())
+		}
+	})
+}
+
+// TestFetchUselessData: a lighthouse sends much, but never a complete list. Its pause doubles with each
+// attempt, also if somebody looks up names, and does not concern the others.
+func TestFetchUselessData(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		data := make([]byte, 0, 20000)
+		for len(data) < 20000 {
+			data = append(append(data, 9, 0x03, 0xe5), make([]byte, 997)...) // of an unknown version
+		}
+		l, _, err := names.ParseList(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := newPhoneFixture(t, newAuthority(t), nil, one)
+		var isComplete atomic.Bool
+		p.answers[one] = func(message []byte) []byte {
+			if !isComplete.Load() && binary.BigEndian.Uint32(message[10:]) > 18000 {
+				return nil
+			}
+			return names.Answer(l, message)
+		}
+		p.run()
+		defer p.stop()
+		// Two parts of 16 KiB: 1 minute, then twice as long each time.
+		p.sleep(24 * time.Hour)
+		want, at := []int{0}, 0
+		for i, pause := 0, 60; ; i, pause = i+1, min(2*pause, 6*3600) {
+			// The rounds without a cause are at least so far apart.
+			at += max(pause, []int{8, 30, 120, 600}[min(i, 3)])
+			if at >= 24*3600 {
+				break
+			}
+			want = append(want, at)
+		}
+		p.wantBegins("nobody looks up a name", one, want...)
+
+		p.rebind()
+		p.sleep(5 * time.Minute)
+		p.wantBegins("the pauses begin again", one, 24*3600, 24*3600+60, 24*3600+180)
+		p.refresh(true)
+		p.wantAsked("a lookup in the pause")
+
+		isComplete.Store(true)
+		p.sleep(15 * time.Minute)
+		p.nameFetcher.mu.Lock()
+		defer p.nameFetcher.mu.Unlock()
+		if a := p.asked[0]; a.state != FetchCurrent || a.useless != 0 {
+			t.Errorf("%s, useless %d", a.state, a.useless)
+		}
+	})
+}
+
+// TestFetchRandomSequences: whatever has happened, a phone gets the lists of all lighthouses that it is
+// missing within 11 minutes after everything works, without a lookup, and does not ask too often.
+func TestFetchRandomSequences(t *testing.T) {
+	all := []netip.Addr{one, two, netip.MustParseAddr("10.20.30.3")}
+	for seed := range uint64(400) {
+		synctest.Test(t, func(t *testing.T) {
+			a := newAuthority(t)
+			short := serve(listOf(t, a.member("nas.bok", "10.20.30.5", -1, 10)))
+			var members []cert.Certificate
+			for i := range 8 {
+				members = append(members, a.member(fmt.Sprint("n", i), fmt.Sprintf("10.20.30.%d", i+10), -1, 10))
+			}
+			long := serve(listOf(t, members...))
+			r := mathrand.New(mathrand.NewPCG(seed, 1))
+			var events []string
+			note := func(format string, values ...any) { events = append(events, fmt.Sprintf(format, values...)) }
+			var mu sync.Mutex
+			answers := make(map[netip.Addr]func(message []byte) []byte)
+			tunnels, requests, isOld := make(map[netip.Addr]bool), make(map[netip.Addr]int), make(map[netip.Addr]bool)
+			change := func(addr netip.Addr) {
+				mu.Lock()
+				defer mu.Unlock()
+				kind := r.IntN(5)
+				tunnels[addr] = r.IntN(2) == 0
+				answers[addr] = []func([]byte) []byte{
+					func([]byte) []byte { return nil }, short, long,
+					func(message []byte) []byte { b := short(message); b[len(b)-1]++; return b },
+					func(message []byte) []byte { // breaks off after the first part
+						if binary.BigEndian.Uint32(message[10:]) > 0 {
+							return nil
+						}
+						return long(message)
+					},
+				}[kind]
+				note("%v answers in way %d, tunnel %v", addr, kind, tunnels[addr])
+			}
+			choose := func() (hosts []netip.Addr) {
+				for len(hosts) == 0 {
+					for _, addr := range all {
+						if r.IntN(2) == 0 {
+							hosts = append(hosts, addr)
+						}
+					}
+				}
+				return hosts
+			}
+			for _, addr := range all {
+				isOld[addr] = r.IntN(4) == 0
+				change(addr)
+			}
+			hosts := choose()
+			note("start with %v, old %v", hosts, isOld)
+			p := newPhoneFixture(t, a, nil, hosts...)
+			p.hasTunnel = func(addr netip.Addr) bool { mu.Lock(); defer mu.Unlock(); return tunnels[addr] }
+			p.send = func(to netip.Addr, message []byte) {
+				mu.Lock()
+				requests[to]++
+				answer := answers[to]
+				mu.Unlock()
+				if b := answer(message); b != nil && !isOld[to] {
+					p.handle([]netip.Addr{to}, b)
+				}
+			}
+			p.run()
+			defer p.stop()
+			for range r.IntN(9) {
+				d := time.Duration(r.ExpFloat64() * float64([]time.Duration{3 * time.Second, 40 * time.Second, 10 * time.Minute}[r.IntN(3)]))
+				p.sleep(d)
+				note("after %v", d.Round(time.Millisecond))
+				switch r.IntN(6) {
+				case 0:
+					change(all[r.IntN(3)])
+				case 1:
+					p.rebind()
+					note("rebind")
+				case 2:
+					hosts = choose()
+					p.configure(hosts)
+					note("reload with %v", hosts)
+				case 3:
+					p.set = &names.Settings{Zone: "bok"}
+					p.configure(hosts)
+					p.sleep(time.Duration(r.IntN(20)) * time.Second)
+					p.set = names.Default()
+					p.configure(hosts)
+					note("off and on")
+				case 4:
+					d := time.Duration(r.IntN(7200)) * time.Second
+					p.slept.Add(int64(d))
+					note("sleep of %v", d)
+				case 5:
+					p.refresh(r.IntN(2) == 0)
+					note("lookup")
+				}
+			}
+			mu.Lock()
+			for _, addr := range all {
+				answers[addr], tunnels[addr] = short, true
+			}
+			mu.Unlock()
+			p.sleep(11 * time.Minute)
+			p.nameFetcher.mu.Lock()
+			_, hasList := p.lastList()
+			isPossible := false
+			for _, x := range p.asked {
+				isPossible = isPossible || !isOld[x.addr]
+				if x.added && !x.listed && !isOld[x.addr] {
+					t.Errorf("seed %d: no list from %v, which was added: %s", seed, x.addr, strings.Join(events, "; "))
+				}
+			}
+			p.nameFetcher.mu.Unlock()
+			if isPossible && !hasList {
+				t.Errorf("seed %d: no list: %s", seed, strings.Join(events, "; "))
+			}
+			mu.Lock()
+			clear(requests)
+			mu.Unlock()
+			p.sleep(2 * time.Hour)
+			mu.Lock()
+			defer mu.Unlock()
+			for addr, n := range requests {
+				if n > 3*12 { // three for each round every 10 minutes
+					t.Errorf("seed %d: %d requests to %v in 2 hours: %s", seed, n, addr, strings.Join(events, "; "))
+				}
+			}
 		})
 	}
 }

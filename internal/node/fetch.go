@@ -33,6 +33,9 @@ const (
 	// longPause. Otherwise it could keep a phone busy with a different list in every round.
 	pauseBytes = 16 << 10
 	longPause  = 5 * time.Minute
+	// uselessPause is the limit if much data never becomes a list. Without this, a phone that nobody
+	// uses could fetch a list every 10 minutes that never arrives.
+	uselessPause = 6 * time.Hour
 	// roundWait is how long a lookup waits at most, counted from the beginning of the round.
 	roundWait = 2 * time.Second
 	// listAge is how old the last list may be before the use of a name begins a round.
@@ -113,13 +116,15 @@ type nameFetcher struct {
 type attempt struct {
 	addr     netip.Addr
 	state    FetchState
-	added    bool          // by a reload
+	added    bool          // by a reload while the names were on
 	answered bool          // has sent an accepted reply since the start, so it is not old
 	listed   bool          // its list has arrived since the start, or is known to be unchanged
 	listedAt time.Duration // the last time
 	silent   int           // attempts in a row in which it was silent although it got a request
 
-	asked    time.Duration // the round in which the attempt began
+	useless int // attempts with much data since the last list, none of which gave one
+
+	asked    time.Duration // the round in which the attempt began. began follows within milliseconds
 	received int           // bytes in its replies
 	fetch    *names.Fetch  // nil if the attempt has not sent anything yet. Only the goroutine uses it
 	began    time.Duration
@@ -136,15 +141,17 @@ func (a *attempt) isOld() bool { return a.silent >= oldAfter }
 func (a *attempt) isReached() bool { return a.answered || a.through }
 
 // rest returns how long a round leaves the lighthouse out, counted from the beginning of its last
-// attempt.
+// attempt. pauseFor has the same 30 seconds for the time between two rounds.
 func (a *attempt) rest() time.Duration {
-	if parts := (a.received + pauseBytes - 1) / pauseBytes; parts > 1 {
-		return min(time.Duration(parts)*roundPause, longPause)
+	parts := (a.received + pauseBytes - 1) / pauseBytes
+	if parts <= 1 && !a.isReached() {
+		return 0
 	}
-	if a.isReached() {
-		return roundPause
+	pause := min(time.Duration(max(parts, 1))*roundPause, longPause)
+	for range a.useless - 1 {
+		pause = min(2*pause, uselessPause)
 	}
-	return 0
+	return pause
 }
 
 func (a *attempt) isLeftOut(now time.Duration) bool { return now-a.asked < a.rest() }
@@ -224,6 +231,8 @@ func (f *nameFetcher) configure(asked []netip.Addr) {
 		f.ownRounds = 0
 		f.beginRound()
 	}
+	// The only lighthouse with a list can be gone, and then the search goes on.
+	f.wake()
 	f.release() // the table is new
 }
 
@@ -312,7 +321,7 @@ func (f *nameFetcher) ownRound() (at time.Duration, ok bool) {
 		}
 	case slices.ContainsFunc(missing, func(a *attempt) bool { return !a.isOld() }):
 		pause = ownPauses[min(max(f.ownRounds, 0), len(ownPauses)-1)]
-	case hasList:
+	case len(missing) == 0:
 		return 0, false
 	}
 	at = f.roundBegan + max(pause, pauseFor(missing))
@@ -331,7 +340,7 @@ func (f *nameFetcher) rebind() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for _, a := range f.asked {
-		a.silent, a.through = 0, false
+		a.silent, a.useless, a.through = 0, 0, false
 	}
 	last, ok := f.lastList()
 	isMissing := slices.ContainsFunc(f.asked, func(a *attempt) bool { return a.added && !a.listed })
@@ -508,7 +517,6 @@ func (f *nameFetcher) due() (requests []request, next time.Duration) {
 // giveUp ends an attempt whose time is over. It needs mu.
 func (f *nameFetcher) giveUp(a *attempt, now time.Duration) {
 	if now-a.since < silentEnd {
-		a.silent = 0
 		f.finish(a, FetchFailed)
 		return
 	}
@@ -523,6 +531,11 @@ func (f *nameFetcher) giveUp(a *attempt, now time.Duration) {
 // finish ends an attempt. It needs mu.
 func (f *nameFetcher) finish(a *attempt, state FetchState) {
 	a.state, a.fetch = state, nil
+	if state == FetchCurrent {
+		a.useless = 0
+	} else if a.received > pauseBytes {
+		a.useless++
+	}
 	if state != FetchCurrent {
 		f.log.Debug("No list of names from a lighthouse", "lighthouse", a.addr, "state", string(state))
 	}
