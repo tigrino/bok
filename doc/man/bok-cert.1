@@ -138,10 +138,12 @@ With many groups or networks, these packets become too long for some lines, and 
 connect there.
 A warning on the standard error output then shows their length and the consequence.
 The certificate is written nevertheless.
-About 70 groups with names of ten characters fit without a warning.
+About 70 groups with names of ten characters fit without a warning, with the curve P256 about 65.
 .Pp
-A certificate that is so large that no program could read it again is refused.
-Then the command ends with an error and writes no files.
+A certificate that is so large that no node could load it is refused.
+Then the command ends with an error and writes neither certificate nor key.
+With version 2, this happens above 64 KiB, with version 1 if the text of the certificate has more than
+128 KiB.
 .Ss keygen
 Create a key pair, so that the private key need not leave the node.
 Transfer only the public key to the computer with the authority, and sign it there with

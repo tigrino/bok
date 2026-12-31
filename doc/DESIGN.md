@@ -1476,10 +1476,11 @@ for future versions, so the experiment must be repeated when Nebula is upgraded.
 +}
 --- /dev/null
 +++ b/cmd/nebula-cert/bok.go
-@@ -0,0 +1,27 @@
+@@ -0,0 +1,34 @@
 +package main
 +
 +import (
++	"bytes"
 +	"fmt"
 +	"io"
 +
@@ -1488,14 +1489,20 @@ for future versions, so the experiment must be repeated when Nebula is upgraded.
 +)
 +
 +// checkSize warns about a new certificate that is too large for some networks. It returns an error
-+// for one that nobody can read, so that it is not written.
++// for one that no node can read, so that it is not written.
 +func checkSize(crts []cert.Certificate, errOut io.Writer) error {
 +	for _, c := range crts {
 +		b, err := c.MarshalPEM()
 +		if err != nil {
 +			return fmt.Errorf("error while marshalling certificate: %s", err)
 +		}
-+		if _, _, err := cert.UnmarshalCertificateFromPEM(b); err != nil {
++		// The scanner of a node accepts less than the parser.
++		scanner := cert.NewPEMScanner(bytes.NewReader(b))
++		scanner.Scan()
++		if err = scanner.Err(); err == nil {
++			_, _, err = cert.UnmarshalCertificateFromPEM(scanner.Bytes())
++		}
++		if err != nil {
 +			return fmt.Errorf("refusing to write a certificate that nobody can read, probably because it is too large: %s", err)
 +		}
 +		if warning := handshake.SizeWarning(c); warning != "" {
@@ -4906,14 +4913,17 @@ func DisplayGroups(groups []string) (shown []string, cut bool)
 2. Each one passes `Clean` (section 4.4), which hides secrets, and then `DisplayName` (section
    13.6). So control characters, line breaks, tabs, invisible characters, invalid UTF-8, a space at
    the beginning or end and a combining mark at the beginning become U+FFFD, and the text ends after
-   64 characters (code points). Nothing is appended to a text that was cut.
+   64 characters (code points). Nothing is appended to a text that was cut. The rule for the end
+   applies after the cut: if character 64 of a longer group is a space, U+FFFD takes its place. Only
+   characters are counted here, so 64 characters of 4 bytes stay. The limit of 253 bytes for names
+   (section 13.6) does not apply.
 3. `cut` is true if a group was left out, or if one of the shown texts differs from the one in the
    certificate, whatever the reason: shortened, a character replaced, a secret hidden.
 
 | In the certificate | Shown | `cut` |
 |---|---|---|
 | no groups | `[]` | false |
-| an empty group, which `bok-cert` does not sign, but other programs can | an empty text | false |
+| an empty group. `bok-cert` does not sign it, but other programs can. Only version 1: Nebula cannot read a certificate of version 2 with one | an empty text | false |
 | `phones`, `family` | `phones`, `family` | false |
 | 64 times `ä` | the same | false |
 | 65 times `ä` | 64 times `ä` | true |
@@ -5097,9 +5107,14 @@ the new ones. It is a PEM text if it contains `-----BEGIN`, otherwise a file, as
 - If there are several certificates, there is one warning, for the one with the greatest S. On
   equality it is the first.
 - The file is read once more, before Nebula does it. **Only a regular file is opened,** and at most
-  1 MiB read. `Stat` decides it before, and follows links. Opening a pipe such as `/dev/fd/63` and
-  closing it again would already end the program that writes to it, and the node would no longer
-  start. Then there is no warning.
+  the first 1 MiB read. A certificate behind it is not looked at. `Stat` decides it before, and
+  follows links. Opening a pipe such as `/dev/fd/63` and closing it again would already end the
+  program that writes to it, and the node would no longer start. Then there is no warning.
+- Opening does not wait, and `Stat` looks at the opened file again, because a pipe can have taken its
+  place in between. Reading does not move the position of the file, because on some systems
+  `/dev/stdin` shares it with the later reading by Nebula.
+- The warning stands in front of those about names (15.13), in the log of the program as in
+  `bok_check`.
 - A block that cannot be read as a certificate is skipped, also one of an unknown version or curve,
   and the next one counts, as in Nebula. All other errors lead to no warning, since Nebula reports
   them itself.
@@ -5112,7 +5127,7 @@ the new ones. It is a PEM text if it contains `-----BEGIN`, otherwise a file, as
 ### 16.6 bok-cert sign
 
 `bok-cert` is Nebula's `nebula-cert`. The patch gets two new files and four lines in an existing
-one. Section 6.1 contains them once they are implemented.
+one. Section 6.1 contains them as part of the whole patch.
 
 `handshake/bok.go`, used by program, library and `bok-cert`, so that there is one calculation and
 one text:
@@ -5182,6 +5197,7 @@ func SizeWarning(c cert.Certificate) string {
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 
@@ -5190,14 +5206,20 @@ import (
 )
 
 // checkSize warns about a new certificate that is too large for some networks. It returns an error
-// for one that nobody can read, so that it is not written.
+// for one that no node can read, so that it is not written.
 func checkSize(crts []cert.Certificate, errOut io.Writer) error {
 	for _, c := range crts {
 		b, err := c.MarshalPEM()
 		if err != nil {
 			return fmt.Errorf("error while marshalling certificate: %s", err)
 		}
-		if _, _, err := cert.UnmarshalCertificateFromPEM(b); err != nil {
+		// The scanner of a node accepts less than the parser.
+		scanner := cert.NewPEMScanner(bytes.NewReader(b))
+		scanner.Scan()
+		if err = scanner.Err(); err == nil {
+			_, _, err = cert.UnmarshalCertificateFromPEM(scanner.Bytes())
+		}
+		if err != nil {
 			return fmt.Errorf("refusing to write a certificate that nobody can read, probably because it is too large: %s", err)
 		}
 		if warning := handshake.SizeWarning(c); warning != "" {
@@ -5230,16 +5252,20 @@ func checkSize(crts []cert.Certificate, errOut io.Writer) error {
 - With `-out-crt -`, stdout contains only the certificate, as before.
 - `ca`, `print` and `verify` do not warn. The certificate of a CA is not part of a handshake.
 
-**Refused: a certificate that nobody can read.** Nebula signs certificates of version 2 with more
-than 65536 bytes, but neither `bok-cert` nor a node can read them again, and the exit code is 0. In
-1.2.0 the command ends with exit code 1 and writes neither certificate nor key:
+**Refused: a certificate that no node can load.** Nebula signs certificates of any size with exit
+code 0. But a node reads its file with `cert.NewPEMScanner`, which accepts blocks of at most 131072
+bytes of PEM text, and the parser refuses certificates of version 2 with more than 65536 bytes. The
+command reads each certificate back in the same way. If this fails, it ends with exit code 1 and
+writes neither certificate nor key:
 
 ```
 Error: refusing to write a certificate that nobody can read, probably because it is too large: bad wire format
 ```
 
-The end of the line is the error of Nebula. The condition is that it cannot be read back, not a
-number: certificates of version 1 of this size can be read, so they are written, with the warning.
+The end of the line is the error of Nebula, `bad wire format` with version 2 and
+`bufio.Scanner: token too long` with version 1. The condition is that it cannot be read back, not a
+number. So certificates of version 1 with more than 64 KiB, but at most 131072 bytes of PEM text, are
+written, with the warning.
 
 ### 16.7 Packages and documents
 
@@ -5267,9 +5293,10 @@ Without a network:
 - `bok_names` with arguments and with NULL: a fixed name, a certificate without groups, with groups,
   an expired one, an ambiguous one, and a renewal with other groups, which shows only the new ones.
   The same entries in `bok ctl bok-names -json`. The text form is that of 1.1.0.
-- One full list in which each certificate has as many groups of `<` as possible: the result of
-  `bok_names` is complete JSON, and `hosts` has less than 1 MiB. Two such lists with different
-  certificates: the entries of both are complete. There is no limit for several lists.
+- One full list in which each certificate has as many groups of 64 times `<` as possible: the result
+  of `bok_names` is complete JSON, and the JSON text of `hosts` has less than 1 MiB. Two such lists
+  with different certificates: the entries of both are complete. There is no limit for several
+  lists.
 - Groups with secrets, escape sequences and texts from right to left: none of them appears unchanged
   in a result or on a terminal, and a firewall rule with the exact original group still works.
 - S for each row of the first table in section 16.9, with certificates made by `bok-cert sign`. The
@@ -5278,9 +5305,11 @@ Without a network:
   `bok-cert sign`, `bok -test`, the log of a node after start and reload, `bok_check`, `bok invite`
   and `bok enroll`, also with `-cert`. Exit codes and files are those of 1.1.0. A group of suitable
   length sets the last bytes.
-- The same with one group of 900 characters, and with one group and 60 networks.
+- The same with one group of 900 characters, and with one group and 60 networks, 1 of IPv4 and 59 of
+  IPv6. With IPv4 only, 60 networks are too short for a warning.
 - `bok-cert sign` above 65536 bytes: version 2 ends with 1 and writes no file, version 1 writes
-  both. Also with `-out-crt -`, and with `-in-pub`.
+  both. Also with `-out-crt -`, and with `-in-pub`. Version 1 with 131072 bytes of PEM text is
+  written, and `bok -test` loads it. With more, the command ends with 1 and writes no file.
 - `pki.cert` as a file, as PEM text, with certificates of both versions, missing, damaged, and as a
   named pipe: the node behaves as with 1.1.0, and with the pipe it starts.
 - A reload with a larger certificate warns, one with a smaller one no longer does.
@@ -5317,8 +5346,10 @@ key, so the padding is not part of the lengths.
 
 **Calculated and measured.** Both ends have certificates with the same content. The table shows the
 longest datagram, calculated / measured. "60 groups" have 10 characters each, "long" are 4 groups
-with 200 characters, "networks" are 21 networks and 2 unsafe ones with version 2, and 3 unsafe ones
-with version 1.
+with 200 characters. The names are `nodeA.bok` and `nodeB.bok`, and each certificate has one network of
+IPv4 with a prefix of 24 bits, such as 10.20.30.1/24. "networks" are 5 groups of 10 characters and in
+addition, with version 2, 20 networks such as 2001:db8::1/64 to 2001:db8:13::1/64 and the unsafe ones
+192.0.2.0/24 and 198.51.100.0/24, with version 1 these two and 203.0.113.0/24 as unsafe ones.
 
 | Curve | Version | Content | H | Message 1, direct | Message 2, direct | Message 2, relayed = S |
 |---|---|---|---|---|---|---|
@@ -5357,7 +5388,7 @@ they are S - 32. One run for each number, except for 9002.
 | Tests of Nebula for `handshake` and for `sign` with the additions of section 16.6 | pass |
 
 **How many groups.** The greatest number whose S is not above the limit, calculated with
-certificates made by `bok-cert`, for a name of 12 characters and one network:
+certificates made by `bok-cert`, for the name `computer.bok` and one network of IPv4:
 
 | Groups | 25519: 1232 | 1452 | 9001 | P256: 1232 | 1452 | 9001 |
 |---|---|---|---|---|---|---|
