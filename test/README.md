@@ -79,6 +79,7 @@ for data races. A race in which only Nebula's code takes part is shown, but is n
 | `names` | names of hosts: the section `bok_names`, the list of a lighthouse, `bok ctl bok-names`, the warnings of `bok invite` and `bok enroll`, `bok_check` and `bok_names`, and on a phone fetching, lookups, the socket to the app and its descriptor. Each against the suite's own implementation in `net/lib/names.py`, `lookup.py` and `phone.py` |
 | `groups` | groups of certificates in `bok_check`, `bok_names` and `bok ctl bok-names -json`, that the firewall uses the real ones, the warning about a phone without groups, the order of all warnings, and that all other output is that of 1.1.0 |
 | `size` | large certificates: the size of the first packets, calculated a second time in `net/lib/size.py` and compared with the capture, the warning in every place, what `bok-cert sign` refuses, and which sizes connect if fragments are dropped or with the default receive buffer |
+| `topology` | lighthouses on the Internet and one at home behind a NAT router: who finds whom, the second process as lighthouse for the LAN, lists of different length, and what works without the Internet. The network with its routers is in `net/lib/home.py` |
 | `docs` | the instructions in the main README and `doc/examples`, read from there and followed |
 | `perf` | speed, only with `--perf` |
 | `self` | shows that the checks can fail |
@@ -235,6 +236,10 @@ A is `doc/ARCHITECTURE.md`, D is `doc/DESIGN.md`.
 | `bok-cert sign` (D 16.6) | `size.sign`, `size.sign_unreadable` |
 | Limits: fragments and receive buffer (D 16.4) | `size.limit_ipv4_direct`, `size.limit_ipv4_relayed`, `size.limit_ipv6_direct`, `size.limit_ipv6_relayed`, `size.limit_buffer_direct`, `size.limit_buffer_relayed` |
 | Large certificates together with 1.0.0 and 1.1.0 (D 16.8) | `size.older_versions` |
+| Who finds whom, a lighthouse behind NAT | `topology.lighthouse_not_found`, `topology.lighthouse_with_upstream`, `topology.lighthouse_symmetric`, `topology.lighthouse_forwarded`, `topology.different_lists`. Control: `topology.router` |
+| A lighthouse in the list that cannot be reached | `topology.unreachable_lighthouse` |
+| A LAN without the Internet, with and without a lighthouse of its own | `topology.offline`, `topology.second_process`, `topology.fixed_addresses` |
+| Names from the lists of several lighthouses | `topology.names` |
 | No C compiler for program and package (D 6.2) | `build.no_compiler` |
 | Throughput and latency (A 2.2) | `perf.direct`, `perf.offloads`, `perf.relayed` |
 | Throughput with names compared with 1.0.0 (D 15.14) | `perf.names_lighthouse`, `perf.names_library` |
@@ -253,7 +258,9 @@ A is `doc/ARCHITECTURE.md`, D is `doc/DESIGN.md`.
   no filter recognises the traffic.
 - Timing. Nebula's fixed timers remain visible, as section 12 of the architecture says.
 - An attacker on the path who holds back a packet and delivers it first.
-- NAT and NAT64 gateways. The address arithmetic for 64:ff9b::/96 is tested by injection.
+- Real NAT routers. Those of `topology` are part of the suite: one keeps the port and lets in every port of
+  an address that was contacted, the other one is symmetric. NAT64 gateways are missing. The address arithmetic
+  for 64:ff9b::/96 is tested by injection.
 - A computer that really sleeps. The tests simulate it, but `CLOCK_MONOTONIC` does not stop.
 - Names of hosts: panics in fetching and lookups, 32-bit lengths with `GOARCH=386`, segmented packets
   of the tun device, the limit of 1 hour for a list, pauses of more than 60 seconds after a large list,
@@ -266,7 +273,7 @@ A is `doc/ARCHITECTURE.md`, D is `doc/DESIGN.md`.
 - That the library itself makes the tun descriptor non-blocking. Nebula does it too on Linux.
 - A log line after the end of a node. The tests look for one, but cannot provoke it.
 - A panic inside the library, in a call or in one of Nebula's goroutines.
-- More than five nodes, and the limit of 4096 addresses in the table of handshakes.
+- More than eight nodes, and the limit of 4096 addresses in the table of handshakes.
 - A key without its prefix that is given as a flag, `bok -KEY`. The flag parser cuts off the
   `=`, so the error message shows the rest of the key.
 - The accepted gaps in hiding misplaced keys (D 4.4), apart from the 7 characters that the

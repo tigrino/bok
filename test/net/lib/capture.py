@@ -22,6 +22,7 @@ class Datagram:
     dport: int
     data: bytes
     fragments: int = 1
+    port: str = ""      # of the switch, with the v
 
 
 class Capture:
@@ -58,9 +59,9 @@ class Capture:
             except OSError:
                 return
             if addr[0][0] == "v":
-                self._frame(time.time(), frame)
+                self._frame(time.time(), frame, addr[0])
 
-    def _frame(self, now, f):
+    def _frame(self, now, f, port=""):
         gso_type, gso_size = f[1], struct.unpack_from("H", f, 4)[0]
         f = f[10:]
         kind, ip = f[12:14], f[14:]
@@ -99,7 +100,7 @@ class Capture:
         step = gso_size if gso_type & 0x7F == GSO_UDP_L4 and gso_size else max(len(data), 1)
         self.segmented += len(data) > step
         for i in range(0, max(len(data), 1), step):
-            self.packets.append(Datagram(now, src, sport, dst, dport, data[i:i + step], pieces))
+            self.packets.append(Datagram(now, src, sport, dst, dport, data[i:i + step], pieces, port))
 
     def stop(self):
         if self._on:
