@@ -1314,7 +1314,7 @@ The function is off by default at both ends.
 | Package changed or invented | Signature with the key of a CA that the phone has. It covers the encrypted content, so a phone parses nothing that this CA has not signed |
 | Older package that is still validly signed | The time of creation is under the signature. A phone takes only a greater one than that of its settings, which can also come from a reply or an invitation |
 | Hacked lighthouse that pretends a package from the far future, so that the phone ignores all others | Times count only after the signature was checked |
-| Package that the signing computer has made with a clock far ahead | A phone refuses it if it is more than one day ahead of its own clock, and takes a corrected one |
+| Package that the signing computer has made with a clock far ahead | The lighthouse refuses it at the reload, and a phone ignores it, if it is more than one day ahead of their clocks |
 | Package for another phone | It names the node key, and only this one can decrypt it |
 | Signature of a package used for a reply, an invitation or a certificate, or the reverse | A context text of its own |
 | One lighthouse that hands out nothing, or something old | The phone asks all of its lighthouses |
@@ -1328,8 +1328,8 @@ The function is off by default at both ends.
   all settings of all phones within about an hour and without a word, if he also controls a
   lighthouse or the way to it: lighthouses, CAs, block list, firewall. The answer to a loss is a new
   CA and a new enrolment. To notice it: the lighthouses report the time of each package, and one
-  that the administrator does not know is an alarm. The app shows a notice after a change of the
-  lighthouses or CAs.
+  that the administrator does not know is an alarm. The app can show a change of the lighthouses or
+  CAs.
 - *The computer that signs is the authority.* If it signs by a timer, the CA key is always at hand
   there. Whoever can write its templates and its list of nodes needs no key: his changes are signed
   with the next call. All of it deserves the same strict protection.
@@ -1364,11 +1364,12 @@ proof for this combination.**
 
 **Taking over and going back.** The app keeps the old settings beside the new ones and starts the
 VPN again. For up to 7 seconds the connection is unsteady, which the owner has accepted. When a
-lighthouse has answered, the old settings are deleted. If none answers for some minutes, the phone
-returns to the old ones, and tries the new ones twice more before it gives them up. A change in the
-running node was rejected, because an existing tunnel and a remembered address hide broken settings
-until the next start, when the old ones are already deleted. A new tunnel is no proof either: it can
-exist in the phone although the lighthouse has refused its certificate. Only an answer is.
+lighthouse has answered, and the VPN has run for two more minutes, the old settings are deleted. If
+none answers for some minutes, or if the VPN crashes, the phone returns to the old ones, and tries
+the new ones twice more before it gives them up. A change in the running node was rejected, because
+an existing tunnel and a remembered address hide broken settings until the next start, when the old
+ones are already deleted. A new tunnel is no proof either: it can exist in the phone although the
+lighthouse has refused its certificate. Only an answer is.
 
 **Changing the CA** works as in section 7.2, now without an action on the phones: both CAs to all,
 then certificates of the new CA, then the new CA alone. Three things are different:
