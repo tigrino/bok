@@ -612,15 +612,15 @@ without it are not exported. Bok therefore carries one patch:
 | `interface.go` | Give the statistics code the unwrapped sockets (1 changed line), and a field for the handler of the messages |
 | `udp/wrap.go` | New file with the `WrapListener` hook and `Unwrap` |
 | `remote_list.go` | Keep at most 8 addresses from a DNS reply for a name in `static_host_map` |
-
-Version 1.2.0 adds `handshake/bok.go`, `cmd/nebula-cert/bok.go` and four lines in
-`cmd/nebula-cert/sign.go` (section 7.6).
+| `handshake/bok.go` | New file with the size of the first packets and the warning about it (section 7.6) |
+| `cmd/nebula-cert/bok.go` | New file with this warning for `bok-cert sign`, and the refusal of a certificate that nobody can read |
+| `cmd/nebula-cert/sign.go` | Call it before the first file is written (4 added lines) |
 
 The change for the statistics is mandatory on Linux. `NewUDPStatsEmitter` contains an unchecked
 type assertion to the concrete socket type and panics at startup if it receives a
 wrapper.
 
-The last change has nothing to do with the sockets. Nebula sends handshakes, and Bok its junk, to
+The change in `remote_list.go` has nothing to do with the sockets. Nebula sends handshakes, and Bok its junk, to
 every address of a host. Without a limit, a hostile DNS server could use a node to flood
 others. If a name has more than 8 addresses, the 8 lowest are used, so that the selection does
 not change when the server rotates them.

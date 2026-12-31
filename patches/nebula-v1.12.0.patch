@@ -165,3 +165,105 @@
  	return out
  }
  
+--- /dev/null
++++ b/handshake/bok.go
+@@ -0,0 +1,56 @@
++package handshake
++
++import (
++	"fmt"
++	"math"
++	"strconv"
++
++	"github.com/slackhq/nebula/cert"
++	"github.com/slackhq/nebula/header"
++)
++
++const (
++	tagLen  = 16
++	sealLen = 52 // the envelope of Bok
++
++	everywhereLen = 1232 // fits through every line on which IPv6 works
++	piecesLen     = 1452 // an ordinary line of 1500 bytes without the headers of IPv6 and UDP
++	receiveLen    = 9001 // udp.MTU
++)
++
++// DatagramLen returns the length of the longest datagram that contains the certificate: the second
++// message of a handshake, on its way through a relay. Nobody else may use the certificate meanwhile.
++func DatagramLen(c cert.Certificate) (int, error) {
++	b, err := c.MarshalForHandshakes()
++	if err != nil {
++		return 0, err
++	}
++	payload := MarshalPayload(nil, Payload{
++		Cert:           b,
++		InitiatorIndex: math.MaxUint32,
++		ResponderIndex: math.MaxUint32,
++		Time:           math.MaxInt64,
++		CertVersion:    uint32(c.Version()),
++	})
++	message := header.Len + 2*len(c.PublicKey()) + tagLen + len(payload) + tagLen
++	return header.Len + message + tagLen + sealLen, nil
++}
++
++// SizeWarning returns a warning if the certificate makes the first packets of a connection too long
++// for some networks, otherwise "".
++func SizeWarning(c cert.Certificate) string {
++	n, err := DatagramLen(c)
++	if err != nil || n <= everywhereLen {
++		return ""
++	}
++	effect := fmt.Sprintf("Some lines take only %d, and there this node may not connect.", everywhereLen)
++	if n > piecesLen {
++		effect = fmt.Sprintf("Above %d they can be sent in pieces, and where these are dropped, this node never connects.", piecesLen)
++	}
++	if n > receiveLen {
++		effect = fmt.Sprintf("Nodes with default settings receive at most %d, so this node may not connect to any of them.", receiveLen)
++	}
++	return fmt.Sprintf("the certificate %s is large (groups: %d, networks: %d). The first packets of a connection have up to %d bytes. %s "+
++		"Use fewer or shorter groups, or fewer networks.",
++		strconv.QuoteToASCII(c.Name()), len(c.Groups()), len(c.Networks())+len(c.UnsafeNetworks()), n, effect)
++}
+--- /dev/null
++++ b/cmd/nebula-cert/bok.go
+@@ -0,0 +1,27 @@
++package main
++
++import (
++	"fmt"
++	"io"
++
++	"github.com/slackhq/nebula/cert"
++	"github.com/slackhq/nebula/handshake"
++)
++
++// checkSize warns about a new certificate that is too large for some networks. It returns an error
++// for one that nobody can read, so that it is not written.
++func checkSize(crts []cert.Certificate, errOut io.Writer) error {
++	for _, c := range crts {
++		b, err := c.MarshalPEM()
++		if err != nil {
++			return fmt.Errorf("error while marshalling certificate: %s", err)
++		}
++		if _, _, err := cert.UnmarshalCertificateFromPEM(b); err != nil {
++			return fmt.Errorf("refusing to write a certificate that nobody can read, probably because it is too large: %s", err)
++		}
++		if warning := handshake.SizeWarning(c); warning != "" {
++			fmt.Fprintln(errOut, "Warning:", warning)
++		}
++	}
++	return nil
++}
+--- a/cmd/nebula-cert/sign.go
++++ b/cmd/nebula-cert/sign.go
+@@ -383,6 +383,10 @@
+ 		return fmt.Errorf("invalid version: %d", version)
+ 	}
+ 
++	if err := checkSize(crts, errOut); err != nil {
++		return err
++	}
++
+ 	if !isP11 && *sf.inPubPath == "" {
+ 		if !isStdio(*sf.outKeyPath) {
+ 			if _, err := os.Stat(*sf.outKeyPath); err == nil {
