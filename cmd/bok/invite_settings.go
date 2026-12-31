@@ -192,8 +192,9 @@ func namesForPhones(s *names.Settings, hasZone bool) map[string]any {
 	hosts := make(map[string]any)
 	for _, host := range s.Hosts {
 		name := host.Name
-		// Without the zone, which also saves room in the QR codes. "5.bok" cannot be shortened.
-		if label, ok := strings.CutSuffix(name, "."+s.Zone); ok && !strings.Contains(label, ".") {
+		// Without the zone, which also saves room in the QR codes. "5.bok" cannot be shortened, and
+		// "bok.bok" would become the zone.
+		if label, ok := strings.CutSuffix(name, "."+s.Zone); ok && !strings.Contains(label, ".") && label != s.Zone {
 			if _, ok := names.CleanName(label); ok {
 				name = label
 			}

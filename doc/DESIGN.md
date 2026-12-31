@@ -4489,7 +4489,7 @@ its end, the node continues, and foreign names get SERVFAIL, also those that wai
 without `enabled`, because this option has another meaning on a phone. If nothing is left, there is
 no section. It stands before `bok`. The section is written from `names.Settings`, because Nebula
 reads a name such as `1e3` as a number. `zone` appears if the node has the option, and a fixed name
-stands without the zone if one label is left that is a DNS name.
+stands without the zone if one label is left that is a DNS name and not the zone itself.
 
 **bok enroll** and **bok invite** check the template with `bok_check`, so all errors and warnings of
 this section appear before the question. In addition they compare the name of the new certificate
@@ -4503,7 +4503,7 @@ missing one and those in the current directory that do not belong to Nebula:
 ```
 Warning: "NAS" would be reached as nas.bok, like "nas" at 10.20.30.5, fingerprint 1cd91f924a7e.... Phones answer neither of them. If this host got a new address, block the old certificate. If they are two hosts, use another name.
 Warning: "guest" takes the address 10.20.30.5 from "nas", fingerprint 1cd91f924a7e.... Phones do not find it as nas.bok any more.
-Warning: names could not be compared with /var/lib/bok/names: permission denied
+Warning: names could not be compared with /var/lib/bok/names: permission denied. If this node is a lighthouse, run the command as root.
 ```
 
 The fingerprints are complete. It is a warning and no error, because a host with a new address is a

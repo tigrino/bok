@@ -77,7 +77,12 @@ func (e *enrolment) nameWarnings(known []cert.Certificate) (warnings []string) {
 	if err == nil {
 		known = append(slices.Clone(known), store.Certificates()...)
 	} else if !errors.Is(err, fs.ErrNotExist) {
-		warnings = append(warnings, notCompared(lighthouseNames, err))
+		warning := notCompared(lighthouseNames, err)
+		if errors.Is(err, fs.ErrPermission) {
+			// The service makes the directory on every node, so this is normal for ordinary users.
+			warning += ". If this node is a lighthouse, run the command as root."
+		}
+		warnings = append(warnings, warning)
 	}
 	blocked := make(map[string]bool)
 	for _, entry := range c.GetStringSlice("pki.blocklist", nil) {

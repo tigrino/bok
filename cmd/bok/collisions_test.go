@@ -145,7 +145,7 @@ func TestLighthouseNames(t *testing.T) {
 	}{
 		"missing":    {"", 0, nil},
 		"damaged":    {content[1:], 0o600, []string{"names could not be compared with " + lighthouseNames + ": damaged"}},
-		"unreadable": {content, 0, []string{"names could not be compared with " + lighthouseNames + ": permission denied"}},
+		"unreadable": {content, 0, []string{"names could not be compared with " + lighthouseNames + ": permission denied. If this node is a lighthouse, run the command as root."}},
 		"good":       {content, 0o600, []string{"like \"nas\" at 10.20.30.5"}},
 	} {
 		if name == "unreadable" && os.Getuid() == 0 {

@@ -176,7 +176,13 @@ of the lighthouse.
 shows the state of all names, see
 .Xr bok 1 .
 .Pp
-All options take effect with a reload.
+All options take effect with a reload, except on a phone:
+there, another
+.Va zone
+and
+.Va enabled
+only count for lookups after the app has started the VPN again.
+Until then, names in the old zone fail.
 If the section is wrong, Bok does not start, and a reload fails and leaves the previous settings of
 the section in force.
 .Ss The key file
