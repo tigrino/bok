@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -72,6 +73,7 @@ func TestEnrollWithoutGroups(t *testing.T) {
 			os.Mkdir(filepath.Join(o.dir, "phones"), 0o700)
 			o.write("phones/a.crt", other.read("a.crt"))
 		}, ""},
+		"second CA": {func(o *office) { o.addCA("phones/a.crt", "phones") }, `"phones"`},
 		"blocked": {func(o *office) {
 			fingerprint := o.issue("phones/a.crt", "a", "10.20.30.8/24", grouped(0, 0, "phones"))
 			o.write("phone.yml", phoneTemplate+"pki: {blocklist: [' "+strings.ToUpper(fingerprint)+"']}\n")
@@ -111,6 +113,29 @@ func TestEnrollWithoutGroups(t *testing.T) {
 	}
 }
 
+// addCA adds a CA to ca.crt, behind the one that signs. A phone of this CA goes into file.
+func (o *office) addCA(file string, groups ...string) {
+	o.t.Helper()
+	other := newOffice(o.t, nil)
+	other.issue("a.crt", "b", "10.20.30.9/24", grouped(0, 0, groups...))
+	os.Mkdir(filepath.Join(o.dir, "phones"), 0o700)
+	o.write(file, other.read("a.crt"))
+	o.write("ca.crt", pemOf(o.t, o.ca)+pemOf(o.t, other.ca))
+}
+
+// wantOrder checks that the text contains all parts, one behind the other.
+func wantOrder(t *testing.T, text string, parts ...string) {
+	t.Helper()
+	last := -1
+	for _, part := range parts {
+		at := strings.Index(text, part)
+		if at <= last {
+			t.Errorf("%q is missing or at the wrong place in\n%s", part, text)
+		}
+		last = at
+	}
+}
+
 // TestWarningOrder has one warning of each kind.
 func TestWarningOrder(t *testing.T) {
 	o := newOffice(t, oldCA)
@@ -124,31 +149,28 @@ func TestWarningOrder(t *testing.T) {
 		networks = append(networks, fmt.Sprintf("10.20.30.%d/24", 100+i))
 	}
 	got := o.enrolWarnings("-networks", strings.Join(networks, ","), "-name", "nas")
-	last := -1
-	for _, part := range []string{
-		"listen.port 4242", `the certificate "nas" is large (groups: 0, networks: 131)`, "names could not be compared with damaged.crt",
-		"would be reached as nas.bok", "takes the address 10.20.30.7", "no groups, although",
-	} {
-		at := strings.Index(got, part)
-		if at <= last {
-			t.Errorf("%q is missing or at the wrong place in\n%s", part, got)
-		}
-		last = at
-	}
+	wantOrder(t, got, "listen.port 4242", `the certificate "nas" is large (groups: 0, networks: 131)`,
+		"names could not be compared with damaged.crt", "would be reached as nas.bok", "takes the address 10.20.30.7", "no groups, although")
 }
 
 func TestInviteWithoutGroups(t *testing.T) {
 	t.Parallel()
 	o := newOffice(t, nil)
-	o.issue("phones/a.crt", "a", "10.20.30.8/24", grouped(0, 0, "phones"))
 	refuse := func(args ...string) string {
-		s := o.invite(300, 40, args...)
+		s := o.invite(300, 60, args...)
 		s.answer(yesQuestion, "no")
 		if code := s.wait(); code != 1 {
 			t.Errorf("exit code %d", code)
 		}
 		return s.text.String()
 	}
+	// Groups of computers say nothing about phones.
+	o.issue("nas.crt", "nas", "10.20.30.5/24", grouped(0, 0, "servers"))
+	o.issue("phones/c.crt", "c", "10.20.30.6/24", nil)
+	if got := refuse("tablet"); strings.Contains(got, "no groups") {
+		t.Errorf("a warning without a reason: %s", got)
+	}
+	o.issue("phones/a.crt", "a", "10.20.30.8/24", grouped(0, 0, "phones"))
 	want := strings.TrimSpace(fmt.Sprintf(noGroups, `"phones"`, "Use -groups to set them."))
 	if got := refuse("-networks", "10.20.30.7/24", "tablet"); !strings.Contains(got, want) {
 		t.Errorf("no warning: %s", got)
@@ -160,4 +182,41 @@ func TestInviteWithoutGroups(t *testing.T) {
 	if got := refuse("-groups", "", "a"); !strings.Contains(got, want) {
 		t.Errorf("no warning: %s", got)
 	}
+}
+
+func TestInviteSecondCA(t *testing.T) {
+	t.Parallel()
+	o := newOffice(t, nil)
+	o.addCA("phones/b.crt", "phones")
+	s := o.invite(300, 60, "tablet")
+	s.await(strings.TrimSpace(fmt.Sprintf(noGroups, `"phones"`, "Use -groups to set them.")))
+	s.answer(yesQuestion, "no")
+	s.wait()
+}
+
+// TestInviteWarningOrder has one warning of each kind.
+func TestInviteWarningOrder(t *testing.T) {
+	t.Parallel()
+	o := newOffice(t, nil)
+	o.issue("phones/a.crt", "a", "10.20.30.8/24", grouped(0, 0, "phones"))
+	o.issue("phones/nas.crt", "nas", "10.20.30.7/24", func(tbs *cert.TBSCertificate) {
+		tbs.UnsafeNetworks = []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}
+	})
+	o.issue("nas.bok.crt", "nas.bok", "10.20.30.5/24", nil)
+	o.write("phone.yml", strings.Replace(phoneTemplate, "203.0.113.10", "192.168.1.10", 1)+"listen: {port: 4242}\n")
+	s := o.invite(300, 60, "-groups", "phones", "nas")
+	s.answer(yesQuestion, "no")
+	s.wait()
+	if strings.Contains(s.text.String(), "no groups, although") {
+		t.Error("a warning although there are groups")
+	}
+	networks := []string{"10.20.30.7/24"}
+	for i := range 130 {
+		networks = append(networks, fmt.Sprintf("10.20.30.%d/24", 100+i))
+	}
+	s = o.invite(300, 60, "-networks", strings.Join(networks, ","), "nas")
+	s.answer(yesQuestion, "no")
+	s.wait()
+	wantOrder(t, s.text.String(), "listen.port 4242", `the certificate "nas" is large (groups: 0, networks: 131)`, "would be reached as nas.bok",
+		"no groups, although", "the earlier certificate has unsafe networks", "the lighthouses only have private addresses")
 }

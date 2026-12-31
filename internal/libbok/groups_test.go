@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/slackhq/nebula/cert"
+
 	"github.com/tigrino/bok/internal/names"
 )
 
@@ -36,6 +38,23 @@ func TestCheckGroups(t *testing.T) {
 		result := newLibrary(hooks{}).Check(text(nil), newNetworkKey(), ca.sign(t, request{groups: groups}).pki())
 		if got := groupsOf(t, result); got != want {
 			t.Errorf("%q: %s", groups, got)
+		}
+	}
+}
+
+// TestCheckGroupsOfVersion2: with certificates of both versions, the groups are those of the
+// certificate that the result describes.
+func TestCheckGroupsOfVersion2(t *testing.T) {
+	ca := newAuthority(t, -hour, year)
+	keys := newNodeKeys(t)
+	one := ca.sign(t, request{version: cert.Version1, keys: keys, groups: []string{"one"}})
+	two := ca.sign(t, request{keys: keys, groups: []string{"two"}})
+	for _, text1 := range []string{one.cert + two.cert, two.cert + one.cert} {
+		id := two
+		id.cert = text1
+		result := newLibrary(hooks{}).Check(text(nil), newNetworkKey(), id.pki())
+		if got := groupsOf(t, result); got != `["two"],"groups_cut":false` || !strings.Contains(result, fingerprintOf(t, two.cert)) {
+			t.Error(result)
 		}
 	}
 }
