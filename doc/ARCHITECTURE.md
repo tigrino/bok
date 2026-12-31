@@ -951,7 +951,8 @@ all of them.
 invitation or reply, a computer a new certificate file and a reload. The app shows a hint 14 days
 before. On computers nothing warns. A certificate that is forgotten cuts its node off, and with
 it perhaps the only way to repair it. This does not scale with the number of nodes, so automatic
-renewal is a requirement (decision 24). There is no design yet.
+renewal is a requirement (decision 24). For phones there is a design in section 7.7, which the owner has
+not approved yet. It follows the first direction below. For computers the problem is still open.
 
 **What a solution must do**
 
@@ -986,6 +987,12 @@ The owner favours the second direction (2026-12-30), and the work on it is postp
 new look at decision 21, no enrolment server. Its design has to answer above all how the key of the
 second CA is protected, how the names in its certificates are kept under control, and how a stolen
 key is replaced. Both directions can also be combined.
+
+Section 7.7 fulfils the list above for phones as follows: `bok update` can run by a timer, so no action
+remains in each period. It refuses a certificate on the block list of the template. A phone cannot
+change its values, and no port is opened. A phone that sleeps for days follows when it wakes up, one
+that comes back after the end of its certificate needs an invitation. The administrator sees failures
+with `bok ctl bok-updates` on a lighthouse.
 
 ### 7.5 Names of hosts
 
@@ -1271,6 +1278,133 @@ the node itself.
 The addition to the patch consists of two new files, which cannot collide with changes of Nebula,
 and of four lines in `sign.go`.
 
+### 7.7 Automatic updates
+
+**Designed, not approved.** Nothing of this section is implemented. Formats, rules and tests are in
+[DESIGN.md](DESIGN.md) section 17.
+
+**Purpose.** A phone needs a new certificate from time to time, new settings when a computer or a
+group is added, and now and then a new network key. Today each of these takes an invitation or a
+reply, and an action of the user (section 7.4). With updates, the administrator's computer makes one
+**package** for each phone, and the lighthouses hand it out. The user confirms nothing as long as
+addresses, routes, DNS servers and the zone stay the same.
+
+```
+ computer with the CA key            lighthouses                      phone
+   |  bok update, one call per phone    |                                |
+   |  ---- package, any way ----------> |  directory, reload             |
+   |                                    |  <--- question, every hour --- |  inside the tunnel
+   |                                    |  ---- package, in parts -----> |  signature, then content
+   |                                    |                                |  store, activate, try out
+   |                                    |  <--- "in use" --------------- |
+   |  <--- bok ctl bok-updates -------- |                                |
+```
+
+A package contains what a reply of section 7.2 contains: CA certificates, the certificate of the
+phone, network keys and settings. It is always complete, so these always fit together. It is
+encrypted for the node key of the phone and signed with the CA key. Lighthouses only store and hand
+out. They sign nothing, decide nothing and hold no CA key, so decisions 20 and 21 stay as they are.
+The function is off by default at both ends.
+
+**What protects against what**
+
+| Attack | Protection |
+|---|---|
+| Package read by a lighthouse, or on the way to it | Encrypted for the node key of the phone |
+| Package changed or invented | Signature with the key of a CA that the phone has. It covers the encrypted content, so a phone parses nothing that this CA has not signed |
+| Older package that is still validly signed | The time of creation is under the signature. A phone takes only a greater one than the last. It is compared with this value, never with the clock |
+| Package for another phone | It names the node key, and only this one can decrypt it |
+| Signature of a package used for a reply, an invitation or a certificate, or the reverse | A context text of its own |
+| One lighthouse that hands out nothing, or something old | The phone asks all of its lighthouses |
+| Lighthouse used to flood others | A reply is never longer than its question and goes back through the same tunnel |
+| Phone that gives itself other groups, another name or address | It cannot ask for values. A certificate with another key, name or network is refused |
+| Mistake that would cut off all phones | A phone keeps the old settings until the new ones have reached a lighthouse, and goes back to them otherwise |
+
+**What it does not protect against**
+
+- *A stolen CA key.* Its owner can issue any certificate, as before. In addition he can now give all
+  phones new settings within an hour, if he also controls a lighthouse or the way to it. Whoever
+  signs with a timer has this key on a computer that is always on. It deserves the strictest
+  protection. The answer to a loss is a new CA and a new enrolment.
+- *A hacked lighthouse that withholds.* If all lighthouses of a phone do, it learns of nothing. The
+  administrator sees that the phone does not follow, if one honest lighthouse is asked as well.
+- *What a lighthouse sees.* Node key, time of creation, signer and size of each package, when a
+  phone asks, and which package it uses. The first is in the certificate that it knows anyway.
+- *Lies of a phone.* The report comes from the phone. A thief can say that a package is in use.
+- *A stolen phone.* It gets each package until its certificates are blocked, and with it a new
+  network key. So the order is: block it on all lighthouses first, then change the network key.
+  **All certificates that were signed for it and have not expired have to be blocked,** because each
+  of them opens the network. With a validity of one year and a new one every month these are about
+  twelve. `bok update` therefore keeps them together in one file, and does not sign a new
+  certificate if only settings or keys change.
+- *A node key that becomes known later.* It opens all packages that somebody has kept, with the
+  network keys and settings in them. The key stays the same with each update. Only an invitation or
+  a request with a new key changes it. The same holds for somebody who can calculate it with a
+  quantum computer one day, as for replies.
+- *Somebody who blocks the connection of a phone during the first minutes with new settings.* It
+  goes back to the old ones. This only delays, the report shows it, and the next package is tried
+  again.
+
+**Which key encrypts.** The node key, which Nebula uses for its handshakes. The administrator has
+its public half in the certificate, so no phone has to send anything, and phones that are in use
+already can take part. The specification of the Noise protocol advises against a second use of such
+a key without a careful analysis. DESIGN 17.4 contains ours: the two uses never calculate the same
+hash, and a phone decrypts only what the CA has signed. **We know no published proof for exactly
+this combination.** This point needs an independent opinion before the implementation.
+
+**Activating and going back.** An existing tunnel hides broken settings: in an experiment, a phone
+still got answers through its old tunnel after it had got a foreign CA, and also after a wrong
+address of the lighthouse. So after the change the library closes its tunnels to the lighthouses and
+connects again, and only a new tunnel counts. Nebula keeps the last address that worked for a host,
+even then. If the way to a lighthouse is changed, the node therefore has to be started again. In all
+other cases a reload is enough, which keeps the connections to the other nodes.
+
+**Changing the CA** works as in section 7.2, now without an action on the phones: both CAs to all,
+then certificates of the new CA, then the new CA alone. Three things are different:
+
+- The next step for a phone comes only when the report shows that it uses the package of the step
+  before. A lighthouse has one package for each phone. If it was replaced too early, a phone that
+  was off would get a package of a CA that it does not know.
+- At least one lighthouse keeps its certificate of the old CA until the last phone has both CAs.
+  Otherwise a phone that was off cannot connect to fetch anything.
+- It has to begin early. No certificate is valid for longer than its CA. In the last year of the CA,
+  the certificates of all phones therefore end on the same day as the CA. A phone that is off from
+  before the first step until this day needs a new invitation. A year before the end is a good time.
+
+**Changing the network key** is described in section 7.2. The two rounds of replies become packages.
+A node accepts all its keys, but it sends only with the first. **A phone that knows only the old key
+loses the network as soon as the lighthouses send with the new one, although they still accept the
+old one.** So the waiting time for phones that are off lies before this step: the lighthouses have
+the old key first and the new one second for as long as possible, for example 90 days. After a loss
+nobody can wait that long, and phones that were off need an invitation.
+
+**An expired certificate** cannot be renewed this way, because the phone gets no tunnel. A service
+that answers without a certificate was rejected by the owner. With a validity of one year and a new
+certificate every month, a phone has to be off for eleven months.
+
+**Computers** come later and are not part of the first version. The service may not write to
+`/etc/bok`. A command of root, started by a timer, could take the package from the running node and
+write certificate, CAs, network keys and block list. The settings of a computer belong to its
+administrator, so its package would have none. The format allows this already.
+
+**Alternatives**
+
+| Rejected | Reason |
+|---|---|
+| Certificate, settings and keys by three mechanisms | A phone could have new settings and an old key. Three formats, three reports |
+| Service that signs on request (section 7.4, second direction) | A CA key on a node that everybody can reach. Here the key can be on a computer that no phone reaches |
+| Second CA for issuing | Decided by the owner: too complicated for what it saves |
+| Signature inside of the encryption, as in a reply | Everybody who knows the node key could reach the decryption and the parser of a phone |
+| A key of its own for the encryption | Each phone has to send it to the administrator first. See DESIGN 17.4 |
+| Download from a web server | A second service with a name, an address and a certificate, outside of the VPN |
+| Certificate must end later than the present one | Near the end of a CA all of them end on the same day, so nothing could be changed any more, not even the CA. It would also prevent a change to a shorter validity |
+
+**Traffic.** A question and its answer have about 510 bytes on the line (calculated). With two
+lighthouses this is about 25 KB in a day. A package for a phone with 7 hosts in its settings has
+about 1300 bytes and takes 3 questions (measured). For an observer these are packets of random
+length like those for the list of names, and he sees that tunnels to the lighthouses are made again.
+If all phones do this within an hour, he can guess that there was an update.
+
 ## 8. Repository, build and packages
 
 ```
@@ -1510,7 +1644,8 @@ The permanent test suite must contain at least:
    itself is developed elsewhere.
 7. **Enrolment** and **invitations**, done, and used by the app in the emulator. The scan with a
    real camera is next.
-8. **Automatic renewal** of certificates, required, not designed yet (section 7.4).
+8. **Automatic renewal** of certificates, required. For phones designed, not approved, together with
+   settings and network keys (section 7.7). For computers not designed yet (section 7.4).
 9. **Names of hosts** on phones, version 1.1.0 (section 7.5).
 10. **Groups and large certificates**, version 1.2.0 (section 7.6).
 
@@ -1564,7 +1699,8 @@ Taken on 2026-12-29, unless another date is given:
     the owner on 2026-12-30, because joining with request and reply is too laborious in most
     cases. The request stays available.
 24. **Certificates must be renewed automatically**, on phones and computers. Required by the
-    owner on 2026-12-30. The solution is open, see section 7.4.
+    owner on 2026-12-30. For phones there is a design, not approved yet (section 7.7). For computers
+    the solution is open (section 7.4).
 25. **Bok provides the names of hosts on phones** (section 7.5). Decided by the owner on 2026-12-30:
     the phone holds the list and answers the names in the zone. Everything else, also every name
     without a dot, goes to the general resolution of the phone. Nodes are registered with their
