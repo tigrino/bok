@@ -279,6 +279,7 @@ func TestUpdateErrors(t *testing.T) {
 		{[]string{"-cert", "x", "-groups", ""}, "-template is missing"},
 		{[]string{"-cert", "x", "-groups", "", "-template", "x"}, "-out is missing"},
 		{[]string{"-cert", "x", "-groups", "", "-template", "x", "-out", "x"}, "-out: the name must end in .update"},
+		{[]string{"-cert", "a/x.update", "-groups", "", "-template", "x", "-out", "a/../a/x.update"}, "-cert and -out: the same file"},
 		{append(slices.Clone(usualUpdate), "-groups", "", "x"), "update accepts no arguments"},
 		{append(slices.Clone(usualUpdate), "-groups", "", "-renew-after", "0"), "-renew-after: must be positive"},
 		{append(slices.Clone(usualUpdate), "-groups", "", "-duration", "720h"), "-duration: must be longer than -renew-after"},

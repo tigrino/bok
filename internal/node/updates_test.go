@@ -605,3 +605,23 @@ func TestUpdaterStrangers(t *testing.T) {
 		t.Error("no contact")
 	}
 }
+
+// TestUpdaterEarlyAnswer: the list of names arrives between the call of the app and the first question,
+// which must not be put off for an hour then.
+func TestUpdaterEarlyAnswer(t *testing.T) {
+	f := newUpdaterFixture(t, newAuthority(t), one)
+	f.at = 5 * time.Second
+	f.begin(UpdateState{Allowed: true})
+	f.noteAnswer()
+	f.run(time.Second)
+	f.wantSent("after the start", "5 1")
+
+	f = newUpdaterFixture(t, newAuthority(t), one)
+	f.begin(UpdateState{})
+	f.run(5 * time.Second)
+	f.sent = nil
+	f.begin(UpdateState{Allowed: true})
+	f.noteAnswer()
+	f.run(time.Second)
+	f.wantSent("allowed later, during the first attempt", "5 1")
+}

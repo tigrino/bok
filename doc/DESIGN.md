@@ -5785,7 +5785,7 @@ fingerprint follows for each certificate that has left the record. With exit cod
 
 | Error, on stderr as `bok: TEXT` | Exit code |
 |---|---|
-| `-cert is missing`, also `-groups`, `-template`, `-out`; `update accepts no arguments`; `-out: the name must end in .update` | 2 |
+| `-cert is missing`, also `-groups`, `-template`, `-out`; `update accepts no arguments`; `-out: the name must end in .update`; `-cert and -out: the same file` | 2 |
 | `-renew-after: must be positive`, `-duration: must be longer than -renew-after`. Otherwise a certificate could end before it is renewed | 2 |
 | `CERT: the certificates belong to different nodes` | 1 |
 | `CERT: no certificate of a node`, `CERT: larger than 64 KiB`, `CERT: uses the curve P256, updates need Curve25519` | 1 |

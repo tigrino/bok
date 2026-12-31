@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -120,6 +121,8 @@ func parseUpdate(args []string) (*update, error) {
 		return nil, errors.New("-out is missing")
 	case !strings.HasSuffix(u.out, updateEnding):
 		return nil, errors.New("-out: the name must end in " + updateEnding)
+	case filepath.Clean(u.out) == filepath.Clean(u.cert):
+		return nil, errors.New("-cert and -out: the same file")
 	case u.renewAfter <= 0:
 		return nil, errors.New("-renew-after: must be positive")
 	case u.duration <= u.renewAfter:

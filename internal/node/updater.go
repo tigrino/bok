@@ -153,6 +153,10 @@ func (u *updater) begin(state UpdateState) {
 	isAllowedNow := u.began && state.Allowed && !u.state.Allowed
 	u.state = state
 	if isAllowedNow {
+		// Questions on their way have said that nothing is wanted.
+		for _, a := range u.asked {
+			a.fetch = nil
+		}
 		u.next = u.uptime()
 		u.wake()
 	}
@@ -188,7 +192,10 @@ func (u *updater) noteAnswer() {
 	before := u.reached
 	if !before {
 		u.reached = true
-		u.plan(u.uptime())
+		// Questions that are due now but not sent yet must not be put off.
+		if now := u.uptime(); u.next > now {
+			u.plan(now)
+		}
 	}
 	u.mu.Unlock()
 	if !before {
@@ -348,12 +355,13 @@ func (u *updater) receive(r reply) {
 		return
 	}
 	a := u.asked[i]
-	state := a.fetch.Reply(r.message)
+	fetch := a.fetch // begin can remove it
+	state := fetch.Reply(r.message)
 	now := u.uptime()
 	a.since, a.sent = now, 0
 	a.bytes += len(r.message)
 	u.answered = now
-	data, allowed := a.fetch.Received(), u.state.Allowed
+	data, allowed := fetch.Received(), u.state.Allowed
 	u.mu.Unlock()
 	u.noteAnswer()
 
@@ -365,7 +373,7 @@ func (u *updater) receive(r reply) {
 	case names.FetchUnchanged:
 		u.finish(a, 0)
 	case names.FetchFailed:
-		if a.fetch.IsTooLong() || a.bytes > smallLoss {
+		if fetch.IsTooLong() || a.bytes > smallLoss {
 			u.finish(a, ProblemDamaged)
 		} else {
 			u.finish(a, 0)
