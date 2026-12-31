@@ -196,11 +196,14 @@ func (i *invitation) run() error {
 	if err != nil {
 		return err
 	}
-	known := make([]cert.Certificate, len(i.known))
-	for n, c := range i.known {
-		known[n] = c.crt
+	var known, phones []cert.Certificate
+	for _, c := range i.known {
+		known = append(known, c.crt)
+		if c.phone {
+			phones = append(phones, c.crt)
+		}
 	}
-	warnings = append(warnings, i.nameWarnings(known)...)
+	warnings = slices.Concat(warnings, i.nameWarnings(known), i.groupWarning(phones))
 	if err := i.rehearse(); err != nil {
 		return err
 	}

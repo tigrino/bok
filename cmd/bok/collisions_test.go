@@ -160,8 +160,8 @@ func TestLighthouseNames(t *testing.T) {
 			t.Errorf("%s: %q", name, got)
 		}
 		// The certificate from both places counts once.
-		known, unreadable := readableCertificates()
-		if got := e.nameWarnings(known); len(unreadable) != 0 || !strings.Contains(got[len(got)-1], "like \"nas\" at 10.20.30.5") || strings.Count(strings.Join(got, ""), "like") != 1 {
+		phones, nodes, unreadable := readableCertificates()
+		if got := e.nameWarnings(append(phones, nodes...)); len(unreadable) != 0 || !strings.Contains(got[len(got)-1], "like \"nas\" at 10.20.30.5") || strings.Count(strings.Join(got, ""), "like") != 1 {
 			t.Errorf("%s: %q", name, got)
 		}
 	}

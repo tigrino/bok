@@ -195,8 +195,8 @@ func (e *enrolment) run() error {
 	if err != nil {
 		return err
 	}
-	known, unreadable := readableCertificates()
-	warnings = slices.Concat(warnings, unreadable, e.nameWarnings(known))
+	phones, nodes, unreadable := readableCertificates()
+	warnings = slices.Concat(warnings, unreadable, e.nameWarnings(slices.Concat(phones, nodes)), e.groupWarning(phones))
 	if err := e.showSummary(warnings); err != nil {
 		return err
 	}

@@ -22,10 +22,11 @@ import (
 // lighthouse. The tests replace it.
 var lighthouseNames = "/var/lib/bok/" + node.NamesFile
 
-// readableCertificates returns the certificates in the files that "bok invite" reads, too. Here
-// they serve only for a warning, so files that cannot be used cause another one and no error.
-func readableCertificates() (found []cert.Certificate, warnings []string) {
-	for _, directory := range []string{phonesDirectory, "."} {
+// readableCertificates returns the certificates in the files that "bok invite" reads, too, first those
+// in "phones". Here they serve only for a warning, so files that cannot be used cause another one and
+// no error.
+func readableCertificates() (phones, nodes []cert.Certificate, warnings []string) {
+	read := func(directory string) (found []cert.Certificate) {
 		files, _ := filepath.Glob(filepath.Join(directory, "*.crt"))
 		for _, name := range files {
 			certificates, err := certificatesFrom(name, directory == phonesDirectory)
@@ -34,8 +35,10 @@ func readableCertificates() (found []cert.Certificate, warnings []string) {
 			}
 			found = append(found, certificates...)
 		}
+		return found
 	}
-	return found, warnings
+	phones, nodes = read(phonesDirectory), read(".")
+	return phones, nodes, warnings
 }
 
 // certificatesFrom returns nothing for a file in the current directory that does not belong to
@@ -69,10 +72,6 @@ func (e *enrolment) nameWarnings(known []cert.Certificate) (warnings []string) {
 	if err != nil {
 		return nil
 	}
-	c, err := loadTemplate(e.template)
-	if err != nil {
-		return nil
-	}
 	store, _, err := node.ReadNames(lighthouseNames)
 	if err == nil {
 		known = append(slices.Clone(known), store.Certificates()...)
@@ -84,11 +83,8 @@ func (e *enrolment) nameWarnings(known []cert.Certificate) (warnings []string) {
 		}
 		warnings = append(warnings, warning)
 	}
-	blocked := make(map[string]bool)
-	for _, entry := range c.GetStringSlice("pki.blocklist", nil) {
-		blocked[strings.ToLower(strings.TrimSpace(entry))] = true
-	}
-	known = slices.DeleteFunc(slices.Clone(known), func(c cert.Certificate) bool { return blocked[fingerprintOf(c)] })
+	blocked := e.blocked()
+	known = slices.DeleteFunc(slices.Clone(known), func(c cert.Certificate) bool { return slices.Contains(blocked, fingerprintOf(c)) })
 
 	name, networks := e.content.Name, e.content.Networks
 	for _, c := range names.Collisions(name, networks, known, settings.Zone, e.now) {
@@ -103,6 +99,62 @@ func (e *enrolment) nameWarnings(known []cert.Certificate) (warnings []string) {
 			quotedASCII(name), addresses(c, networks), quotedASCII(c.Name()), fingerprintOf(c), answered(c.Name(), settings)))
 	}
 	return warnings
+}
+
+// blocked returns the fingerprints in pki.blocklist of the template, in the form that Nebula compares.
+func (e *enrolment) blocked() []string {
+	c, err := loadTemplate(e.template)
+	if err != nil {
+		return nil // checkTemplate has accepted it
+	}
+	var blocked []string
+	for _, entry := range c.GetStringSlice("pki.blocklist", nil) {
+		blocked = append(blocked, strings.ToLower(strings.TrimSpace(entry)))
+	}
+	return blocked
+}
+
+// maxShownGroups keeps the warning short.
+const maxShownGroups = 5
+
+// groupWarning returns a warning if the phone gets no groups, although others have some. Then it would
+// connect, and some computers would not answer. phones are the certificates in "phones".
+func (e *enrolment) groupWarning(phones []cert.Certificate) []string {
+	if len(e.content.Groups) > 0 {
+		return nil
+	}
+	pool := cert.NewCAPool()
+	for _, ca := range e.cas {
+		pool.AddCA(ca) // checkCAs has accepted them
+	}
+	for _, fingerprint := range e.blocked() {
+		pool.BlocklistFingerprint(fingerprint)
+	}
+	var groups []string
+	for _, c := range phones {
+		if _, err := pool.VerifyCertificate(e.now, c); err == nil && !c.IsCA() {
+			shown, _ := node.DisplayGroups(c.Groups())
+			groups = append(groups, shown...)
+		}
+	}
+	if len(groups) == 0 {
+		return nil
+	}
+	slices.Sort(groups)
+	groups = slices.Compact(groups)
+	more := ""
+	if rest := len(groups) - maxShownGroups; rest > 0 {
+		groups, more = groups[:maxShownGroups], fmt.Sprintf(" and %d more", rest)
+	}
+	for i, group := range groups {
+		groups[i] = quotedASCII(group)
+	}
+	remedy := "Use -groups to set them."
+	if e.existing != nil {
+		remedy = "Sign a new certificate with -groups to set them."
+	}
+	return []string{fmt.Sprintf("no groups, although certificates in phones have some: %s%s. Firewall rules for groups do not let this phone in. %s",
+		strings.Join(groups, ", "), more, remedy)}
 }
 
 func answered(name string, settings *names.Settings) string {
