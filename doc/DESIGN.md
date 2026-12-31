@@ -1,7 +1,7 @@
 # Bok implementation design
 
 Author: Albert 'Tigr' Zenkoff
-Status: Reviewed
+Status: Reviewed. Section 17 is a design for a later version, not approved and not implemented
 Date: 2026-12-31
 
 This document fixes the implementation details that [ARCHITECTURE.md](ARCHITECTURE.md)
@@ -5402,3 +5402,769 @@ letters and digits, then names of 2 and 3 characters.
 
 Not tested: real lines with less than 1500 bytes, such as mobile networks and PPPoE, and whether and
 where fragments are dropped in practice.
+
+## 17. Updates
+
+**Designed, not approved, not implemented.** ARCHITECTURE 7.7 explains the purpose and the risks.
+This section uses the terms, functions and rules of sections 13 and 15 and describes the
+differences. In brief: `bok update` makes a package with the content of a reply. A lighthouse reads
+it from a directory and hands it to the node with this key, over the messages of section 15.6. The
+library checks it, and the app stores and activates it.
+
+### 17.1 Packages
+
+No new package of Go is needed.
+
+| Place | Addition |
+|---|---|
+| `enroll` | format of a package: make, read, check. Parser and checks are those of section 13.5 |
+| `names` | the exchange in parts of section 15.7 for any content, not only a list. `Answer` and `Fetch` keep their behaviour |
+| `config` | the section `bok_updates` |
+| `node` | service of a lighthouse, questions of a phone, attempt with new settings |
+| `libbok` | three functions |
+| `cmd/bok` | `bok update` |
+| `patches/` | the handler of section 15.6 also gets the certificate of the peer, one changed line |
+
+```go
+package enroll
+
+// Update is a package that was read. Nothing in it is certain before Verify.
+type Update struct {
+	NodeKey [32]byte  // public, for whom it is
+	Created time.Time // whole seconds
+	Signer  [32]byte  // fingerprint of the CA certificate
+	/* unexported: the bytes */
+}
+
+func ReadUpdate(data []byte) (*Update, error)        // step 1 of section 17.3
+func (u *Update) Verify(cas *cert.CAPool) error       // steps 4 and 5
+// Open decrypts and checks the content. present is the certificate in use.
+func (u *Update) Open(nodeKey string, present cert.Certificate) (*Opened, error) // steps 6 to 9
+
+// SealUpdate checks the result like Verify and Open.
+func SealUpdate(p *Reply, caKey ed25519.PrivateKey) ([]byte, error)
+```
+
+### 17.2 Package
+
+A binary file, because it never passes through a clipboard or a message to a person. Integers are
+big endian.
+
+```
+offset  size  content
+0       8     "bokupd1" and a line break. The digit is the version
+8       32    public node key of the receiver, X25519
+40      4     time of creation, Unix time in seconds
+44      32    fingerprint of the CA certificate of the signer
+76      32    encapsulated key         \  result of HPKE Seal
+108     ...   ciphertext with tag, 16  /
+end-64  64    signature
+```
+
+At least 188 and at most 65536 bytes. The first 76 bytes are the *header*.
+
+**Encryption.** HPKE as in section 13.5 with the same parameters, for the node key. `info` is `bok
+update 1` followed by the header. So the content cannot be moved under another header.
+
+**Plaintext.** That of section 13.5 without the signature. Its first 32 bytes are the public node
+key instead of the hash of a request. Node key and time must be those of the header. The repetition
+costs 36 bytes and leaves the parser as it is.
+
+- `configuration` can be empty: "the settings stay as they are". This is reserved for computers. The
+  library refuses it.
+- There is no field for later additions. Another content is another version.
+
+**Signature.** Ed25519ctx with the key of the CA over everything in front of it, with the context
+`bok update 1`. By section 13.5 it can never be valid as that of a certificate, and by its context
+never as that of a reply or an invitation.
+
+**The signer is the issuer of the certificate** in the package, as in a reply.
+
+**Time of creation.** It only grows for one node. `bok update` makes sure of that (section 17.5). It
+is the version number of a package. Two packages for a node with the same time count as the same
+one.
+
+**Why the header names the signer.** The first check is then one comparison and one signature, and
+"unknown CA" can be distinguished from "damaged" in the report. **Why the node key and not its
+hash:** the lighthouse compares it with the certificate of the tunnel. Every member can see the key
+in this certificate, so a hash would hide nothing.
+
+Size, measured with a prototype: 580 to 620 bytes and the settings, with one CA, 2 groups and 1 or 2
+network keys. Settings for a phone with 7 hosts, 2 lighthouses, 2 relays and 3 firewall rules had
+644 bytes, the package 1231. With 12 blocked fingerprints 2133, with 100 of them 8381. Compression
+would save about 360 bytes of the first one, and is left out as in section 13.2.
+
+### 17.3 Checks in the node
+
+In this order. The first failure ends them. Steps 1 to 5 read nothing but the header.
+
+| Step | Check | Report |
+|---|---|---|
+| 1 | 188 to 65536 bytes, `bokupd1` and a line break. The size is checked before the first byte is fetched | `damaged` |
+| 2 | the receiver is the own node key | `damaged` |
+| 3 | the time of creation is greater than `seen` (section 17.8) | none, nothing happens |
+| 4 | the signer is one of the CAs in `pki.ca` of the settings in use. An expired one counts, as in section 13.5 | `other_ca` |
+| 5 | the signature | `damaged` |
+| 6 | decryption | `content` |
+| 7 | plaintext: steps 6 and 8 of section 13.5. Node key and time are those of the header, the issuer of the certificate is the signer | `content` |
+| 8 | the certificate is not a CA, `VerifyCertificate` accepts it with the CAs of the package at its own `NotBefore`, and it has the own public node key | `certificate` |
+| 9 | name, networks and unsafe networks are those of the certificate in use. The order of the networks does not count | `certificate` |
+| 10 | `Library.Check` accepts settings, network keys and certificates, with the private node key. This includes the present validity and the block list | `settings`, or `certificate` for the codes `cert`, `cert_expired` and `cert_not_yet_valid` |
+
+- **Groups may differ,** in both directions. This is how a change of groups reaches a phone.
+- **The end of the certificate is not compared** with that of the present one. The signer is
+  trusted, and the time of creation protects the order. An earlier version of this design demanded a
+  later end. That fails in the last year of a CA, when all certificates end with it, and it would
+  prevent a change to a shorter validity. `bok update` warns instead.
+- The certificate may be the one in use.
+- The package can bring other CAs, as a reply can.
+- The time of creation is not compared with the clock. Step 10 uses the clock for the validity, as
+  every start does.
+- A thief of the CA key passes all checks. Nobody else gets beyond step 5.
+
+### 17.4 The node key for two purposes
+
+Nebula uses the node key in the handshake `Noise_IX_25519_..._SHA256`. Here it is the key of an HPKE
+receiver as well. The specification of Noise (section 14) says that a static key pair should not be
+used outside of Noise, and that doing it anyway "would require extremely careful analysis". RFC 9180
+separates its own modes and algorithms by labels, but says nothing about foreign protocols.
+
+What we checked by reading both specifications:
+
+- **Both calculate X25519 with the node key and give the result only to HMAC-SHA256.** These inputs
+  can never be equal, because they already differ in length:
+
+  | | Key of HMAC | Message |
+  |---|---|---|
+  | HPKE, `LabeledExtract` in the KEM | empty, so 64 zero bytes | `HPKE-v1`, `KEM`, number of the KEM, `eae_prk`, then the 32 bytes of the result |
+  | Noise, `MixKey` | the chaining key, 32 bytes of an earlier hash | exactly the 32 bytes of the result |
+
+  If HMAC-SHA256 behaves like a random function, the outputs of one say nothing about those of the
+  other.
+- **An attacker can use a phone to test a value.** He sends the encapsulated key of a recorded
+  package as his ephemeral key in a handshake. The phone calculates the same result as for the
+  package, but only uses it in `MixKey`. From the reply he can see whether a value that he already
+  has is right, not what it is. The security of HPKE is proved under an assumption that allows such
+  tests (gap Diffie-Hellman, RFC 9180 section 9.1).
+- **The other direction is closed.** A phone decrypts only packages with a valid signature. So
+  nobody except the owner of the CA key gets an answer from HPKE about a value of his choice.
+- The key is used for nothing else. The encryption key of a request (section 13.3) is a separate
+  one.
+
+**What is missing:** a published proof for Noise and HPKE with one key, and the opinion of somebody
+who does this for a living. The argument needs HMAC-SHA256 as an ideal function.
+
+**Alternative: a key of its own.** The device creates a second key pair. Its public half goes to the
+administrator with the request, or the invitation contains the private half. This needs a new
+version of the formats of sections 13 and 14, a list of these keys at the administrator, and a new
+invitation for each device in use. A key cannot be derived from the node key instead, because the
+administrator has only its public half. If the review objects to the shared key, this is the way,
+and only the first 32 bytes of the header and section 17.5 change.
+
+**No forward secrecy.** Whoever gets the private node key later opens all packages that he has kept.
+RFC 9180 says the same about HPKE in general.
+
+### 17.5 bok update
+
+```
+bok update -cert FILE -template FILE -out FILE [flags]
+```
+
+| Flag | Meaning | Default |
+|---|---|---|
+| `-cert FILE` | the certificates of this node, see below. The new one is added | required |
+| `-template FILE` | complete settings of the node, rules of section 13.7 | required |
+| `-out FILE` | the package. Its name must end in `.update` | required |
+| `-groups LIST` | groups. An empty value means none | those of the present certificate |
+| `-duration TIME` | validity of a new certificate from now on | `8760h`, at most until the CA ends |
+| `-renew-after TIME` | age at which a certificate is replaced | `720h` |
+| `-ca-crt`, `-ca-key`, `-keys` | as for `bok enroll` | `ca.crt`, `ca.key`, `keys` |
+
+There is no question, no terminal is used, and no other argument is allowed. The passphrase of the
+CA key comes from the environment variable `NEBULA_CA_PASSPHRASE`, as for `bok-cert sign`. Like `bok
+enroll`, the command works on Linux only.
+
+**The file of -cert** is the record of one node. It contains all certificates that were signed for
+it and have not expired, the newest first. The *present* certificate is the one with the latest
+`NotBefore`. They must all have the same public key, name, networks and unsafe networks. A file with
+one certificate, from `bok-cert sign`, `bok enroll` or `bok invite`, is a good beginning. `bok-cert
+print` and `bok invite -list` show all certificates in such a file (tried). This matters for a lost
+phone: every one of them has to go on the block list.
+
+**Exit codes**
+
+| Code | Meaning |
+|---|---|
+| 0 | a new package was written |
+| 3 | nothing to do, nothing was written |
+| 1 | failed. The old package is unchanged |
+| 2 | wrong call. Other commands of `bok` use 1 for this, but a timer has to distinguish the two |
+
+**Procedure**
+
+1. Read the command line and all files, with the rules of section 13.7 for each kind. Lock the
+   directory of `-out` with `flock` and wait for it if necessary. Several calls at the same time
+   then run one after the other, also for the same node.
+2. Check the CA as in section 13.7, and the certificates as described above. The present one must
+   have been issued by a CA of `-ca-crt`, because the node would otherwise not know the signer. It
+   must not have expired and must not be on `pki.blocklist` of the template.
+3. Decide whether a **new certificate** is needed. It is if one of these is true:
+   - the groups differ from those of the present one, as a set
+   - the present one was not issued by the first CA of `-ca-crt`, which signs
+   - it is older than `-renew-after`, except if it already ends together with the CA and a new one
+     would, too
+
+   Otherwise the package contains the present certificate.
+4. Without a new certificate, compare the content with the last package, see below. If it is the
+   same: exit code 3.
+5. Check the template as in section 13.7, with the values of the certificate that the package will
+   have.
+6. Open the CA key. Sign the certificate if necessary: version, `NotBefore` and the end of the
+   validity as in section 13.7, public key, name, networks and unsafe networks of the present one.
+7. Make the package. The time of creation is the clock of this computer, but at least one second
+   more than that of the package in `-out`.
+8. Write the certificates if there is a new one, then the package, then the state. Each is written
+   to a new file in the same directory, flushed, and renamed. Certificates that have expired are
+   left out.
+9. Print the result.
+
+**Nothing to do.** The program cannot read its own package, because that is encrypted for the node.
+So it keeps a file beside it, `FILE.state`, mode 0600:
+
+```
+bokupdate1
+content 9f3c...
+package 41d0...
+```
+
+`content` is the SHA-256 of `bok update content 1` and the plaintext with a time of creation of 0.
+`package` is the SHA-256 of the file in `-out`. If both are right, the package is up to date. The
+hash covers the network keys, which nobody can guess, so it does not betray the settings to somebody
+without them.
+
+Everything that is missing, damaged or does not fit leads to a new package, never to an error. This
+also makes an interruption harmless: if only the certificate was written, the next call takes it for
+the new package and signs no further one. If the state is missing, the same content is packed once
+more with a greater time.
+
+**The clock.** If it is behind `NotBefore` of the present certificate, the program ends with an
+error. If the last package is more than one day in the future, there is a warning, and the time goes
+on in steps of one second until the clock has caught up. A package with a time far in the future is
+therefore no dead end, as long as it is not deleted.
+
+**Messages.** Stdout:
+
+```
+Certificate: nodes/phone1.crt, fingerprint 1cd91f924a7e..., valid until 2027-12-31 21:00 UTC
+Package:     updates/phone1.update, 1231 bytes, created 2026-12-31 21:05 UTC
+```
+
+The first line begins with `Present certificate:` if no new one was signed. With exit code 3 there
+is only `Nothing to do: updates/phone1.update, certificate valid until 2027-12-31 21:00 UTC`.
+
+| Warning, on stderr as `Warning: TEXT` | Case |
+|---|---|
+| those of section 13.7, in the order of section 16.3 without those about names and addresses, which do not change | also about size and missing groups |
+| `the certificate ends with the CA "NAME" on DATE, before the validity that was asked for` | also with exit code 3 |
+| `the new certificate ends before the present one, on DATE instead of DATE` | not if the CA is the reason |
+| `the last package was made in the future, at TIME` | |
+
+| Error, on stderr as `bok: TEXT` | Exit code |
+|---|---|
+| `-cert is missing`, also `-template`, `-out`; `update accepts no arguments`; `-out: the name must end in .update` | 2 |
+| `-duration: must be longer than -renew-after`. Otherwise a certificate could end before it is renewed | 2 |
+| `CERT: the certificates belong to different nodes` | 1 |
+| `CERT: no certificate of a node` | 1 |
+| `certificate: expired, this node needs an invitation` | 1 |
+| `certificate: was not issued by a CA in CA-CRT` | 1 |
+| `certificate: is on the block list of the template` | 1 |
+| `clock: behind the present certificate` | 1 |
+| `CA key: needs a passphrase in NEBULA_CA_PASSPHRASE`, `CA key: wrong passphrase or damaged file` | 1 |
+| `the package is too large` | 1 |
+| those of section 13.7 for files, CA, template and certificate | 1 |
+
+### 17.6 Settings
+
+A section of its own, next to `bok` and `bok_names`. Nodes up to 1.2.0 ignore it, as every unknown
+section.
+
+```yaml
+# phone                             # lighthouse
+bok_updates:                        bok_updates:
+  fetch: true                         directory: /etc/bok/updates
+```
+
+| Option | YAML type | Default | Meaning |
+|---|---|---|---|
+| `fetch` | `!!bool` | `false` | the node asks its lighthouses for packages. Only in the library, the program ignores it with a warning |
+| `directory` | `!!str` | none | a lighthouse hands out the packages in this directory. An absolute path. The library ignores it with a warning |
+
+- Rules for files, types, lines and errors as in section 15.2. Texts: `bok_updates: must be a
+  mapping`, `bok_updates.NAME: unknown option`, `bok_updates.fetch: must be true or false`,
+  `bok_updates.directory: must be an absolute path`.
+- Warnings: `bok_updates.fetch is ignored, only the library fetches updates`, `bok_updates.directory
+  is ignored in the library`, and `bok_updates.directory is ignored, this node is no lighthouse`.
+- Both take effect with a reload.
+- `bok invite -settings` does not write the section. Whoever wants updates adds `fetch: true` to
+  `phone.yml`. This is the permission of the administrator. The user of the phone decides in the app
+  as well (section 17.9).
+- **A package without `fetch: true` ends the updates** of this phone. Only an invitation or a reply
+  changes that. `bok update` warns: `bok_updates.fetch is not set, this is the last package that the
+  node takes`.
+
+### 17.7 Lighthouse
+
+**Directory.** At the start and in each reload, the node reads all files in `directory` whose name
+ends in `.update`. Subdirectories do not count. Each must be a regular file of at most 65536 bytes,
+opened as in section 15.8. The lighthouse makes checks 1, 4 and 5 of section 17.3 with its own
+`pki.ca`, and keeps the packages in memory by node key.
+
+- **Names of the files have no meaning.** Names of nodes cannot serve as file names in general.
+- Two files for one node: the one with the greater time counts, the other one is reported.
+- At most 4096 files and 16 MiB together. The rest is reported.
+- A file that cannot be used is left out. **The reload counts as failed then,** so `bok ctl reload`
+  ends with exit code 1 and the timer of the administrator notices it. All other files are in force.
+  At the start there is only the log, because a lighthouse must not stay down for this.
+- The administrator copies a file to a name with another ending, renames it, and then reloads.
+  Reading the directory again without a reload was left out: a reload tells whether it worked.
+- The files are encrypted, so they may be readable for everybody. The service runs as the user `bok`
+  and needs only to read them. `bok.service` needs no change.
+- After a change of the CA in `pki.ca`, a package of the former CA is no longer accepted. The order
+  of ARCHITECTURE 7.7 avoids this.
+
+**Answers.** The handler gets the certificate of the tunnel and looks for a package with its public
+key. Another certificate for the same key also gets it. It belongs to the same device, or to
+somebody who has its private key and could decrypt the package anyway. The lighthouse sends nothing
+unless a node asks.
+
+**Report.** For each node key, the lighthouse remembers what the last question said, in memory only,
+for at most 4096 nodes. The question comes at least every hour from a phone that is awake, so the
+table is soon complete again after a restart. `since` says how old it is.
+
+`bok ctl bok-updates -json`:
+
+```json
+{
+  "since": "2026-12-31T04:00:00Z",
+  "directory": "/etc/bok/updates",
+  "nodes": [
+    {"key": "8f40c5ad...", "name": "phone1.bok", "addrs": ["10.20.30.7"], "fingerprint": "1cd9...",
+     "expires": "2027-12-31T21:00:00Z", "offered": "2026-12-31T21:05:00Z", "used": "2026-12-31T21:05:00Z",
+     "problem": null, "problem_with": null, "asked": "2026-12-31T21:40:12Z"}
+  ],
+  "files": [{"file": "old.update", "problem": "another file for the same node is newer"}]
+}
+```
+
+- One entry for each package and for each node that has asked, sorted by name, then by key. `key` is
+  the public key as `bok-cert print` shows it.
+- `name`, `addrs`, `fingerprint` and `expires` are those of the certificate **in the tunnel** of the
+  last question. If the node has not asked, `name` and `addrs` come from the certificate of this key
+  in the store of section 15.8, if there is one, and the two others are null.
+- `offered` is the time of creation of the package in the directory, `used` that of the settings in
+  use. Both can be null. `used` greater than `offered` means that this lighthouse has an old file.
+- `problem` is a word of section 17.8 or null, and `problem_with` the time of the package that it is
+  about.
+- Without `directory`, or on a node that is no lighthouse: `{"since": null, "directory": null,
+  "nodes": [], "files": []}`.
+- Each lighthouse knows only its own part. The newest `asked` counts.
+
+As text, one line for each node with the same values, for example:
+
+```
+packages: 1 in /etc/bok/updates, questions since 2026-12-31T04:00:00Z
+phone1.bok  10.20.30.7  until 2027-12-31T21:00:00Z  offered 2026-12-31T21:05:00Z  used 2026-12-31T21:05:00Z  asked 2026-12-31T21:40:12Z
+```
+
+Everything passes the filters of section 15.8.
+
+### 17.8 Messages
+
+Two new kinds of the message of section 15.7. Nodes with 1.1.0 and 1.2.0 do not answer kind 3, and
+those with 1.0.0 drop the whole message (read). Header and answers are those of section 15.7, with a
+package in place of the list. Kind 3 is the question, kind 4 the answer. The question has more
+fields:
+
+```
+offset  size  content
+0       50    as in section 15.7, with kind 3
+50      4     used: time of creation of the settings in use, 0 if not known
+54      4     seen: greatest time that the node needs no more
+58      1     problem: number from the table below, or 0
+59      4     time of the package with this problem, or 0
+63      ...   zeros, ignored
+```
+
+| Question | Answer |
+|---|---|
+| there is no package for this key, or its time is not greater than `seen` | offset 0, hash of zeros, length 0, no part: nothing new |
+| otherwise | as in section 15.7. The first question has a hash of zeros, so the package begins at once |
+
+- An answer is never longer than its question, because a part still has at most n - 50 bytes. The
+  lighthouse needs no memory for an exchange.
+- **Lengths.** The first question has 126 to 350 bytes, so its answer always contains the whole
+  header of the package. Further ones have 600 to M. If M is less, the rule of section 15.7 applies.
+- **Fetching** follows section 15.7 with 65536 as the limit for the length. After the first part the
+  node makes steps 1 to 4 of section 17.3 and ends the exchange if one fails. At the end the hash
+  must be right. Then the other steps follow.
+- Measured between two nodes on one computer, with random lengths: 1300 bytes take 3 questions, 2200
+  take 4, 8400 take 11 and 65536 take 83. At 250 ms each, the last one needs 21 seconds.
+
+| Number | Word | Set by | Meaning |
+|---|---|---|---|
+| 1 | `asking` | app | the user has not answered yet |
+| 2 | `declined` | app | the user does not want it |
+| 3 | `unreached` | app | no lighthouse was reached with it, the old settings are in use again |
+| 4 | `storage` | app | it could not be stored |
+| 5 | `activation` | app | the node did not take it over |
+| 16 | `other_ca` | library | section 17.3 |
+| 17 | `damaged` | library | |
+| 18 | `content` | library | |
+| 19 | `certificate` | library | |
+| 20 | `settings` | library | |
+
+A lighthouse shows an unknown number as `code N`.
+
+**The certificate of the peer.** The handler of section 15.6 gets it as a further argument:
+
+```go
+type BokHandler func(peer *cert.CachedCertificate, from []netip.Addr, message []byte) (reply []byte)
+```
+
+`hostinfo.GetCert()` returns it, with its fingerprint. It is the one of exactly this tunnel. Asking
+`Control` for the certificate of an address could return that of a newer tunnel. The handler must
+not change it, and must not call `MarshalForHandshakes` (section 16.5).
+
+### 17.9 Phone: asking
+
+**When.** The node asks each lighthouse of `AskedLighthouses` (section 15.9)
+
+- when the app calls `bok_update_begin`, so after each start
+- after `bok_rebind`, if the last questions are more than 10 minutes old or none was answered
+- when 60 to 75 minutes have passed since the last questions, a new random number each time. If none
+  of them got as far as a tunnel, after 10 minutes
+
+A goroutine looks once a minute at `CLOCK_BOOTTIME`, which also counts the time asleep. Go's timer
+stands still while the phone sleeps, so it looks after one minute of being awake in total. It wakes
+no phone. While a phone is awake, Nebula's own timers run every 0.1 to 10 seconds (read), so one
+more in a minute does not matter. **How often a phone gets this far in a night is not measured.**
+
+**One attempt** for each lighthouse, at the same time, with the repetitions and the end of section
+15.9: after 1 and 3 seconds, 7 seconds for each question, 120 seconds in total. Each finished
+package goes through section 17.3 by itself. The first one that is newer wins, a later one replaces
+it only if it is newer still. If two lighthouses have the same package, it is fetched twice. That is
+a few KB in a month, and an agreement between the attempts would be more code than it saves.
+
+**A lighthouse that sends something unusable** (`damaged`, or an exchange that breaks off after more
+than 1 KB) is asked again after one hour, then after 2, 4 and so on up to 24 hours, until it answers
+properly or the node starts again. Otherwise a hacked one could cause 64 KiB every hour.
+
+**What the library remembers** during a run, and the app for good:
+
+| Value | Meaning |
+|---|---|
+| `used` | time of creation of the settings with which the node runs |
+| `seen` | the greatest time of a package that needs no further attention: taken over, declined or `unreached`. Never less than `used` |
+
+The library raises its own `seen` for each package that it has given to the app or refused, so
+nothing is fetched twice in one run. After a new start it begins with the value of the app. A
+package that the library refuses is therefore fetched once in each run, and can be accepted later,
+for example when the clock of the phone is right again.
+
+**The choice of the user** for each network is a matter of the app:
+
+| Choice | Behaviour of the app |
+|---|---|
+| automatic | takes a package over at once, unless it needs a question |
+| ask | reports `asking` and asks before it does |
+| off | calls `bok_update_begin` with `ask` 0, so the node asks no lighthouse. The report then shows no question from this phone |
+
+After an invitation or reply with `fetch: true` the choice is "automatic", and the page before
+joining says so. That is a proposal. The owner decides.
+
+**A question is always needed** if `bok_check` of the new settings differs from what the user has
+confirmed in: routes, `dns`, the zone, the search domains, or "all traffic". Addresses cannot differ
+(step 9). Everything else is taken over silently, also groups, firewall, block list and fixed names.
+The app has this comparison already.
+
+### 17.10 Library
+
+`BOK_INTERFACE` stays 1. `bok_version` gets `"update": 1`. All functions work with a node that was
+started by `bok_start_names`.
+
+```c
+/* Tells the running node which settings it uses, and lets it ask for updates. To be called after
+ * each start and after each bok_reload that activated others. used and seen are times as in
+ * "created", or NULL. ask is 1 if the user allows updates. attempt is 1 if these settings are
+ * new and have not reached a lighthouse yet. Returns NULL or an error text. */
+char *bok_update_begin(const char *used, const char *seen, int ask, int attempt);
+
+/* Waits for the next event of the node and returns it as JSON. Returns NULL when the node ends, and
+ * at once without one. */
+char *bok_update_wait(void);
+
+/* Reports why an update is not in use. created is its time. Returns NULL or an error text. */
+char *bok_update_refuse(const char *created, const char *problem);
+```
+
+| `event` | Further fields | Meaning |
+|---|---|---|
+| `update` | `created`, `restart`, `config`, `keys`, `pki` | a package has passed all checks of section 17.3. The last three are as in the result of `bok_enroll_open`, with the private node key, and go unchanged into the functions of the library. `restart`: section 17.11 |
+| `reached` | `used` | only in an attempt: a lighthouse was reached with these settings |
+| `unreached` | `used` | only in an attempt: none was reached for 5 minutes. Again after each further 5 minutes |
+
+- `bok_update_wait` belongs into a thread of its own, like `bok_wait`. Each event goes to one call.
+  If several threads wait, any of them gets it. An `update` that nobody has fetched yet is replaced
+  by a newer one.
+- `bok_update_begin` discards events of an attempt that nobody has fetched. The field `used` tells
+  the app to which settings an event belongs.
+- With `ask` 1 but without `bok_updates.fetch`, the node does not ask. An attempt works in any case.
+- Times are texts such as `2026-12-31T21:05:00Z`. Errors: `used: not a time`, `seen: not a time`,
+  `problem: unknown`, `no node with names is running`.
+- "In use" has no function of its own: `bok_update_begin` with the new `used` says it. The app calls
+  it only when the settings are stored and active, so nothing is reported too early.
+- `bok_update_refuse` accepts the words of the app in section 17.8.
+- The result of `bok_update_wait` contains secrets, as that of `bok_enroll_open`. It is never
+  logged.
+- `bok_stop` and `bok_wait` stay as they are. Before they return, `bok_update_wait` has been
+  released.
+
+Log: info `An update is available` (`created`, `lighthouse`), warn `An update was refused`
+(`created`, `lighthouse`, `problem`), info `New settings have reached a lighthouse`, warn `No
+lighthouse was reached with the new settings`. On a lighthouse: info `Updates are handed out`
+(`packages`, `directory`), warn `A file with an update cannot be used` (`file`, `error`). Never a
+content.
+
+### 17.11 Taking over and going back
+
+**The problem.** A tunnel stays when the settings change, and hides mistakes. Tried with two nodes
+and `ReloadConfigString`:
+
+| Change in the phone | Old tunnel | After closing the tunnel |
+|---|---|---|
+| foreign CA and a certificate of it | works on | no contact |
+| wrong address of the lighthouse in `static_host_map` | works on | **still works** |
+| network key that the lighthouse does not know | no contact | no contact |
+
+The second row has its reason in Nebula: it stores the last address that worked beside those of
+`static_host_map`, and a reload removes only the latter (read in `lighthouse.go` and
+`remote_list.go`). Such settings would fail only at the next start, when the old ones are already
+deleted.
+
+**So there are two ways.** The library knows both versions of the settings and sets `restart` to
+true if one of these differs:
+
+- `lighthouse.hosts`, `static_map`, or the entries of `static_host_map` for the lighthouses
+- an option of the right column in section 17.12
+
+Otherwise the app uses `bok_reload`. A new computer at home in `static_host_map` needs no new start.
+
+**An attempt** begins with `attempt` 1. The library closes all tunnels to the lighthouses, in both
+directions. Nebula makes new ones by itself, at the latest with its next message to them, by default
+after 10 seconds. *Reached* means: there is a new tunnel to one of the lighthouses. A lighthouse
+accepts a handshake only with a known network key and a valid certificate, and so does the phone. No
+answer to a question is needed, because a new lighthouse might not hand out updates. The five
+minutes are measured with Go's timer and so contain only time in which the phone is awake.
+
+**The app** keeps two versions of a network during an attempt, encrypted: *new* and *old*.
+
+| State | Event | Action |
+|---|---|---|
+| only one version | `update`, no question needed or answered with yes | store it as *new* beside the present one, which becomes *old*. Then activate *new* and call `bok_update_begin` with `attempt` 1 |
+| attempt with *new* | `reached` | delete *old*. Done |
+| attempt with *new* | `unreached`, and the phone has a network | activate *old*, `attempt` 1. `seen` is the time of *new*, so it is not fetched again |
+| attempt with *new* | `unreached`, no network | nothing, the next event comes |
+| attempt with *old* | `reached` | delete *new*, store its time as `seen`, call `bok_update_refuse` with `unreached` |
+| attempt with *old* | `unreached` | activate *new* again, `attempt` 1. Then wait for a change of the network before *old* is tried again |
+| any attempt | start of the app or the phone | go on with the version that was tried last, `attempt` 1 |
+| `bok_reload` or the start fails with *new* | | activate *old*, delete *new*, `bok_update_refuse` with `activation` |
+| storing fails | | `bok_update_refuse` with `storage`. Nothing has changed |
+| any attempt | a newer `update` | it replaces *new*. *old* stays |
+
+- **At each moment one complete version is stored that has worked.** *new* is written completely and
+  flushed before anything else changes, and *old* is deleted only after `reached`. So a loss of
+  power does no harm.
+- **The old version goes at the first contact,** not after some days. Somebody who can block packets
+  could otherwise force a phone back to an old key or block list later.
+- **A package that was `unreached` is not tried again.** The administrator sees it in the report and
+  makes a new one, also with the same content: he deletes `FILE.state`. The price: somebody who
+  controls the network of a phone during its attempt, and lets it through again as soon as it uses
+  the old settings, stops this one package.
+- What an attempt does not find: a firewall rule that is too strict, a wrong address of another
+  computer. The phone still reaches its lighthouses then, and gets the next package. **A new
+  template should go to one phone first.** With one call per node this is easy.
+- The connections through a lighthouse as a relay break for a moment at the beginning of an attempt.
+
+### 17.12 What a reload takes over
+
+Tried with the library on Linux, one change for each start, by `restart_required` after
+`bok_reload`. It tells which options Nebula and the library take over. Whether each of them has its
+effect afterwards was only tried for the certificate, the CA, the network keys and
+`static_host_map`.
+
+| Taken over by a reload | Needs a new start |
+|---|---|
+| network keys, all options of `bok` that were tried | `cipher` |
+| certificate with the same networks, CAs, `pki.blocklist`, `pki.disconnect_invalid` | `listen.host`, `listen.port` |
+| `static_host_map`, `static_map` (see section 17.11 for lighthouses) | `tun.mtu`, routes to install, `dns` |
+| `lighthouse.hosts`, `interval`, `remote_allow_list`, `local_allow_list` | zone, DNS servers and search domains of the names, if the node answers lookups (section 15.11) |
+| `relay.relays`, `use_relays` | `handshakes`, `tun.drop_multicast` |
+| `firewall` with `conntrack`, `punchy`, `preferred_ranges`, `tunnels` | `timers.connection_alive_interval` |
+| `timers.requery_wait_duration`, `counters`, `logging`, `listen.send_recv_error`, `accept_recv_error` | |
+| fixed names (section 15.11, not tried again) | |
+
+- `listen.read_buffer` and `tun.tx_queue` are not reported, but an effect in a running node was not
+  checked. A phone hardly needs them.
+- A new certificate is in use for a lighthouse after about 5 seconds, because Nebula makes a new
+  handshake by itself. Measured once, on one computer.
+- A reload that is refused changes nothing. "Only partly applied" (section 12.6) counts as failed,
+  and the app starts the node again with *new*.
+
+### 17.13 Network key, CA, lost phone
+
+**Network key.** The steps of ARCHITECTURE 7.2 with packages:
+
+| Step | Lighthouses and computers | Phones |
+|---|---|---|
+| 1 | old, new | |
+| 2 | | package with new, old |
+| wait | until the report shows step 2 in use for all, or as long as possible | |
+| 3 | new, old | those without step 2 are cut off and need an invitation |
+| 4 | | package with new |
+| 5 | new, as soon as the report shows step 4 in use for all | |
+
+Tried with two nodes, the first key is the one for sending:
+
+| Phone | Lighthouse | Contact |
+|---|---|---|
+| new, old | old | no |
+| new, old | old, new | yes |
+| new, old | new, old | yes |
+| new, old | new | yes |
+| **old** | **new, old** | **no** |
+
+The last row decides where the waiting time belongs: before step 3. ARCHITECTURE 7.7 explains it.
+
+**CA.** `OLD` and `NEW` are the certificates of the two CAs. The certificate in the package is
+always issued by the first one.
+
+| Step | For a phone | Condition |
+|---|---|---|
+| 1 | `-ca-crt` with OLD, NEW and the key of OLD. The certificate stays the same | |
+| 2 | `-ca-crt` with NEW, OLD and the key of NEW. This signs a new certificate | the report shows step 1 in use at this phone |
+| 3 | `-ca-crt` with NEW | step 2 is in use at this phone, and no node uses a certificate of OLD |
+
+All computers have both CAs from step 1 on. They get certificates of NEW after step 1 is in use
+everywhere, the last lighthouse last of all.
+
+| Phone that is off | Result |
+|---|---|
+| from before step 1, back before OLD ends | connects to the lighthouse that still has a certificate of OLD, gets step 1, then step 2 |
+| the same, but no lighthouse has a certificate of OLD any more | needs an invitation |
+| from after step 1, back before OLD ends | connects everywhere and gets step 2 or 3, signed by NEW |
+| until after the end of OLD | its certificate has ended with OLD: needs an invitation |
+
+In the last year of OLD, every new certificate ends with it. `bok update` then stops renewing by
+age, because it gains nothing, and warns with each call when the CA ends. Changes of groups,
+settings and keys still work until the last day.
+
+**Lost phone.** Put all fingerprints from its file of `-cert` on the block list of all lighthouses
+and reload. A lighthouse closes the tunnel then, and hands out nothing more. After that, change the
+network key. The block list reaches the other phones with their packages.
+
+**Withdrawn groups.** Publish the package, wait until the report shows it in use, then block the
+earlier certificates. In the other order the phone cannot fetch any more. If it does not follow in
+time, block them anyway.
+
+### 17.14 Required tests
+
+Vectors, made by an independent program as in section 13.10 and with the same keys: the header, the
+`info`, the plaintext, the signature and the whole package, one with one CA and one network key, one
+with two of each. `Open` must return their values. For the other direction the independent program
+opens what `SealUpdate` makes.
+
+Without a network:
+
+- Each row of section 17.3 alone, with the reported word. Every changed byte and every shorter
+  length of a package is refused. A fuzz test for `ReadUpdate`, and one for the plaintext.
+- A reply or an invitation with the same content is refused, and a package as either of them.
+- The end of the certificate: earlier, equal, the same certificate.
+- `bok update`: each row of the tables, exit codes, each reason for a new certificate, nothing to
+  do, an interruption after each file, a missing and a damaged state, two calls at the same time, a
+  clock that goes back, the last year of a CA with and without changes, a passphrase in the
+  environment. No secret in the output or in the state.
+- Settings: each error and warning, and that 1.2.0 starts with the section.
+- Directory: each kind of unusable file, two files for one node, limits, a pipe, a file that changes
+  while it is read. The exit code of `bok ctl reload`.
+- Messages: length of the answer never above that of the question, for all lengths. Hostile answers
+  as in section 15.14. Numbers as `uint32`, also with 32 bits.
+- Asking: times with a clock of the test, sleep, `bok_rebind`, silent lighthouses, a lighthouse that
+  sends nonsense.
+- `bok_update_wait` with the end of the node, several threads and a new start, with the race
+  detector.
+- `restart` for each option of section 17.12.
+
+In isolated networks:
+
+- Package for a phone, automatic, report on both lighthouses. New groups pass a firewall rule that
+  refused the phone before.
+- One lighthouse with an old package, one with none, one with damaged data.
+- Each row of the table in section 17.11, also with the power cut simulated by `SIGKILL` at each
+  step of the app. A small program takes the place of the app.
+- The tables of section 17.13, completely, also with phones that are off.
+- Lighthouses with 1.0.0, 1.1.0 and 1.2.0, and phones with these versions at a lighthouse with
+  updates.
+- A blocked phone gets nothing.
+- Nobody can make a lighthouse send more than he sends himself.
+
+In the app, on a real phone: a night of sleep, a change of the network during an attempt, a locked
+screen.
+
+### 17.15 Experiments
+
+Done for this section on Linux amd64 with version 1.2.0 and a prototype outside of the repository.
+
+| Question | Result |
+|---|---|
+| Node key of Nebula, read from its PEM form, with `crypto/hpke` | works, for certificates of both versions |
+| Content under another header | is not opened |
+| Verify and open a package | 0.1 ms each |
+| Size of packages | section 17.2 |
+| 64 KiB in kinds 3 and 4 between two nodes | arrives, 83 questions, section 17.8 |
+| Options in a reload | section 17.12 |
+| Old tunnel with new settings | section 17.11 |
+| Order of the network keys | section 17.13 |
+| Several certificates in one file | `bok-cert print` and `bok invite -list` show all of them |
+
+Only read, not tried: the analysis in section 17.4, the behaviour of 1.0.0 to 1.2.0 with kind 3, the
+timers of Nebula, and the behaviour of the service in the unit of systemd. Calculated: the traffic
+in ARCHITECTURE 7.7, a question of 238 bytes on average and an answer of 50, with 112 bytes for
+IPv4, UDP, the envelope and Nebula each.
+
+Not known: how often a sleeping phone asks, and how the app behaves with `bok_reload`, which it has
+never used.
+
+### 17.16 Order of the implementation
+
+1. `enroll`, vectors, `bok update`. Useful alone: the package can be looked at and tested.
+2. Exchange, settings, lighthouse, `bok ctl bok-updates`, patch.
+3. Library: asking, checks, the three functions, attempt.
+4. App.
+5. Documents: README, manual pages, `bok.h`, examples, changelog. The field `update` in
+   `bok_version` comes last.
+
+Steps 1 and 2 can be done at the same time as step 3 once the formats have been reviewed.
+
+### 17.17 Left out
+
+| Left out | Reason |
+|---|---|
+| Computers | second step, ARCHITECTURE 7.7 |
+| Service for expired certificates | decided by the owner |
+| A new node key by an update | needs an answer of the phone to the administrator. An invitation does it |
+| One command for all nodes | a loop in the shell does the same |
+| Part of the settings in a package, or changes instead of the whole | "always complete" is what makes it reliable |
+| Notification of a phone by the lighthouse | it would need a tunnel in any case, and then the phone asks by itself |
+| Reports stored on the disk of a lighthouse | one hour later they are there again |
+| `bok_updates` in `bok invite -settings` | updates should be a decision |
+| Automatic blocking of old certificates | a mistake would cut off phones |
