@@ -22,6 +22,7 @@ import time
 
 import enroll
 import names
+import peer
 import simple_yaml
 import wire
 from enroll import Authority
@@ -129,6 +130,10 @@ def own_checks(t):
     t.check(not Pool([Authority().cert]).accepts(v2) and not Pool([CA.cert], [v2.fingerprint]).accepts(v2), "another CA, and the block list")
     changed = enroll.parse_cert(2, v2.raw.replace(b"nas.bok", b"nas.bak"))
     t.check(not Pool([CA.cert]).accepts(changed), "a changed name")
+    # The certificate in a handshake has no public key. The signature can contain the bytes that mark its beginning.
+    for signature in (None, b"\x83\x40" * 32):
+        c = make("nas.bok", 5, signature=signature)
+        t.check(peer._read_payload(peer._payload(c, 7, 9), c.public) == (c, 7, 9), "a certificate in a handshake")
     for what, raw in SKIPPED(v2):
         t.equal(len(names.parse_list(raw + names.entry(v2))[0]), 1, f"skipped: {what}")
     big, wrong = b"\2\x10\0" + bytes(4096), names.entry(v2)
@@ -180,7 +185,8 @@ def own_checks(t):
 
 def SKIPPED(c):
     """Entries that are skipped and counted, section 15.3."""
-    padded = enroll.der(0x30, c.raw[c.raw.index(b"\xa0"):] + enroll.der(0x89, b"x"))
+    head = 2 if c.raw[1] < 128 else 2 + (c.raw[1] & 127)
+    padded = enroll.der(0x30, c.raw[head:] + enroll.der(0x89, b"x"))
     return [("version 0", names.entry(c, 0)), ("version 3", names.entry(c, 3)), ("version 255", names.entry(c, 255)), ("version 1 for one of version 2", names.entry(c, 1)),
             ("garbage", b"\2\0\5hello"), ("one byte", b"\1\0\1\0"), ("a CA", names.entry(CA.cert)), ("cut off inside", names.entry(enroll.Cert(2, c.raw[:-9]))),
             ("bytes behind the fields", names.entry(enroll.Cert(2, padded)))]

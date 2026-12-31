@@ -109,7 +109,7 @@ def _read_payload(raw, public):
     c = fields[1]
     if fields.get(8) == 2:
         inner = c[2:] if c[1] < 128 else c[2 + (c[1] & 127):]
-        at = inner.rindex(b"\x83\x40")
+        at = len(inner) - 66  # tag, length and the 64 bytes of the signature, which can contain any bytes
         c = enroll.der(0x30, inner[:at] + enroll.der(0x82, public) + inner[at:])
         return enroll.parse_cert(2, c), fields.get(2, 0), fields.get(3, 0)
     return enroll.parse_cert(1, c), fields.get(2, 0), fields.get(3, 0)
