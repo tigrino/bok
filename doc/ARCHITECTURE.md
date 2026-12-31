@@ -1100,9 +1100,10 @@ needed. What was stored is removed only when a newer certificate replaces it tha
 block list accept, or if there is no room. A wrong clock or a CA that is missing for a while
 therefore removes nothing: the check against CAs, block list and time applies when the list is made.
 If a renewed certificate was stolen and blocked, the node can go back to the one before. If there is
-no room, certificates that are not accepted go first. In a full store, one that is missing for a while
-can therefore be lost until the node contacts the lighthouse again. A node that is switched off stays
-in the list, a dismantled one until its certificate is blocked or has been expired for 30 days.
+no room, certificates that are not accepted go first. In a full store, one that is missing for a
+while can therefore be lost until the node contacts the lighthouse again. A node that is switched
+off stays in the list, a dismantled one until its certificate is blocked or has been expired for 30
+days.
 
 **Several lighthouses** can know different nodes. The phone keeps one list for each and uses all of
 them together. If one does not answer, its last list stays in use. A lighthouse can only be reached
@@ -1117,11 +1118,11 @@ library takes the packets to its port 53 out of the stream, so they never reach 
   function for this respects encrypted DNS, which a query of the library would not.
 - **Every answer fits into one UDP packet**, up to 8192 bytes, also above the MTU. This is the size
   of the buffer in Android's resolver. TCP to port 53 and everything to port 853 is refused at once.
-- **An unknown name in the zone** makes the library renew the list, at most every 30 seconds, or every
-  8 seconds as long as the phone reaches no lighthouse. The
-  query waits for it at most 2 seconds, and after the first round not for lighthouses that have
-  never answered. A host that is new in the network can therefore be unknown for up to 40 seconds
-  after it has contacted a lighthouse.
+- **An unknown name in the zone** makes the library renew the list, at most every 30 seconds, or
+  every 8 seconds as long as the phone reaches no lighthouse. The query waits for it at most 2
+  seconds, and after the first round not for lighthouses that have never answered. A host that is
+  new in the network can therefore be unknown for up to 40 seconds after it has contacted a
+  lighthouse.
 - **No timer runs** while nothing is looked up. The list is renewed at the start, and when it is
   used and older than an hour.
 - **Without lookups** the list is still fetched, and the app can show it. The library does not
@@ -1170,8 +1171,15 @@ after the phone was blocked. A lighthouse with `enabled: false` hands out nothin
 - About 700 nodes for each lighthouse, 128 KiB. More are left out, with an entry in the log. **An
   ambiguous name can become a normal one this way:** if the certificate of the NAS is left out and
   the same name was also signed for a phone, the name leads to the phone.
-- `bok ctl bok-names` shows the list of one lighthouse. Phones use those of all lighthouses, so equal
-  names in two lists are only noticed by the phone.
+- After a round with a new list, a phone waits longer the longer the list is: 1 minute with 100
+  nodes, 2 with 350, 4 with 700, at most 5. In a large network a new host can therefore appear
+  later. Otherwise a hostile lighthouse could keep phones busy.
+- A reload changes neither the DNS servers nor the search domains of the phone, and names of the
+  former zone fail until the next start. The app is told that a restart is necessary.
+- The DNS server of a website can answer with an address in the VPN, with Bok as without it.
+  Services in the VPN should not trust a browser only because it is on the phone.
+- `bok ctl bok-names` shows the list of one lighthouse. Phones use those of all lighthouses, so
+  equal names in two lists are only noticed by the phone.
 - Chrome 124 sends `nas.bok` typed into its address bar to the search engine. `nas.bok/`,
   `http://nas.bok`, links and other apps work, and so does a zone below `home.arpa`. `.bok` is
   neither public nor reserved. If it becomes public one day, phones do not see the names in it.

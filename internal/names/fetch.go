@@ -64,12 +64,17 @@ func (f *Fetch) Request() []byte { return f.request }
 
 // Reply looks at a message from the lighthouse. l is the new list if state is FetchDone.
 func (f *Fetch) Reply(message []byte) (state FetchState, l *List) {
-	if f.finished || !IsReply(message) || !bytes.Equal(message[atNumber:atOffset], f.request[atNumber:atOffset]) {
+	if !f.IsAnsweredBy(message) {
 		return FetchIgnored, nil
 	}
 	state, l = f.read(message)
 	f.finished = state != FetchMore
 	return state, l
+}
+
+// IsAnsweredBy reports whether a message is the reply to the present request.
+func (f *Fetch) IsAnsweredBy(message []byte) bool {
+	return !f.finished && IsReply(message) && bytes.Equal(message[atNumber:atOffset], f.request[atNumber:atOffset])
 }
 
 // IsReply reports whether a message is a reply at all.

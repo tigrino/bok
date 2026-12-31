@@ -3767,15 +3767,15 @@ size  content
 **Newer.** A certificate is *newer* than another one if it has a later `NotBefore`, with the same
 one a higher version, and then a greater fingerprint, compared as text.
 
-**Store.** `Add` applies these rules. *Accepted* means that the pool accepts a certificate at its own
-`NotBefore`. The clock does not matter.
+**Store.** `Add` applies these rules. *Accepted* means that the pool accepts a certificate at its
+own `NotBefore`. The clock does not matter.
 
-1. It does nothing for a certificate that is in the store already or is a CA. One with more than 4096
-   bytes is not added and returned in `removed`.
+1. It does nothing for a certificate that is in the store already or is a CA. One with more than
+   4096 bytes is not added and returned in `removed`.
 2. A certificate *replaces* an older one with the same name, compared without regard to the case of
    ASCII letters, if it contains all addresses of the older one. If an accepted one in the store
-   replaces the new one, the new one is not added. If the new one is accepted, those that it replaces
-   are removed.
+   replaces the new one, the new one is not added. If the new one is accepted, those that it
+   replaces are removed.
 3. If the store exceeds `MaxStore`, those that are not accepted are removed first, then those with
    the earliest `NotAfter`. If the new one would be among them, only this one is left out. Otherwise
    certificates of different sizes could take turns with every collection. `removed` contains only
@@ -4132,15 +4132,21 @@ accepted since the start and no asked lighthouse had a tunnel when the last atte
 ended. This is a phone without a network. A lighthouse that has a tunnel and is silent has version
 1.0.0. The tunnels are looked at once, by the goroutine of the fetching and without its lock.
 
+**Much data makes the pause longer:** 30 seconds for each 16 KiB in the replies of the last round,
+rounded up, at most 5 minutes. All bytes count, also if they gave no usable list. Otherwise a
+hostile lighthouse could keep the phone busy with a different list, or a broken one, in every round,
+and any website can cause rounds with names that do not exist. An unchanged list takes one reply, so
+30 seconds stay.
+
 | Call | Condition |
 |---|---|
 | `Refresh(true)`, for every result with `Retry` | none |
 | `Refresh(false)`, for every other result that is not `Foreign`, and for `bok_rebind` | no reply yet, or the last accepted reply is older than 1 hour |
 
 Times are measured with `CLOCK_BOOTTIME`, as in section 3.6. There is no timer without an attempt in
-progress. There is no longer pause after rounds without a change: a round of about 2 KB in 30
-seconds is less than Nebula's own message to each lighthouse every 10 seconds, and it only happens
-while somebody asks.
+progress. After rounds without a change, 30 seconds are enough: a round of about 2 KB in this time
+is less than Nebula's own message to each lighthouse every 10 seconds, and it only happens while
+somebody asks.
 
 **Waiting.** `Refresh` returns nil if there is nothing to wait for. Otherwise the channel is closed
 at the first of these:
@@ -4155,9 +4161,11 @@ being asked and the 2 seconds have not passed. So all queries together wait at m
 one round, also if a program repeats them. In a network with lighthouses of 1.0.0 only, nobody waits
 after the first round.
 
-**Replies** are accepted only if `from` contains the address that was asked. The handler copies the
-message into a channel with 16 places and drops it if this is full. One goroutine does everything
-else.
+**Replies** are accepted only if `from` contains the address that was asked. The handler compares
+this with the attempts in progress first, so that other members cannot fill the channel. It then
+copies the message into a channel with 16 places and drops it if this is full. One goroutine does
+everything else. It finds the attempt by the number in the reply, because `from` can contain two
+addresses of `lighthouse.hosts`.
 
 A list that is `FetchDone` replaces the one of this lighthouse. Then a new table is made and
 `OnLists` is called, but not after a reload. `silent` and `failed` leave the old list in place. A reload makes a new table
@@ -4182,9 +4190,23 @@ a message that was dropped, and is logged once.
 | missing or not enabled | the first address in `lighthouse.hosts` that is not an own one and lies in a network of the phone |
 | enabled | the entries of `dns.nameservers` that lie in a network of the phone or in one of the routes to install, without own addresses |
 
-An empty list means that lookups are off. The servers are fixed at the start of the node, also after
-a reload that changes them (`restart_required`). If `enabled` is false at the start, no packet is
-examined until the next start. If a reload sets it to false, every name is `Foreign` until then.
+An empty list means that lookups are off. If `enabled` is false at the start, no packet is examined
+until the next start.
+
+**A reload does not change what belongs to the tun device,** because the app replaces the device
+only with the next start: the servers, whether the section `dns` counts, `match_domains`, the search
+domains and the rule for forged answers. Otherwise a query could go to a server of the old settings
+by a rule of the new ones, for example every website to a lighthouse. The own names of the start
+stay closed, too: a name that the present table calls `Foreign`, or every name once the names are
+switched off, gets SERVFAIL if it is
+
+- the zone of the start or below it,
+- the zone followed by a search domain of the start, or below that, such as `nas.bok.example.org`.
+  `www.example.org` stays a foreign name,
+- a reverse name of an address in the networks of the phone.
+
+So a new zone applies at once to what the table knows, and names in the old one do not leave the
+phone. CAs, block list, fixed names and lists apply at once.
 
 **Device.** `Wrap` returns a device whose queues take out packets in `Read` and pass on everything
 else unchanged, including the information about segments. `Read` may return an empty slice. If the
@@ -4230,6 +4252,7 @@ answer section.
 | `Known`, any other type, also HTTPS, SVCB and ANY | empty |
 | `Unknown`, `IsZone` | empty |
 | `Unknown` | see below |
+| `Foreign`, but an own name of the start | SERVFAIL |
 | `Foreign`, no section `dns` | to the app |
 | `Foreign`, section `dns`, `match_domains` is empty, or the name is one of its entries or below one | the packet is passed on unchanged |
 | `Foreign`, otherwise | to the app |
@@ -4269,9 +4292,10 @@ is at most 60, except in the OPT record, where this field has another meaning. N
 records changes. Android keeps answers for the network of the VPN, also when the network below
 changes, so a forged one from a hostile WLAN would otherwise live on in mobile data. An answer whose
 records cannot be read becomes SERVFAIL, also one with a name that has a pointer beyond the end or
-more than 10 pointers. After that, an answer above the largest size is replaced by
-one with the question only, NOERROR, TC 1, and an OPT record if the query had one. The following
-attempt with TCP is refused, so this lookup fails.
+more than 10 pointers. Question and records are checked once more after the changes, since a name
+can have a pointer into a TTL. After that, an answer above the largest size is replaced by one with
+the question only, NOERROR, TC 1, and an OPT record if the query had one. The following attempt with
+TCP is refused, so this lookup fails.
 
 If the app does not accept the query at once (`EAGAIN`) or has closed its end, the answer is
 SERVFAIL.
@@ -4381,8 +4405,8 @@ new lists since the start. If `changed` differs, the app calls `bok_names`.
 **bok_reload** needs no new argument, because the node has the lists. `restart_required` also
 becomes true if `zones`, `servers` or `search_domains` of `bok_check` differ from those at the
 start, or `names` is null in only one of the two cases, and the node was started with
-`bok_start_names`. The new rules apply at once in this case, too, but the device still has the old
-servers and search domains.
+`bok_start_names`. A change of `dns`, also only of `match_domains`, sets it for every node. Until
+the next start, lookups follow the settings of the start as described in section 15.10.
 
 ### 15.12 Socket to the app
 
@@ -4454,8 +4478,8 @@ with `Collisions`, with the zone of the template and the networks of the new cer
 certificates are those that `bok invite` reads anyway, for `bok enroll` the readable ones among the
 same files, and for both those in `/var/lib/bok/names`. Those in `pki.blocklist` of the template do
 not count. `Displaced` is asked in the same way. For each result there is a warning before the
-question, also with `-cert`. The third one stands for each file that cannot be used, except a missing
-one and those in the current directory that do not belong to Nebula:
+question, also with `-cert`. The third one stands for each file that cannot be used, except a
+missing one and those in the current directory that do not belong to Nebula:
 
 ```
 Warning: "NAS" would be reached as nas.bok, like "nas" at 10.20.30.5, fingerprint 1cd91f924a7e.... Phones answer neither of them. If this host got a new address, block the old certificate. If they are two hosts, use another name.
@@ -4582,13 +4606,17 @@ In isolated networks, with real programs:
 - Times: with one silent lighthouse that never answered, an unknown name after the first round gets
   its answer within 0.5 seconds. With one that has answered before, `x.bok` and its repetitions take
   at most 2.5 seconds together, and `x` reaches the app without a wait. A new host is known at the
-  latest 45 seconds after its tunnel to the lighthouse. `MaxList` with a delay of 250 ms arrives.
+  latest 45 seconds after its tunnel to the lighthouse, if the round before brought at most 16 KiB.
+  After a round with a new list, this is up to 75 seconds with 100 nodes, 135 with 350 and 255 with
+  700. `MaxList` with a delay of 250 ms arrives.
 - Without a lighthouse: stored list at the start, SERVFAIL without a list, NXDOMAIN with one.
 - `names_fd` -1: no packet is answered, the list arrives, `bok_names` shows it. A start in which no
   query ever arrives.
 - `bok_names`: every row of the table of calls. `zones` has exactly one entry in every result.
-- A reload that changes `enabled` in both directions, the zone, and a node that was started with
-  `enabled: false`.
+- A reload that changes `enabled` in both directions, the zone, `dns.nameservers`, `match_domains`
+  and the search domains, and one that adds or removes the section `dns`: lookups follow the
+  settings of the start, own names of the start never reach the app or a server, `restart_required`
+  is true. A node that was started with `enabled: false`.
 - The section `dns` with `match_domains` missing, empty and set.
 - Forged UDP packets from port 53 of the lighthouse, with a firewall that allows everything, do not
   reach the phone.
@@ -4639,6 +4667,7 @@ port 853, all modes of Private DNS, change of the network below, Android 8 and 9
 | Rules of section 15.5 | A model of steps 1 to 4 gives the results in the table of cases. In 100000 random sets the order of the certificates had no effect, and no certificate got a name with a dot outside of the zone |
 | Time until the first list, 100 starts of the library with a real lighthouse | The tunnel is up after 0.3 to 1.2 s, median 0.7 to 1.0 s, because replies of the first second after the start are refused (section 3.6). The list follows at most 10 ms later, since Nebula has kept the request |
 | Cost of the wrapped device for ordinary packets | 3 ns for each packet from the phone and 2.5 ns for each one to it, without an allocation. At the 2.4 Gbit/s that the library reaches, one packet takes about 4300 ns |
+| Data of a first list, certificates of 177 bytes | 100 nodes: 17.7 KB, pause 1 minute. 350 nodes: 62 KB, 2 minutes. 700 nodes: 124 KB, 4 minutes. Longer certificates, for example with groups, make it more |
 | Lighthouse that starts 3 to 20 s after the phone, with a lookup every 0.3 s, 18 starts | The list is there as soon as the tunnel is, 4.0 to 21.0 s after the start of the phone. With 30 s between all rounds and a lighthouse after 10 s it took 30.8 s |
 
 Not tested: storage under systemd.

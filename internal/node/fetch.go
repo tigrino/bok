@@ -29,6 +29,10 @@ const (
 	// without a network would otherwise have no names for half a minute after it is there. It has to
 	// be longer than silentEnd, so that the round before has ended.
 	earlyPause = 8 * time.Second
+	// After a round with much data, the pause is roundPause for each pauseBytes, at most longPause.
+	// Otherwise a lighthouse could keep a phone busy with a different list in every round.
+	pauseBytes = 16 << 10
+	longPause  = 5 * time.Minute
 	// roundWait is how long a lookup waits at most, counted from the beginning of the round.
 	roundWait = 2 * time.Second
 	// listAge is how old the last reply may be before the use of a name begins a round.
@@ -91,6 +95,7 @@ type nameFetcher struct {
 	rounds     int
 	roundBegan time.Duration
 	reached    bool // there was a tunnel to a lighthouse when the last round ended
+	received   int  // bytes in the replies of the last round
 	hasReply   bool
 	lastReply  time.Duration
 	waiters    chan struct{} // nil if nobody waits
@@ -213,7 +218,7 @@ func (f *nameFetcher) lighthouses() []Lighthouse {
 func (f *nameFetcher) beginRound() {
 	f.rounds++
 	f.roundBegan = f.uptime()
-	f.reached = false
+	f.reached, f.received = false, 0
 	for _, a := range f.asked {
 		if a.state != FetchAsking {
 			a.state, a.fetch = FetchAsking, nil
@@ -250,10 +255,11 @@ func (f *nameFetcher) refresh(missing bool) <-chan struct{} {
 // pause returns the shortest time between the last round and the next one. A lighthouse with a tunnel
 // that does not answer has version 1.0.0, and there is no use in asking it more often. It needs mu.
 func (f *nameFetcher) pause() time.Duration {
-	if f.hasReply || f.reached {
-		return roundPause
+	if !f.hasReply && !f.reached {
+		return earlyPause
 	}
-	return earlyPause
+	parts := (f.received + pauseBytes - 1) / pauseBytes
+	return min(time.Duration(max(parts, 1))*roundPause, longPause)
 }
 
 // isWorthWaiting reports whether a lighthouse is being asked that counts: any in the first round,
@@ -273,12 +279,23 @@ func (f *nameFetcher) release() {
 }
 
 // handle takes a reply over from the goroutine that reads the socket. If too many are waiting, it
-// is lost, and the request will be repeated.
+// is lost, and the request will be repeated. Messages from anybody else must not take their places.
 func (f *nameFetcher) handle(from []netip.Addr, message []byte) {
+	if !f.isAsking(from) {
+		return
+	}
 	select {
 	case f.replies <- reply{from, bytes.Clone(message)}:
 	default:
 	}
+}
+
+func (f *nameFetcher) isAsking(from []netip.Addr) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.ContainsFunc(f.asked, func(a *attempt) bool {
+		return a.state == FetchAsking && slices.Contains(from, a.addr)
+	})
 }
 
 // run does the work until the node ends.
@@ -395,7 +412,8 @@ func (f *nameFetcher) finish(a *attempt, state FetchState) {
 func (f *nameFetcher) receive(r reply) {
 	f.mu.Lock()
 	i := slices.IndexFunc(f.asked, func(a *attempt) bool {
-		return a.state == FetchAsking && a.fetch != nil && slices.Contains(r.from, a.addr)
+		// A lighthouse can have two addresses here, so only the number tells which one is meant.
+		return a.state == FetchAsking && a.fetch != nil && a.fetch.IsAnsweredBy(r.message) && slices.Contains(r.from, a.addr)
 	})
 	if i < 0 {
 		f.mu.Unlock()
@@ -410,7 +428,7 @@ func (f *nameFetcher) receive(r reply) {
 		return
 	}
 	replaced := state == names.FetchDone && f.replaceList(a, list)
-	f.record(a, state)
+	f.record(a, state, len(r.message))
 	// Whoever asks now sees the new state as well.
 	if replaced && f.onLists != nil {
 		f.onLists()
@@ -418,9 +436,10 @@ func (f *nameFetcher) receive(r reply) {
 }
 
 // record notes what came of an accepted or a senseless reply.
-func (f *nameFetcher) record(a *attempt, state names.FetchState) {
+func (f *nameFetcher) record(a *attempt, state names.FetchState, size int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.received += size
 	now := f.uptime()
 	if state == names.FetchFailed {
 		f.finish(a, FetchFailed)

@@ -294,6 +294,134 @@ func TestFetchPause(t *testing.T) {
 	}
 }
 
+// TestFetchTwoAddresses: one lighthouse has two addresses in lighthouse.hosts, and Nebula names both
+// with each message.
+func TestFetchTwoAddresses(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := newAuthority(t)
+		var all []cert.Certificate
+		for i := range 30 {
+			all = append(all, a.member(fmt.Sprint("n", i), fmt.Sprintf("10.20.30.%d", i+1), -1, 1))
+		}
+		l := listOf(t, all...)
+		six := netip.MustParseAddr("2001:db8:1::1")
+		p := newPhoneFixture(t, a, nil, one, six)
+		for _, addr := range p.hosts {
+			p.answers[addr] = func(message []byte) []byte {
+				message = slices.Clone(message)
+				time.AfterFunc(200*time.Millisecond, func() { p.nameFetcher.handle(p.hosts, names.Answer(l, message)) })
+				return nil
+			}
+		}
+		p.run()
+		defer p.stop()
+		// 6 replies for each. If one gets lost, it takes another second.
+		p.sleep(1500 * time.Millisecond)
+		if p.states() != "current 30, current 30" {
+			t.Error(p.states())
+		}
+	})
+}
+
+// TestFetchStrangers: messages of other members do not take the places of replies.
+func TestFetchStrangers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := newAuthority(t)
+		p := newPhoneFixture(t, a, nil, one)
+		l := listOf(t, a.member("nas.bok", "10.20.30.5", -1, 1))
+		p.answers[one] = func(message []byte) []byte {
+			for range 100 {
+				p.nameFetcher.handle([]netip.Addr{two}, message)
+			}
+			return names.Answer(l, message)
+		}
+		p.run()
+		defer p.stop()
+		p.wantAsked("one request is enough", "10.20.30.1 0s")
+		if !p.knows("nas.bok") {
+			t.Error(p.states())
+		}
+		// After the end of the attempt, the lighthouse does not take places either.
+		p.nameFetcher.handle([]netip.Addr{one}, nil)
+		if len(p.replies) != 0 {
+			t.Error("a message is waiting")
+		}
+	})
+}
+
+// TestFetchMuchData: the next round comes later if the last one brought much data.
+func TestFetchMuchData(t *testing.T) {
+	for name, c := range map[string]struct {
+		nodes  int
+		broken bool // the hash is wrong, so there is no list
+		want   time.Duration
+	}{
+		"one node": {1, false, 30 * time.Second}, "100 nodes": {100, false, time.Minute}, "350 nodes": {350, false, 2 * time.Minute},
+		"700 nodes": {700, false, 4 * time.Minute}, "700 nodes, wrong hash": {700, true, 4 * time.Minute},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			a := newAuthority(t)
+			lists := make([]*names.List, 2)
+			for i := range lists {
+				var all []cert.Certificate
+				for j := range c.nodes - i {
+					all = append(all, a.member(fmt.Sprintf("node%04d.bok", j), fmt.Sprintf("10.20.%d.%d", 100+j/250, j%250+1), -1, 1))
+				}
+				lists[i] = listOf(t, all...)
+			}
+			t.Log(name, len(lists[0].Bytes()), "bytes")
+			p := newPhoneFixture(t, a, nil, one)
+			var present atomic.Pointer[names.List]
+			present.Store(lists[0])
+			p.answers[one] = func(message []byte) []byte {
+				if !c.broken {
+					return names.Answer(present.Load(), message)
+				}
+				// The lighthouse announces another hash than that of its list.
+				const offset, hash = 10, 14
+				message = slices.Clone(message)
+				if good := lists[0].Hash(); binary.BigEndian.Uint32(message[offset:]) > 0 {
+					copy(message[hash:], good[:])
+				}
+				r := slices.Clone(names.Answer(lists[0], message))
+				r[hash]++
+				return r
+			}
+			p.run()
+			defer p.stop()
+			p.takeSent()
+			present.Store(lists[1])
+			p.sleep(c.want - time.Second)
+			p.refresh(true)
+			p.wantAsked(name + ", too early")
+			p.sleep(time.Second)
+			p.refresh(true)
+			if sent := p.takeSent(); len(sent) == 0 {
+				t.Errorf("%s: no round, %s", name, p.states())
+			}
+			if want := map[bool]string{true: "failed 0", false: fmt.Sprint("current ", c.nodes-1)}[c.broken]; p.states() != want {
+				t.Errorf("%s: %s", name, p.states())
+			}
+			if c.broken {
+				return
+			}
+			// Then the list stays the same.
+			p.sleep(c.want)
+			p.refresh(true)
+			p.wantAsked(name+", unchanged", fmt.Sprint("10.20.30.1 ", 2*c.want))
+			p.sleep(30 * time.Second)
+			p.refresh(true)
+			p.wantAsked(name+", soon again", fmt.Sprint("10.20.30.1 ", 2*c.want+30*time.Second))
+		})
+	}
+	// Several lighthouses together can reach the limit.
+	f := newNameFetcher(slog.New(slog.DiscardHandler), nil)
+	f.hasReply, f.received = true, 1<<30
+	if f.pause() != 5*time.Minute {
+		t.Error(f.pause())
+	}
+}
+
 func TestFetchLongList(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		a := newAuthority(t)
