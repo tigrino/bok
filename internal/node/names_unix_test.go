@@ -3,11 +3,15 @@
 package node
 
 import (
+	"log/slog"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"syscall"
 	"testing"
+	"time"
+
+	"github.com/slackhq/nebula/config"
 )
 
 func makePipe(t *testing.T, path string) {
@@ -51,5 +55,23 @@ func TestFailedWrite(t *testing.T) {
 	os.WriteFile(path+".new", []byte("x"), 0o600)
 	if err := writeNew(path+".new", nil); !os.IsExist(err) {
 		t.Errorf("an existing file was used: %v", err)
+	}
+}
+
+// TestCertificateInPipe: whoever opened the pipe would take its content away from Nebula.
+func TestCertificateInPipe(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "node.crt")
+	makePipe(t, path)
+	c := config.NewC(slog.New(slog.DiscardHandler))
+	c.Settings = map[string]any{"pki": map[string]any{"cert": path}}
+	done := make(chan string)
+	go func() { done <- sizeWarning(c) }()
+	select {
+	case got := <-done:
+		if got != "" {
+			t.Error(got)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the check waits for a pipe")
 	}
 }

@@ -26,6 +26,9 @@ func Warnings(c *config.C, s *transport.Settings) []string {
 	if hasStaticNames(c) {
 		warnings = append(warnings, "static_host_map contains host names, their DNS queries are not disguised")
 	}
+	if warning := sizeWarning(c); warning != "" {
+		warnings = append(warnings, warning)
+	}
 	return warnings
 }
 
