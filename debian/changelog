@@ -1,3 +1,17 @@
+bok (1.1.0) unstable; urgency=medium
+
+  * Phones find the computers of the network by name, for example nas.bok.
+    Computers with Linux still need /etc/hosts.
+  * A lighthouse with this version hands out the names, addresses and groups of
+    all nodes to every member. To switch this off, set "enabled: false" in the
+    section "bok_names" of its configuration. See bok-config(5).
+  * New command "bok ctl bok-names" shows the names that a lighthouse knows.
+  * "bok invite" and "bok enroll" warn about names and addresses that are
+    already in use.
+  * Nodes with 1.0.0 and 1.1.0 work together.
+
+ -- Albert 'Tigr' Zenkoff <albert@tigr.net>  Thu, 31 Dec 2026 04:00:00 +0100
+
 bok (1.0.0) unstable; urgency=medium
 
   * First release.

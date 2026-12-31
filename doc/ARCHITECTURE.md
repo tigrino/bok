@@ -1448,7 +1448,7 @@ The permanent test suite must contain at least:
 7. **Enrolment** and **invitations**, done, and used by the app in the emulator. The scan with a
    real camera is next.
 8. **Automatic renewal** of certificates, required, not designed yet (section 7.4).
-9. **Names of hosts** on phones, version 1.1.0, designed and in progress (section 7.5).
+9. **Names of hosts** on phones, version 1.1.0 (section 7.5).
 
 Nebula's in-memory test network parses packet headers in transit, so it can only run
 with a hook that returns the sockets unchanged.

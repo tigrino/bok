@@ -10,9 +10,10 @@ find nothing to recognise.
 The name comes from Bok globules, small and dense dark nebulae that block the light
 behind them.
 
-> **Status:** version 1.0.0 is the first release. It is tested thoroughly in lab networks and has
-> passed a first short test on the Internet, directly and through a relay. How it does over
-> weeks and against real filters is not known yet, so keep another way to your computers at first.
+> **Status:** the present version is 1.1.0. It is tested thoroughly in lab networks. Version 1.0.0,
+> which sends the same packets between computers, has passed a first short test on the Internet,
+> directly and through a relay. How Bok does over weeks and against real filters is not known yet, so
+> keep another way to your computers at first.
 
 ## Why
 
