@@ -5958,6 +5958,7 @@ true if one of these differs:
 - an option of the right column in section 17.12
 
 Otherwise the app uses `bok_reload`. A new computer at home in `static_host_map` needs no new start.
+The same value also applies to the way back, so the app stores it with *new*.
 
 **An attempt** begins with `attempt` 1. The library closes all tunnels to the lighthouses, in both
 directions. Nebula makes new ones by itself, at the latest with its next message to them, by default
