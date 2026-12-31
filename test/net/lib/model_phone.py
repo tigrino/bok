@@ -1,18 +1,20 @@
-"""The suite's own phone with names, a model of the sections 15.9 to 15.12 of doc/DESIGN.md.
+"""The suite's own phone with names and updates, a model of the sections 15.9 to 15.12 and 17.8 to 17.11 of doc/DESIGN.md.
 
     model_phone.py REAL_LIBRARY SOCKET_DESCRIPTOR
 
 It takes the place of libhost.py and of the library, so that the tests can be tried without the
 program: test/net/run --libbok test/net/lib/model_phone.py 'names.*'. The environment variable
 BOK_MODEL_FAULTS contains mistakes, separated by commas, that the tests must find. Tunnels come from
-peer.py. The model is for the tests of names only: no roaming, no firewall, configurations in JSON.
+peer.py. The model is for the tests of names and updates only: no roaming, no firewall, configurations in JSON.
 Everything that is not about names comes from the real library.
 """
+import calendar
 import faulthandler
 import fcntl
 import ipaddress
 import json
 import os
+import random
 import select
 import signal
 import socket
@@ -26,6 +28,8 @@ import enroll  # noqa: E402
 import libhost  # noqa: E402
 import lookup  # noqa: E402
 import names  # noqa: E402
+import simple_yaml  # noqa: E402
+import updates  # noqa: E402
 import wire  # noqa: E402
 from peer import Peer  # noqa: E402
 
@@ -36,11 +40,20 @@ def certificates(text):
     return [enroll.parse_cert(2 if label.endswith("V2") else 1, raw) for label, raw in enroll.from_pem(text)]
 
 
+def settings(text):
+    """Settings in JSON with lines of comment, or in simple YAML."""
+    text = "\n".join(x for x in text.splitlines() if not x.startswith("#"))
+    try:
+        return json.loads(text)
+    except ValueError:
+        return json.loads(json.dumps(simple_yaml.load(text)).replace('"True"', "true"))
+
+
 class Setup:
     """What bok_names and bok_check say about a configuration."""
 
     def __init__(self, config, pki):
-        self.config, self.pki = json.loads(config), json.loads(pki)
+        self.config, self.pki = settings(config), json.loads(pki)
         section = self.config.get("bok_names") or {}
         self.enabled = section.get("enabled", True)
         self.settings = names.Settings(names.lower(section.get("zone", "bok")), section.get("hosts") or {})
@@ -221,6 +234,7 @@ class Fetching:
                         self.received[host] += 0 if got == "ignored" else len(raw)
                         step = None if got == "ignored" else got
                         if step in ("more", "unchanged", "done"):
+                            self.node.updating.reached(False)
                             self.replied[host] = time.monotonic()
                             self.silent.pop(host, None)
                             self.added.discard(host)
@@ -251,11 +265,194 @@ class Fetching:
             self.lock.notify_all()
 
 
+class Updating:
+    """The questions for updates of one run, sections 17.8 and 17.9."""
+
+    def __init__(self, node, check):
+        self.node, self.check, self.lock = node, check, threading.Condition()
+        self.events, self.was_reached, self.over = [], False, False
+        self.begun, self.answered, self.asked = None, None, None    # CLOCK_BOOTTIME of the start, the last answer and the last questions
+        self.told, self.top = [0], 0                                # used and every seen of the app. top is the greatest time that was signed in this run
+        self.ask, self.problem, self.mine = 0, (None, 0), (None, 0)
+        self.bad, self.busy = {}, set()                             # lighthouse -> (word, time) of an unusable package
+
+    @staticmethod
+    def now():
+        return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+    def begin(self, used, seen, ask, problem, when):
+        with self.lock:
+            first = self.begun is None
+            self.told = [used, *getattr(self, "told", [0])[1:], seen]
+            allowed = ask and not self.ask and not first
+            self.ask, self.problem = ask, (problem, when)
+            if first:
+                self.begun = self.now()
+                if self.was_reached:
+                    self.events.insert(0, {"event": "reached"})
+                threading.Thread(target=self.run, daemon=True).start()
+            self.lock.notify_all()
+        if allowed and "ignores the change" not in FAULTS:     # from 0 to 1 in a later call
+            self.round()
+
+    @property
+    def used(self):
+        """The clock can have been wrong when the app told the times, so it decides now."""
+        return self.told[0] if self.told[0] <= time.time() + 86400 else 0
+
+    @property
+    def seen(self):
+        return max(x for x in (0, *self.told) if x <= time.time() + 86400)
+
+    def reached(self, updates_=True):
+        """An answer. One for names does not end the questions for updates."""
+        with self.lock:
+            self.answered = self.now() if updates_ else self.answered
+            if not self.was_reached:
+                self.was_reached = True
+                if self.begun is not None:
+                    self.events.insert(0, {"event": "reached"})
+                    self.lock.notify_all()
+                self.node.log("INFO", "A lighthouse has answered")
+
+    def wait(self):
+        with self.lock:
+            while not self.over and not self.events:
+                self.lock.wait()
+            return None if self.over else self.events.pop(0)
+
+    def end(self):
+        with self.lock:
+            self.over = True
+            self.lock.notify_all()
+
+    def run(self):
+        times = [10, 30, *range(90, 600, 60), *range(600, 86400, 600)]
+        pause, looked = random.uniform(3600, 4500), 0
+        self.round()
+        while self.node.running and not self.over:
+            now = self.now()
+            if not self.answered:
+                if now - self.begun >= times[0]:
+                    while now - self.begun >= times[0]:
+                        times.pop(0)
+                    self.round()
+            elif now - self.asked >= pause and time.monotonic() - looked > 60 or "impatient" in FAULTS and now - self.asked > 20:
+                looked, pause = time.monotonic(), random.uniform(3600, 4500)
+                if self.allowed():
+                    self.round()
+            time.sleep(0.02)
+
+    def allowed(self):
+        return bool(self.ask) and bool((self.node.setup.config.get("bok_updates") or {}).get("fetch"))
+
+    def rebind(self):
+        if self.begun is not None and (not self.answered or self.now() - self.answered > 600 and self.allowed()):
+            self.round()
+
+    def round(self):
+        self.asked = self.now()
+        for h in self.node.setup.hosts:
+            if h not in self.busy and (self.bad.get(h, (None,))[0] != "damaged" or self.asked - self.bad[h][1] > 86400):
+                self.busy.add(h)
+                threading.Thread(target=self.attempt, args=(h,), daemon=True).start()
+
+    def named(self, host):
+        """The problem for the question to a lighthouse."""
+        if host in self.bad and self.bad[host][0] in ("other_ca", "damaged"):
+            return {"problem": self.bad[host][0], "when": 0}
+        if not self.allowed():
+            return {"problem": "off", "when": 0}
+        word, when = max((x for x in (self.problem, self.mine) if x[0] and x[1] > self.used), key=lambda x: x[1], default=(None, 0))
+        return {"problem": updates.NUMBERS[word], "when": when} if word else {}
+
+    def attempt(self, host):
+        inbox, largest = [], min(names.REQUEST_SIZE, self.node.setup.config["bok"].get("max_datagram", 1392) - 116)
+        self.node.update_boxes[host] = inbox
+        seen, setup = max(self.seen, self.top), self.node.setup
+
+        def look(head):
+            """Steps 1 to 4 with the header."""
+            if len(head) < updates.HEAD or head[:8] != updates.MAGIC or head[8:40] != setup.cert.public:
+                return "damaged"
+            created = int.from_bytes(head[40:44], "big")
+            if "believes headers" in FAULTS:
+                self.top = max(self.top, created)
+            if created <= seen or created < setup.cert.not_before or created > time.time() + 86400:
+                return "ignored package"
+            return None if head[44:].hex() in setup.pool.cas else "other_ca"
+        f = updates.Transfer(updates.draw(largest) if "one size" not in FAULTS else lambda first: 300, look, used=self.used, seen=seen, **self.named(host))
+        end, result = time.monotonic() + 120, None
+        while time.monotonic() < end and self.node.running and result in (None, "more"):
+            if not self.allowed() and result == "more":
+                break
+            result = None
+            for pause in (1, 2, 4):
+                self.node.send_names(host, f.message)
+                stop = time.monotonic() + pause
+                while time.monotonic() < stop and self.node.running and not result:
+                    while inbox and not result:
+                        result = f.step(inbox.pop(0))
+                        if result == "ignored":
+                            result = None
+                        else:
+                            self.reached()
+                    time.sleep(0.002)
+                if result or not self.node.running:
+                    break
+            if result is None:
+                break
+        if result == "ignored package" and f.begun > 1:
+            result = "damaged"      # the one before it was wanted
+        self.busy.discard(host)
+        if result == "done" and self.allowed():
+            self.package(host, f.data)
+        elif result in ("damaged", "other_ca", "failed") and self.allowed() and (result != "failed" or f.received > 1024):
+            self.refuse(host, "damaged" if result == "failed" else result, 0)
+
+    def refuse(self, host, word, created):
+        self.node.log("WARN", "An update was refused", created=updates.stamp(created) if created else "-", lighthouse=host, problem=word)
+        if word in ("other_ca", "damaged"):
+            self.bad[host] = word, self.now()
+        else:
+            self.mine = word, created
+
+    def package(self, host, raw):
+        setup = self.node.setup
+        word, o = updates.judge(raw, enroll.from_pem(setup.pki["key"])[0][1], setup.cert, setup.pool.cas.values(), max(self.seen, self.top))
+        created = int.from_bytes(raw[40:44], "big")
+        if word == "ignored":
+            return
+        with self.lock:
+            if word not in ("other_ca", "damaged"):
+                if created <= self.top:
+                    return
+                self.top = created
+        if word != "new":
+            return self.refuse(host, word, created)
+        pki = {"ca": "".join(c.pem for c in o.cas), "cert": o.cert.pem, "key": setup.pki["key"]}
+        keys = "".join(wire.Key(k).text + "\n" for k in o.keys)
+        r = self.check(o.config, keys, json.dumps(pki))
+        if "error" in r or "logging" in settings(o.config):
+            return self.refuse(host, "certificate" if r.get("code") in ("cert", "cert_expired", "cert_not_yet_valid") else "settings", created)
+        new = Setup(o.config, json.dumps(pki))
+
+        def places(x):
+            return sorted((h, sorted((x.config.get("static_host_map") or {}).get(h, []))) for h in x.hosts)
+        changed = ["ca"] * ({c.raw for c in o.cas} != {c.raw for c in setup.pool.cas.values()}) + ["lighthouses"] * (places(new) != places(setup))
+        event = {"event": "update", "created": updates.stamp(created), "changed": changed, "config": o.config, "keys": keys, "pki": pki}
+        with self.lock:
+            self.events = [x for x in self.events if x["event"] != "update" or "both" in FAULTS] + [event]
+            self.lock.notify_all()
+        self.node.log("INFO", "An update is available", created=updates.stamp(created), lighthouse=host)
+
+
 class Node:
     """A running node."""
 
-    def __init__(self, setup, key, lists, tun, app, log, ended):
+    def __init__(self, setup, key, lists, tun, app, log, ended, check=None):
         self.log, self.ended = log, ended
+        self.update_boxes, self.updating = {}, Updating(self, check)
         self.setup, self.lists, self.tun, self.app, self.running = setup, lists, tun, app, True
         self.at_start = self.device()
         self.lookups = app is not None and setup.enabled and bool(setup.servers)
@@ -268,6 +465,7 @@ class Node:
         lab = Here()
         lab.key, lab.inside = key, lambda place, func: func()
         self.peer = Peer(lab, setup.cert, enroll.from_pem(setup.pki["key"])[0][1], names=self.from_lighthouse, packet=self.from_vpn)
+        self.peer.accepts = lambda c: self.setup.pool.accepts(c)
         self.make()
         self.resolver = lookup.Resolver(lambda: self.table if self.setup.enabled else None, now=lambda: int(time.time()), dns=setup.dns, faults=FAULTS, start=setup.table({}) if setup.enabled else None)
         self.fetching = Fetching(self)
@@ -308,7 +506,7 @@ class Node:
     def from_lighthouse(self, tunnel, message):
         # One lighthouse can be asked at two addresses. The number shows to which request a reply belongs.
         senders = {str(a) for a in names.addresses(tunnel.cert)}
-        for host, box in self.inboxes.items():
+        for host, box in (self.update_boxes if message[1:2] == b"\4" else self.inboxes).items():
             if host in senders or "anybody" in FAULTS:
                 box.append(message)
 
@@ -438,6 +636,7 @@ class Node:
 
     def close(self):
         self.running = False
+        self.updating.end()
         [t.join() for t in self.threads]
         with self.writing:
             os.close(self.tun)
@@ -462,16 +661,24 @@ class Phone(libhost.Host):
         return json.dumps(r) if isinstance(r, dict) else r
 
     def bok_version(self):
-        return {**json.loads(super().call("bok_version")), "names": 1}
+        return {**json.loads(super().call("bok_version")), "names": 1, "update": 1}
 
     def bok_check(self, config, keys, pki):
         r = json.loads(super().call("bok_check", [config, keys, pki]))
         if "error" not in r:
+            from model_update import check_section
+            error, _ = check_section(config)
+            section = settings(config).get("bok_updates", {}) if not error else {}
+            if error or not isinstance(section.get("fetch", False), bool):
+                return {"code": "config", "error": f"config:{error or '1: bok_updates.fetch: must be true or false'}"}
+            if "directory" in section:
+                r["warnings"].append("bok_updates.directory is ignored in the library")
             try:
                 s = Setup(config, pki)
             except ValueError as e:
                 return {"code": "config", "error": f"config:1: {e}"}
             r["names"] = s.check() if s.enabled else None
+            r["updates"] = bool((s.config.get("bok_updates") or {}).get("fetch"))
             r["warnings"] += [w for w in s.warnings() if w not in r["warnings"]]  # a real library with names has them
             r["certificate"]["fingerprint"] = s.cert.fingerprint.hex()
         return r
@@ -548,7 +755,7 @@ class Phone(libhost.Host):
             os.set_blocking(app, False)
             fcntl.fcntl(app, fcntl.F_SETFD, fcntl.FD_CLOEXEC)
             sock = socket.socket(fileno=app)
-        self.node = Node(s, wire.Key(wire.parse_key(keys.split()[0])), {h: x for h, x in lists.items() if h in s.hosts}, tun, sock, write, self.gone)
+        self.node = Node(s, [wire.Key(wire.parse_key(x)) for x in keys.split()], {h: x for h, x in lists.items() if h in s.hosts}, tun, sock, write, self.gone, lambda *a: json.loads(super(Phone, self).call("bok_check", list(a))))
         self.ended.clear()
         self.state, self.restart = "running", False
         return None
@@ -580,6 +787,31 @@ class Phone(libhost.Host):
     def bok_rebind(self):
         if self.node:
             self.node.fetching.rebind()
+            self.node.updating.rebind()
+
+    def bok_update_begin(self, used, seen, ask, problem, when):
+        def number(name, text):
+            try:
+                return calendar.timegm(time.strptime(text, "%Y-%m-%dT%H:%M:%SZ")) if text else 0
+            except ValueError:
+                raise ValueError(f"{name}: not a time") from None
+        try:
+            times = [number(*x) for x in (("used", used), ("seen", seen), ("problem_with", when))]
+        except ValueError as e:
+            return str(e)
+        if problem and problem not in updates.APP:
+            return "problem: unknown"
+        if problem and not when:
+            return "problem: needs a time"
+        if not self.node or self.state != "running":
+            return "no node with names is running"
+        self.node.updating.begin(times[0], times[1], int(bool(ask)), problem or None, times[2])
+        return None
+
+    def bok_update_wait(self):
+        n = self.node
+        r = n.updating.wait() if n else None
+        return r and json.dumps(r)
 
     def bok_reload(self, config, keys, pki):
         if not self.node:

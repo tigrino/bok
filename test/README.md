@@ -45,8 +45,8 @@ take the place of the library, to try the tests of step 2 without it:
 test/net/run --libbok test/net/lib/model_phone.py names.lookups names.fetching
 ```
 
-Some tests need Bok 1.0.0 and 1.1.0. They are built once from the tags `v1.0.0` and `v1.1.0` into
-`build/test-net/previous` and `build/test-net/release-1.1.0`. Without the tags these tests are skipped.
+Some tests need Bok 1.0.0, 1.1.0 and 1.2.0. They are built once from the tags `v1.0.0`, `v1.1.0` and `v1.2.0` into
+`previous`, `release-1.1.0` and `release-1.2.0` in `build/test-net`. Without the tags these tests are skipped.
 
 Most tests of the groups `groups` and `size` fail with 1.1.0, because they are about functions of 1.2.0.
 
@@ -80,6 +80,7 @@ for data races. A race in which only Nebula's code takes part is shown, but is n
 | `groups` | groups of certificates in `bok_check`, `bok_names` and `bok ctl bok-names -json`, that the firewall uses the real ones, the warning about a phone without groups, the order of all warnings, and that all other output is that of 1.1.0 |
 | `size` | large certificates: the size of the first packets, calculated a second time in `net/lib/size.py` and compared with the capture, the warning in every place, what `bok-cert sign` refuses, and which sizes connect if fragments are dropped or with the default receive buffer |
 | `topology` | lighthouses on the Internet and one at home behind a NAT router: who finds whom, the second process as lighthouse for the LAN, lists of different length, and what works without the Internet. The network with its routers is in `net/lib/home.py` |
+| `updates` | automatic updates: `bok update`, the directory, answers and report of a lighthouse, the questions, checks and functions of the library, and everything together with two lighthouses and several phones. Each against the suite's own implementation in `net/lib/updates.py`, which prints its vectors when it is started |
 | `docs` | the instructions in the main README and `doc/examples`, read from there and followed |
 | `perf` | speed, only with `--perf` |
 | `self` | shows that the checks can fail |
@@ -175,6 +176,7 @@ A is `doc/ARCHITECTURE.md`, D is `doc/DESIGN.md`.
 | Default paths and control socket (D 5.2, 5.5) | `cli.default_paths`, `cli.default_socket`, `cli.control_client` |
 | `bok-status`, also through SSH, exported counters (D 3.9, 5.6) | `cli.status`, `cli.ssh`, `cli.prometheus` |
 | Setup, examples and key change as documented for users | `docs.readme`, `docs.examples` |
+| Automatic updates as documented for users | `docs.automatic_updates` |
 | Reload (A 5.9, D 5.4) | `reload.refused`, `reload.rest_applies`, `reload.settings`, `reload.port_change`, `reload.under_traffic` |
 | Capabilities, systemd, static programs (A 8, D 5.8, 6.2) | `cli.capabilities`, `cli.systemd`, `cli.static_binary` |
 | Values that would end a node, program (D 5.9) | `config.refused_values`, `reload.refused_values`, `reload.activated_values`, `reload.largest_values`. Control: `self.refused_values` |
@@ -240,6 +242,18 @@ A is `doc/ARCHITECTURE.md`, D is `doc/DESIGN.md`.
 | A lighthouse in the list that cannot be reached | `topology.unreachable_lighthouse` |
 | A LAN without the Internet, with and without a lighthouse of its own | `topology.offline`, `topology.second_process`, `topology.fixed_addresses` |
 | Names from the lists of several lighthouses | `topology.names` |
+| Packages (D 17.2, 17.3) | `updates.vectors`, `updates.takes_package`, `updates.accepts`, `updates.changed`, `updates.second_address`, `updates.refuses_1`, `updates.refuses_2`, `updates.refuses_3`, `updates.only_the_header`, `updates.largest`, `updates.other_formats`. Control: `updates.own_checks` |
+| `bok update` (D 17.5) | `updates.tool_written`, `updates.tool_usage`, `updates.tool_errors`, `updates.tool_warnings`, `updates.tool_nothing`, `updates.tool_certificate`, `updates.tool_new_ca`, `updates.tool_clock`, `updates.tool_passphrase`, `updates.tool_files`, `updates.tool_foreign_links`, `updates.tool_keeps_record`, `updates.tool_record`. Control: `updates.own_tool` |
+| Interruptions of `bok update` and several calls at the same time (D 17.5) | `updates.tool_interrupted`, `updates.tool_together`, `updates.tool_lock` |
+| Settings for updates (D 17.6) | `updates.settings_program`, `updates.settings_library`, `updates.invite_settings` |
+| Directory of a lighthouse (D 17.7) | `updates.directory`, `updates.newest_file`, `updates.limits`, `updates.changing_files`, `updates.reload_applies`, `updates.without_directory`, `updates.no_lighthouse` |
+| Answers and report of a lighthouse (D 17.7, 17.8) | `updates.answers`, `updates.who_gets_what`, `updates.many_nodes`, `updates.report`. Control: `updates.own_lighthouse` |
+| When and what a phone asks (D 17.8, 17.9) | `updates.until_the_first`, `updates.names_do_not_count`, `updates.updates_after_names`, `updates.older_lighthouse_1`, `updates.older_lighthouse_2`, `updates.older_lighthouse_3`, `updates.late_lighthouse_1`, `updates.late_lighthouse_2`, `updates.late_lighthouse_3`, `updates.after_an_hour`, `updates.not_before_an_hour`, `updates.rebind`, `updates.rebind_during_question`, `updates.searches_again`, `updates.broken_transfer`, `updates.allowed_later`, `updates.told_again`, `updates.tells`, `updates.lengths`, `updates.without_permission`, `updates.without_begin` |
+| Several and hostile lighthouses, clocks (D 17.3, 17.9) | `updates.several`, `updates.bad_lighthouse_later`, `updates.three_beginnings`, `updates.removed_during_exchange`, `updates.names_its_problem`, `updates.hostile_answers`, `updates.lossy`, `updates.from_the_future`, `updates.wrong_clock`, `updates.clock_behind_at_first`. Control: `updates.own_phone` |
+| What counts as reached (D 17.10) | `updates.reached`, `updates.not_reached`, `updates.refused_certificate`, `updates.goes_back` |
+| Functions of the library for updates (D 17.11) | `updates.version`, `updates.field_of_check`, `updates.calls`, `updates.replaced_event`, `updates.update_stops` |
+| Change of the network key and of the CA, lost phone (D 17.12) | `updates.network_key`, `updates.new_ca`, `updates.too_early`, `updates.lost_phone` |
+| Updates with everything together, older versions, nothing else changes (D 17.13) | `updates.together_automatic`, `updates.older_versions`, `updates.as_before` |
 | No C compiler for program and package (D 6.2) | `build.no_compiler` |
 | Throughput and latency (A 2.2) | `perf.direct`, `perf.offloads`, `perf.relayed` |
 | Throughput with names compared with 1.0.0 (D 15.14) | `perf.names_lighthouse`, `perf.names_library` |
@@ -269,6 +283,10 @@ A is `doc/ARCHITECTURE.md`, D is `doc/DESIGN.md`.
   reply with the same hash and another length, which the documents leave open.
 - Large certificates on real lines with less than 1500 bytes, and whether real networks drop fragments. The
   nodes of the tests put none together, which has the same effect.
+- Updates: the table of section 17.10 in the app, `bok update` waiting for a lock for 5 minutes, more than 4096
+  nodes that ask one lighthouse, a panic in a step, numbers with 32 bits, a night of sleep on a real phone, and the
+  service under systemd. The time after which a lighthouse with a damaged package is asked again is only tested
+  for the first hour.
 - Android, the real NDK, 32-bit libraries, and the use through JNI.
 - That the library itself makes the tun descriptor non-blocking. Nebula does it too on Linux.
 - A log line after the end of a node. The tests look for one, but cannot provoke it.

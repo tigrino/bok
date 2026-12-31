@@ -170,6 +170,47 @@ def readme(t):
         c.stop()
 
 
+@test(secs=5)
+def automatic_updates(t):
+    """The steps for automatic updates and the script for every night, with a list whose last line has no line break"""
+    import enroll
+    import updates
+    trusted = workshop(t)
+    _, keys = follow_setup(t, trusted)
+    blocks = section("Updating phones automatically")[1]
+    allow = next(b for _, b in blocks if "fetch: true" in b)
+    once = next(b for _, b in blocks if "bok update -cert" in b and not b.startswith("#!"))
+    script = next(b for _, b in blocks if b.startswith("#!/bin/sh"))
+    t.write("trusted/phone.yml", "bok: {}\nstatic_host_map: {\"10.20.30.1\": [\"203.0.113.10:23817\"]}\nlighthouse: {hosts: [\"10.20.30.1\"]}\n" + allow)
+    t.write("trusted/passphrase", "\n", 0o600)     # the key of this CA has none
+    phones = {name: os.urandom(32) for name in ("tablet", "second", "third")}
+    for i, (name, private) in enumerate(phones.items()):
+        t.write(f"trusted/{name}.pub", enroll.to_pem("NEBULA X25519 PUBLIC KEY", enroll.x25519(private)))
+        os.makedirs(f"{trusted}/phones", exist_ok=True)     # as bok invite leaves it
+        r = t.run("bok-cert", "sign", "-name", name, "-networks", f"10.20.30.{50 + i}/24", "-in-pub", f"{name}.pub", "-out-crt", f"phones/{name}.crt", cwd=trusted)
+        t.need(r.returncode == 0, r.err)
+    r = t.run("sh", "-ec", once, cwd=trusted)
+    t.check(r.returncode == 0 and os.path.exists(f"{trusted}/updates/tablet.update"), f"step 4: {r.returncode}, {r.err!r}")
+    os.makedirs(f"{trusted}/updates", exist_ok=True)
+    sh(f"mount -t tmpfs tmpfs /srv && mkdir /srv/bok-ca && mount --bind {trusted} /srv/bok-ca")
+    # rsync and ssh only note what they were told, and copy.
+    for name, text in (("rsync", 'for last; do :; done\nhost=${last#root@}; mkdir -p "/srv/${host%%:*}"\nwhile [ $# -gt 1 ]; do case $1 in -*) ;; *) cp "$1" "/srv/${host%%:*}/" ;; esac; shift; done'), ("ssh", 'echo "$@" >>/srv/ssh')):
+        t.write(f"path/{name}", f"#!/bin/sh\n{text}\n", 0o755)
+    path = t.write("nightly", script, 0o755)
+    t.write("trusted/list", "tablet phones\nsecond\nthird phones,family")
+    for turn in ("first", "second"):
+        r = t.run("sh", path)
+        t.equal((r.returncode, sorted(f for f in os.listdir(f"{trusted}/updates") if f.endswith(".update"))), (0, ["second.update", "tablet.update", "third.update"]), f"{turn} night: a package for each line of the list, {r.err!r}")
+    for name, groups in (("tablet", ["phones"]), ("second", []), ("third", ["phones", "family"])):
+        for host in ("lighthouse1", "lighthouse2"):
+            if t.check(os.path.exists(f"/srv/{host}/{name}.update"), f"{host} has the package for {name}"):
+                with open(f"/srv/{host}/{name}.update", "rb") as f:
+                    o = updates.Package(f.read()).open(phones[name])
+                t.equal((sorted(o.cert.groups), o.keys), (sorted(groups), [k.secret for k in keys]), f"{name} on {host}")
+    with open("/srv/ssh") as f:
+        t.equal(f.read().splitlines(), [f"root@{h} systemctl reload bok" for h in ("lighthouse1", "lighthouse2")] * 2, "the lighthouses are reloaded")
+
+
 @test(secs=16)
 def examples(t):
     """doc/examples: lighthouse, relay and two nodes that only reach each other through the relay"""
