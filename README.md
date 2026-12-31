@@ -220,6 +220,7 @@ connect. Nodes use IPv4 only, unless `listen.host` is set to `"::"`. Avoid port 
 known as Nebula's. Keep Nebula's private keys in files as shown and not in the configuration
 itself, which is often readable for more users. Bok hides keys in its output, other tools do not.
 If the path between nodes carries less than about 1400 bytes per packet, set a lower `tun.mtu`.
+Before you add more lighthouses, or one at home, read [doc/NETWORKS.md](doc/NETWORKS.md).
 
 Then set the permissions, check the configuration and start:
 
@@ -469,6 +470,9 @@ with a new invitation or reply, see the steps for a lost phone in the architectu
 The manual pages bok(1), bok-cert(1) and bok-config(5) describe the commands and the
 configuration, [doc/examples](doc/examples) contains configurations for a lighthouse, a
 relay and a normal node.
+
+[doc/NETWORKS.md](doc/NETWORKS.md) describes how nodes find each other: lighthouses, relays,
+home routers, devices on the move, and a LAN without the Internet.
 
 [doc/ARCHITECTURE.md](doc/ARCHITECTURE.md) contains the goals and threat model, the
 analysis of Nebula's packets, the complete design with its test results, and the

@@ -10,6 +10,7 @@ removes a file or section.
 | `README.md` | What Bok is, how it works, building, installation, configuration, rules for contributions |
 | `doc/ARCHITECTURE.md` | Goals, threat model, Nebula analysis, design, tests, phases, decisions |
 | `doc/DESIGN.md` | Implementation: packages, signatures, exact formats, test vectors, errors, messages, commands, counters, definition of done |
+| `doc/NETWORKS.md` | How nodes find each other: lighthouses, relays, NAT, devices on the move, a LAN without the Internet |
 | `cmd/bok/` | The `bok` program |
 | `cmd/libbok/` | The library for apps: C interface and header |
 | `internal/node/` | Start, reload, stop, shared by program and library |
@@ -53,6 +54,7 @@ Section numbers refer to `doc/ARCHITECTURE.md`. Its rules are implemented as des
 | Automatic renewal of certificates, open problem | section 7.4 |
 | Names of hosts on phones, since version 1.1.0 | section 7.5, `doc/DESIGN.md` section 15 |
 | Groups in results, warnings about missing groups and large certificates, since version 1.2.0 | section 7.6, `doc/DESIGN.md` section 16, `README.md`, Number of groups |
+| Who reaches whom, lighthouse at home, no Internet | `doc/NETWORKS.md` |
 | Repository layout, build, Debian package | section 8 |
 | Alternatives that were rejected | section 9 |
 | Test results, required tests, phases | section 10 |
