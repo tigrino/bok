@@ -428,6 +428,59 @@ func TestForeign(t *testing.T) {
 	}
 }
 
+// TestChecksum: 0 would mean that there is no checksum, and IPv6 drops such a packet.
+func TestChecksum(t *testing.T) {
+	for _, f := range []flow{flow4, flow6} {
+		full := 0
+		for i := range 1 << 16 {
+			p := f.packetTo([]byte{byte(i >> 8), byte(i)})
+			at := headerOf(p) + 6
+			switch binary.BigEndian.Uint16(p[at:]) {
+			case 0:
+				t.Fatalf("no checksum in %x", p)
+			case 0xffff:
+				full++
+			}
+		}
+		if full != 1 {
+			t.Errorf("%d packets with the checksum 0xffff", full)
+		}
+	}
+}
+
+// TestPointers: a name with 10 pointers can be read, one with 11 cannot.
+func TestPointers(t *testing.T) {
+	l := newLab(t)
+	for pointers, want := range map[int]string{1: "success", 10: "success", 11: "serverfailure", 40: "serverfailure"} {
+		l.giveBytes(toServer(flow4, ask{name: "www.example.com.", id: 8}.message(t)))
+		_, number, answer := l.received()
+		answer[2] |= 0x80
+		// The first record contains a chain. Each pointer in it leads to the one before, the first one
+		// to the question.
+		answer = appendRecord(answer, 0xc0, 12)
+		answer = answer[:len(answer)-6]
+		answer = binary.BigEndian.AppendUint16(answer, uint16(2*pointers))
+		last := 12
+		for range pointers {
+			at := len(answer)
+			answer = append(answer, 0xc0|byte(last>>8), byte(last))
+			last = at
+		}
+		// The last one of the chain is the name of the second record.
+		name := answer[len(answer)-2:]
+		answer = appendRecord(answer, name...)
+		l.appSends(kindAnswer, number, answer)
+		p := l.packet(patience)
+		if p == nil {
+			t.Fatal("no answer")
+		}
+		got := map[byte]string{0: "success", 2: "serverfailure"}[p[28+3]&0x0f]
+		if got != want {
+			t.Errorf("%d pointers: %s", pointers, got)
+		}
+	}
+}
+
 // TestQuestionInTTL: the question is a pointer to a name that contains a TTL. After the change it is
 // another question, which can still be read.
 func TestQuestionInTTL(t *testing.T) {
@@ -648,6 +701,24 @@ func TestPackets(t *testing.T) {
 		}
 	}
 
+	if text := l.log.String(); text != "" {
+		t.Error(text)
+	}
+
+	// Nothing behind the end of a packet is read, although it is there.
+	for name, p := range map[string][]byte{"IPv4": dns, "IPv6": dns6} {
+		h, _ := parseHeader(p)
+		if content, ok := h.datagram(p); !ok || len(content) == 0 {
+			t.Fatal(name)
+		}
+		for _, cut := range []int{1, 8} {
+			h, ok := parseHeader(p[:len(p)-cut])
+			if _, whole := h.datagram(p[:len(p)-cut]); !ok || whole || h.end != 0 {
+				t.Errorf("%s: %d bytes less than in the header: accepted", name, cut)
+			}
+		}
+	}
+
 	// The order of the others stays.
 	other := change(dns, 19, 2)
 	var in []tio.Packet
@@ -756,12 +827,14 @@ func TestForged(t *testing.T) {
 		forged := f.packetTo([]byte("an answer"))
 		other := f
 		other.server = netip.AddrPortFrom(f.server.Addr(), 54)
+		tcp := bytes.Clone(f.packetTo(make([]byte, 20)))
+		tcp[map[bool]int{true: 9, false: 6}[f.client.Addr().Is4()]] = 6
 		elsewhere := flow{f.client, netip.AddrPortFrom(f.client.Addr(), 53)}
 		for _, c := range []struct {
 			p       []byte
 			section bool
 			arrives bool
-		}{{forged, false, false}, {forged, true, true}, {other.packetTo(nil), false, true}, {elsewhere.packetTo(nil), false, true}, {forged[:10], false, true}} {
+		}{{forged, false, false}, {forged, true, true}, {other.packetTo(nil), false, true}, {elsewhere.packetTo(nil), false, true}, {tcp, false, true}, {forged[:10], false, true}} {
 			l.options.Section = c.section
 			if n, err := l.queue.Write(c.p); n != len(c.p) || err != nil {
 				t.Errorf("%d, %v", n, err)

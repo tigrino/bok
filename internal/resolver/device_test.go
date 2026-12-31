@@ -111,6 +111,53 @@ func TestCloseDuringWrite(t *testing.T) {
 	}
 }
 
+// wakeable writes to a plain descriptor. Shutdown ends a write that waits. A write after Close would
+// go to whatever has the number of the descriptor then.
+type wakeable struct {
+	*slowDevice
+	woken   chan struct{}
+	pending atomic.Int32 // writes in progress when it was closed
+}
+
+func (w *wakeable) Queues(int) ([]tio.Queue, error) { return []tio.Queue{w}, nil }
+func (w *wakeable) Shutdown() error                 { close(w.woken); return nil }
+func (w *wakeable) Close() error {
+	w.pending.Store(w.writing.Load())
+	return w.slowDevice.Close()
+}
+func (w *wakeable) Write([]byte) (int, error) {
+	w.writing.Add(1)
+	<-w.woken
+	time.Sleep(20 * time.Millisecond)
+	select {
+	case <-w.closed:
+		w.pending.Add(100)
+	default:
+	}
+	w.writing.Add(-1)
+	return 0, io.ErrClosedPipe
+}
+
+func TestCloseWithShutdown(t *testing.T) {
+	l := newLab(t)
+	w := &wakeable{slowDevice: &slowDevice{testQueue: newTestQueue()}, woken: make(chan struct{})}
+	d := l.Wrap(w)
+	q := must[[]tio.Queue](t)(d.Queues(1))[0]
+	w.in <- []tio.Packet{{Bytes: toServer(flow4, ask{name: "nas.bok."}.message(t))}}
+	go q.Read()
+	for w.writing.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	d.Close()
+	if n := w.pending.Load(); n != 0 {
+		t.Errorf("%d: closed during a write", n)
+	}
+	l.output.write([]byte{1})
+	if n := w.pending.Load(); n != 0 {
+		t.Error("a write after Close")
+	}
+}
+
 func TestSocketEnds(t *testing.T) {
 	fds := must[[2]int](t)(unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_NONBLOCK|unix.SOCK_CLOEXEC, 0))
 	r := must[*Resolver](t)(New(Options{Socket: fds[0], Table: func() *names.Table { return nil }}))

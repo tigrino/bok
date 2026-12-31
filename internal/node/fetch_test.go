@@ -524,6 +524,62 @@ func TestFetchRebind(t *testing.T) {
 	})
 }
 
+// TestFetchFirstList: a query looks again as soon as there is a new list, although another lighthouse
+// has not answered yet.
+func TestFetchFirstList(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := newAuthority(t)
+		p := newPhoneFixture(t, a, nil, one, two)
+		l := listOf(t, a.member("nas.bok", "10.20.30.5", -1, 1))
+		p.answers[one] = func(message []byte) []byte {
+			message = slices.Clone(message)
+			time.AfterFunc(700*time.Millisecond, func() { p.nameFetcher.handle([]netip.Addr{one}, names.Answer(l, message)) })
+			return nil
+		}
+		p.run()
+		defer p.stop()
+		if d := p.wait(p.refresh(true)); d != 700*time.Millisecond || p.states() != "current 1, asking 0" {
+			t.Errorf("waited %v, %s", d, p.states())
+		}
+	})
+}
+
+// TestFetchKeepsAttempt: a new round asks the other lighthouses, but does not begin a slow transfer
+// again. Otherwise it would never end while somebody looks up names.
+func TestFetchKeepsAttempt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := newAuthority(t)
+		var all []cert.Certificate
+		for i := range 45 {
+			all = append(all, a.member(fmt.Sprint("n", i), fmt.Sprintf("10.20.30.%d", i+1), -1, 1))
+		}
+		l := listOf(t, all...)
+		p := newPhoneFixture(t, a, nil, one, two)
+		var beginnings atomic.Int32
+		p.answers[one] = func(message []byte) []byte {
+			if binary.BigEndian.Uint32(message[10:]) == 0 {
+				beginnings.Add(1)
+			}
+			message = slices.Clone(message)
+			time.AfterFunc(6*time.Second, func() { p.nameFetcher.handle([]netip.Addr{one}, names.Answer(l, message)) })
+			return nil
+		}
+		p.run()
+		defer p.stop()
+		p.sleep(31 * time.Second)
+		p.takeSent()
+		first := beginnings.Load() // with its repetitions
+		p.refresh(true)
+		if sent := p.takeSent(); p.states() != "asking 0, asking 0" || !slices.Equal(sent, []string{"10.20.30.2 31s"}) {
+			t.Errorf("%s, %q", p.states(), sent)
+		}
+		p.sleep(20 * time.Second)
+		if p.states() != "current 45, silent 0" || beginnings.Load() != first {
+			t.Errorf("%s, begun again %d times", p.states(), beginnings.Load()-first)
+		}
+	})
+}
+
 // TestFetchTwoAddresses: one lighthouse has two addresses in lighthouse.hosts, and Nebula names both
 // with each message.
 func TestFetchTwoAddresses(t *testing.T) {
@@ -797,6 +853,11 @@ func TestFetchReloadDuringRound(t *testing.T) {
 		synctest.Wait()
 		if p.states() != "asking 0" || p.toldTimes() != 0 {
 			t.Error(p.states())
+		}
+		// The reload can also come while the list is being read.
+		removed := &attempt{addr: one, state: FetchAsking}
+		if p.replaceList(removed, listOf(t)) || len(p.copyLists()) != 0 {
+			t.Error("the list of a lighthouse that is gone was stored")
 		}
 		// The end of the node.
 		c = p.refresh(true)

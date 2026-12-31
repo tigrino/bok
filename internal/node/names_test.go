@@ -684,6 +684,61 @@ func TestFirstCollectionFails(t *testing.T) {
 	}
 }
 
+// TestLighthouseAndPhone is a node that is a lighthouse and a phone at the same time.
+func TestLighthouseAndPhone(t *testing.T) {
+	a := newAuthority(t)
+	var secret [codec.KeyLen]byte
+	rand.Read(secret[:])
+	key := must[*codec.Key](t)(codec.Derive(secret))
+	m := newMeshNode(t, a, key, "both", "10.20.30.1", fmt.Sprintf("listen: {host: 127.0.0.1, port: %d}\nlighthouse: {am_lighthouse: true}\n", freePort(t)))
+	m.fixture.options.Fetch = true
+	m.Node = m.fixture.start()
+	request := make([]byte, 1100)
+	request[0], request[1] = 1, 1
+	if reply := m.handle([]netip.Addr{two}, request); !names.IsReply(reply) {
+		t.Errorf("%x", reply)
+	}
+
+	// Requests must fit into the datagrams that are allowed after a reload.
+	if got := m.fetcher.requestLen(); got != 1100 {
+		t.Errorf("requests of %d bytes", got)
+	}
+	m.Node.options.Load = func(*config.C) (*transport.Settings, error) {
+		return &transport.Settings{Keys: []*codec.Key{key}, MaxDatagram: 700}, nil
+	}
+	if m.reload("") {
+		t.Fatal("the reload failed")
+	}
+	if got := m.fetcher.requestLen(); got != 700-116 {
+		t.Errorf("requests of %d bytes after a reload", got)
+	}
+
+	// The setting counts before the table is gone.
+	if m.Names() == nil {
+		t.Fatal("no table")
+	}
+	m.names.Store(&names.Settings{Zone: "bok"})
+	if m.fetcher.table.Load() == nil || m.Names() != nil {
+		t.Error("the names are not switched off at once")
+	}
+}
+
+func TestAskedLighthouses(t *testing.T) {
+	c := config.NewC(slog.New(slog.DiscardHandler))
+	hosts := []any{"10.20.30.7", "10.20.30.1", "nonsense", "10.20.30.1", "::ffff:10.20.30.1"}
+	want := []netip.Addr{one}
+	for i := range 20 {
+		addr := netip.AddrFrom4([4]byte{10, 20, 30, byte(100 + i)})
+		if hosts = append(hosts, addr.String()); i < 15 {
+			want = append(want, addr)
+		}
+	}
+	c.Settings = map[string]any{"lighthouse": map[string]any{"hosts": hosts}}
+	if got := AskedLighthouses(c, []netip.Prefix{netip.MustParsePrefix("10.20.30.7/24")}); !slices.Equal(got, want) {
+		t.Errorf("%v\nwant %v", got, want)
+	}
+}
+
 func TestConnectedTo(t *testing.T) {
 	addrs := func(texts ...string) (all []netip.Addr) {
 		for _, text := range texts {

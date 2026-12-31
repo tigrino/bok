@@ -330,6 +330,31 @@ func TestStartNames(t *testing.T) {
 	}
 }
 
+// TestNamesWarnings: what could surprise the users of lookups is in the log of a node with names, but
+// not of one without.
+func TestNamesWarnings(t *testing.T) {
+	const zone = "bok_names.zone: names in lab are never looked up on the Internet"
+	n := newTestNode(t, hooks{})
+	has := func(warning string) bool {
+		return strings.Contains(n.logText(), `level=WARN msg="`+warning+`" subsystem=bok`)
+	}
+	n.mustStart()
+	n.Stop()
+	if has(noLighthouse) {
+		t.Error("a warning about lookups without names")
+	}
+	n.mustStartNames("", -1)
+	if !has(noLighthouse) || has(zone) {
+		t.Errorf("after the start: %s", n.logText())
+	}
+	if got := n.Reload(with("bok_names", "{hosts: {printer: 192.0.2.10}}"), n.key, n.id.pki()); got != "" {
+		t.Fatal(got)
+	}
+	if !has("bok_names.hosts: printer.bok has an address outside of the VPN and its routes") {
+		t.Errorf("after the reload: %s", n.logText())
+	}
+}
+
 // TestIsOwn: in a search domain, only names below ZONE.DOMAIN belong to the network.
 func TestIsOwn(t *testing.T) {
 	s := &nameSettings{
@@ -474,6 +499,17 @@ func TestNamesStates(t *testing.T) {
 	if got := n.known(); got.Error != "" || got.Stored == nil || *got.Stored != "boknames1:AA" {
 		t.Errorf("%+v", got)
 	}
+
+	// A failed start forgets the state of the last node.
+	good := n.config
+	n.config = with("cipher", "x")
+	if got := n.startNames("", -1); got == "" {
+		t.Fatal("the node has started")
+	}
+	if got := n.Names("", "", ""); got != none {
+		t.Errorf("after a failed start: %s", got)
+	}
+	n.config = good
 
 	// A node that ends by itself.
 	fd, _ = newApp(t)
