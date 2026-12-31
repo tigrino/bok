@@ -6091,8 +6091,10 @@ it rests. "Start" below means: start the node with this version, then call `bok_
 - **The waiting time** is 5 minutes awake with a network without `reached`, counted by the app over
   all starts, so that a user who switches the VPN off and on does not begin again. It grows to 10,
   20, 40 and 60 minutes, but only with a change that happens because it was over, not with the one
-  from *old* to *new* after `reached`. `reached` and a change of the network set it back to 5, the
-  latter without touching the time counted.
+  from *old* to *new* after `reached`. `reached` with *old* and a change of the network set it back
+  to 5, the latter without touching the time counted. **`reached` with *new* clears neither of
+  them.** It only stops the counting for this run and begins the 2 minutes of the table. Otherwise a
+  *new* that is reached and then crashes each time would never lead back.
 - **A crash** counts as 40% of the present waiting time, also after `reached`. The same applies if
   `bok_start_names` returns an error, or if the node ends by itself with a reason. So the third one
   always leads to the other version. A fixed time would not: with a long waiting time, the app would
@@ -6117,7 +6119,9 @@ it rests. "Start" below means: start the node with this version, then call `bok_
 | any | the phone or the app starts, the user switches the VPN off and on | go on with the version that ran, and with the time counted |
 | any | the user changes the choice to "ask" or "off" | the change goes on |
 | any | reply, invitation, import, or the network is deleted | *old* and *new* go, the times are set as in section 17.9 |
-| any | `bok_check` refuses the version that should run | start the other one. If it refuses both: with `cert_expired` an invitation is needed. With `cert_not_yet_valid` the text is "check the clock", and the app does not try again in the background |
+| any | `bok_check` refuses *new* when it should start | given up at once: delete it, problem `activation`, start *old*. Not with `cert_not_yet_valid`, which is a matter of the clock: start *old* and keep *new* |
+| any | `bok_check` refuses *old* when it should start | start *new* |
+| any | `bok_check` refuses both | nothing is deleted. With `cert_expired` an invitation is needed. With `cert_not_yet_valid` the text is "check the clock", and the app does not try again in the background |
 
 - **At each moment one complete version is stored that has worked.** *old* is deleted only after
   `reached`. So a loss of power does no harm.
@@ -6165,7 +6169,8 @@ char *bok_update_wait(void);
 - Both functions fail or return at once in every state but `running`, except that `bok_update_wait`
   also waits during the start. It belongs into a thread of its own, like `bok_wait`. Before the
   first `bok_update_begin` it only waits. Each event goes to one call. An `update` that nobody has
-  fetched yet is replaced by a newer one.
+  fetched yet is replaced by a newer one. Each package comes only once in a run, so the app keeps it
+  in memory for the case that the user allows it later.
 - The app stores the last problem with its time and passes it after each start, until `used` has
   reached this time. The lighthouses would otherwise forget the reason with the next start.
 - Within a run, a later call never lowers `seen`.
