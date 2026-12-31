@@ -189,12 +189,14 @@ func (l *Library) Check(config, keys, pki string) (result string) {
 		Networks    []string    `json:"networks"`
 		deviceSettings
 		Names    *namesResult `json:"names"`
+		Updates  bool         `json:"updates"`
 		Warnings []string     `json:"warnings"`
 	}{
 		certificate{clean(n.certificate.Name()), utc(n.certificate.NotBefore()), utc(n.certificate.NotAfter()), n.names.fingerprint, groups, cut},
 		networks,
 		n.device,
 		n.names.result(),
+		n.updates.Fetch,
 		cleanAll(slices.Concat(n.warnings, n.nodeWarnings(), node.NamesWarnings(n.names.Settings), n.names.warnings(n.device))),
 	})
 }

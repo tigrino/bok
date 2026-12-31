@@ -400,3 +400,26 @@ func TestUpdateAllowedLater(t *testing.T) {
 		t.Errorf("%+v", r)
 	}
 }
+
+// TestCheckUpdates: the app offers a choice about updates only if the settings allow them.
+func TestCheckUpdates(t *testing.T) {
+	id := newIdentity(t)
+	for config, want := range map[string]string{
+		text(nil):                             `"updates":false,`,
+		with("bok_updates", "{}"):             `"updates":false,`,
+		with("bok_updates", "{fetch: false}"): `"updates":false,`,
+		with("bok_updates", "{fetch: true}"):  `"updates":true,`,
+	} {
+		if got := newLibrary(hooks{}).Check(config, newNetworkKey(), id.pki()); !strings.Contains(got, want) {
+			t.Errorf("%s: %s", config, got)
+		}
+	}
+	got := newLibrary(hooks{}).Check(with("bok_updates", "{directory: /x}"), newNetworkKey(), id.pki())
+	if !strings.Contains(got, "bok_updates.directory is ignored in the library") {
+		t.Error(got)
+	}
+	got = newLibrary(hooks{}).Check(with("bok_updates", "{fetch: 1}"), newNetworkKey(), id.pki())
+	if !strings.Contains(got, `{"code":"config","error":"config:`) || !strings.Contains(got, `bok_updates.fetch: must be true or false"}`) {
+		t.Error(got)
+	}
+}

@@ -2165,6 +2165,7 @@ section 17.
   "mtu": 1300,
   "dns": {"servers": ["10.20.30.1"], "search_domains": ["example.com"], "match_domains": ["example.com"]},
   "names": {"zones": ["bok"], "servers": ["10.20.30.1"], "search_domains": ["bok", "example.com"], "hosts": []},
+  "updates": false,
   "warnings": ["bok.key_file is ignored, the keys are passed separately"]
 }
 ```
@@ -2185,6 +2186,8 @@ otherwise:
   meaning of Nebula's options, including the default of `match_domains`.
 - `names` and `fingerprint` are described in section 15.11.
 - From version 1.2.0 on, `certificate` also has `groups` and `groups_cut`, section 16.2.
+- From version 1.3.0 on, `updates` is true if the settings allow updates, that is with `fetch: true` in
+  `bok_updates` (section 17.6), otherwise false.
 - `warnings` contains those of sections 5.7, 12.7 and 15.13 as texts.
 
 | `code` | Error |
@@ -5830,8 +5833,8 @@ bok_updates:                        bok_updates:
   bok_updates section cannot be used, the previous settings stay active`, and the reload counts as
   failed.
 - `bok invite -settings` does not write the section. Whoever wants updates adds `fetch: true` to
-  `phone.yml`. This is the permission of the administrator. The user of the phone decides in the app
-  as well (section 17.9).
+  `phone.yml`. This is the permission of the administrator. `bok_check` reports it in the field
+  `updates`. The app shows it before joining, and offers the user a choice only then (section 17.9).
 - **A package without `fetch: true` would end the updates of this phone for good,** and going back
   would not notice it. So `bok update` refuses a template without the option and accepts an explicit
   `false` with a warning.
@@ -6086,14 +6089,16 @@ its waiting time and the time counted, the failures of *new*, how its last try e
 it rests. "Start" below means: start the node with this version, then call `bok_update_begin`.
 
 - **The waiting time** is 5 minutes awake with a network without `reached`, counted by the app over
-  all starts, so that a user who switches the VPN off and on does not begin again. It grows with
-  each change between the versions to 10, 20, 40 and 60 minutes. `reached` and a change of the
-  network set it back to 5, the latter without touching the time counted.
+  all starts, so that a user who switches the VPN off and on does not begin again. It grows to 10,
+  20, 40 and 60 minutes, but only with a change that happens because it was over, not with the one
+  from *old* to *new* after `reached`. `reached` and a change of the network set it back to 5, the
+  latter without touching the time counted.
 - **A crash** counts as 40% of the present waiting time, also after `reached`. The same applies if
   `bok_start_names` returns an error, or if the node ends by itself with a reason. So the third one
   always leads to the other version. A fixed time would not: with a long waiting time, the app would
   switch the VPN off before *old* starts, because it gives up with the sixth crash within 10
-  minutes. This count of its own starts again with each change of the version.
+  minutes. This count of its own starts again only with the change from *new* to *old*. Otherwise
+  two versions that both crash would start each other for ever.
 - **What has nothing to do with the settings does not count:** another VPN app has taken over, the
   key store is not available, the storage is full, the tun device cannot be created. The version
   stays, and the app shows the reason.
@@ -6112,7 +6117,7 @@ it rests. "Start" below means: start the node with this version, then call `bok_
 | any | the phone or the app starts, the user switches the VPN off and on | go on with the version that ran, and with the time counted |
 | any | the user changes the choice to "ask" or "off" | the change goes on |
 | any | reply, invitation, import, or the network is deleted | *old* and *new* go, the times are set as in section 17.9 |
-| any | `bok_check` refuses the version that should run | start the other one. If it refuses both: with `cert_expired` an invitation is needed. With `cert_not_yet_valid` the text is "check the clock", and the app tries again |
+| any | `bok_check` refuses the version that should run | start the other one. If it refuses both: with `cert_expired` an invitation is needed. With `cert_not_yet_valid` the text is "check the clock", and the app does not try again in the background |
 
 - **At each moment one complete version is stored that has worked.** *old* is deleted only after
   `reached`. So a loss of power does no harm.
@@ -6128,11 +6133,11 @@ it rests. "Start" below means: start the node with this version, then call `bok_
 - The new settings need a lighthouse that answers, so one with this version, or one with 1.1.0 or
   later and names. Otherwise every package is given up.
 
-The table was played as a small program in 30 situations with random networks, crashes and
+The table was played as a small program in 32 situations with random networks, crashes and
 blockades, most of them 2000 times. Good settings were given up at most once in 2000. Settings that
-reach no lighthouse, or crash within 2 minutes after each start, never stayed, and the VPN was never
-switched off. While *old* reaches nothing either, both go on alternating. A crash that comes later
-after `reached` is not noticed.
+reach no lighthouse, or crash within 2 minutes after each start, never stayed. The VPN was switched
+off only when both versions crash after each start. While *old* reaches nothing either, both go on
+alternating. A crash that comes later after `reached` is not noticed.
 
 ### 17.11 Library
 
@@ -6256,7 +6261,8 @@ Without a network:
   clock that goes back or ahead, a foreign file with a time in the far future in `-out`. The last
   year of a CA with an explicit `-duration`, with and without changes. The passphrase from both
   places. No secret in the output or in the state.
-- Settings: each error and warning.
+- Settings: each error and warning, and `updates` in `bok_check` with each value and without the
+  section.
 - Directory: each kind of unusable file, two files for one node, limits, a pipe, a file that changes
   while it is read. The exit code of `bok ctl reload`, and that the other parts of the reload are in
   force.
