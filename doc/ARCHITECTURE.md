@@ -1295,7 +1295,7 @@ addresses, routes, DNS servers and the zone stay the same.
    |  ---- package, any way ----------> |  directory, reload             |
    |                                    |  <--- question, every hour --- |  inside the tunnel
    |                                    |  ---- package, in parts -----> |  signature, then content
-   |                                    |                                |  store, activate, try out
+   |                                    |                                |  store, start again, try out
    |                                    |  <--- "in use" --------------- |
    |  <--- bok ctl bok-updates -------- |                                |
 ```
@@ -1312,52 +1312,62 @@ The function is off by default at both ends.
 |---|---|
 | Package read by a lighthouse, or on the way to it | Encrypted for the node key of the phone |
 | Package changed or invented | Signature with the key of a CA that the phone has. It covers the encrypted content, so a phone parses nothing that this CA has not signed |
-| Older package that is still validly signed | The time of creation is under the signature. A phone takes only a greater one than the last. It is compared with this value, never with the clock |
+| Older package that is still validly signed | The time of creation is under the signature. A phone takes only a greater one than that of its settings, which can also come from a reply or an invitation |
+| Hacked lighthouse that pretends a package from the far future, so that the phone ignores all others | Times count only after the signature was checked |
 | Package for another phone | It names the node key, and only this one can decrypt it |
 | Signature of a package used for a reply, an invitation or a certificate, or the reverse | A context text of its own |
 | One lighthouse that hands out nothing, or something old | The phone asks all of its lighthouses |
 | Lighthouse used to flood others | A reply is never longer than its question and goes back through the same tunnel |
 | Phone that gives itself other groups, another name or address | It cannot ask for values. A certificate with another key, name or network is refused |
-| Mistake that would cut off all phones | A phone keeps the old settings until the new ones have reached a lighthouse, and goes back to them otherwise |
+| Mistake that would cut off all phones | A phone keeps the old settings until a lighthouse has answered with the new ones, and goes back to them otherwise |
 
 **What it does not protect against**
 
-- *A stolen CA key.* Its owner can issue any certificate, as before. In addition he can now give all
-  phones new settings within an hour, if he also controls a lighthouse or the way to it. Whoever
-  signs with a timer has this key on a computer that is always on. It deserves the strictest
-  protection. The answer to a loss is a new CA and a new enrolment.
+- *A stolen CA key.* Its owner can issue any certificate, as before. In addition he can now change
+  all settings of all phones within about an hour and without a word, if he also controls a
+  lighthouse or the way to it: lighthouses, CAs, block list, firewall. The answer to a loss is a new
+  CA and a new enrolment. To notice it: the lighthouses report the time of each package, and one
+  that the administrator does not know is an alarm. The app shows a notice after a change of the
+  lighthouses or CAs.
+- *The computer that signs is the authority.* If it signs by a timer, the CA key is always at hand
+  there. Whoever can write its templates and its list of nodes needs no key: his changes are signed
+  with the next call. All of it deserves the same strict protection.
 - *A hacked lighthouse that withholds.* If all lighthouses of a phone do, it learns of nothing. The
   administrator sees that the phone does not follow, if one honest lighthouse is asked as well.
 - *What a lighthouse sees.* Node key, time of creation, signer and size of each package, when a
   phone asks, and which package it uses. The first is in the certificate that it knows anyway.
 - *Lies of a phone.* The report comes from the phone. A thief can say that a package is in use.
-- *A stolen phone.* It gets each package until its certificates are blocked, and with it a new
-  network key. So the order is: block it on all lighthouses first, then change the network key.
-  **All certificates that were signed for it and have not expired have to be blocked,** because each
-  of them opens the network. With a validity of one year and a new one every month these are about
-  twelve. `bok update` therefore keeps them together in one file, and does not sign a new
-  certificate if only settings or keys change.
+- *A stolen phone, or a photograph of an invitation.* Whoever has the node key gets each package
+  until the certificates of the phone are blocked, and with it each new network key. **So a change
+  of the network key alone no longer locks him out.** The order is: block on all lighthouses first,
+  then change the network key. **All certificates that were signed for the phone and have not
+  expired have to be blocked,** because each of them opens the network. With a validity of one year
+  and a new one every month these are about twelve. `bok update` therefore keeps them together in
+  one file, and signs no new certificate if only settings or keys change.
 - *A node key that becomes known later.* It opens all packages that somebody has kept, with the
   network keys and settings in them. The key stays the same with each update. Only an invitation or
   a request with a new key changes it. The same holds for somebody who can calculate it with a
   quantum computer one day, as for replies.
-- *Somebody who blocks the connection of a phone during the first minutes with new settings.* It
-  goes back to the old ones. This only delays, the report shows it, and the next package is tried
-  again.
+- *Somebody who blocks the connection of a phone* after it has got new settings. It goes back to the
+  old ones and tries the new ones again, three times in all. The report shows it.
+- *Settings that work badly.* A phone notices only whether a lighthouse answers, not that a firewall
+  rule is too strict. A new template should go to one phone first.
 
 **Which key encrypts.** The node key, which Nebula uses for its handshakes. The administrator has
-its public half in the certificate, so no phone has to send anything, and phones that are in use
-already can take part. The specification of the Noise protocol advises against a second use of such
-a key without a careful analysis. DESIGN 17.4 contains ours: the two uses never calculate the same
-hash, and a phone decrypts only what the CA has signed. **We know no published proof for exactly
-this combination.** This point needs an independent opinion before the implementation.
+its public half in the certificate, so no phone has to send anything. The specification of the Noise
+protocol advises against a second use of such a key without a careful analysis. DESIGN 17.4 contains
+one: a phone decrypts only what the CA has signed, and Nebula's handshake gives an attacker nothing
+that helps him with a package. An independent review agrees, on two conditions: the key gets no
+third use, and the analysis is repeated when Nebula changes its handshake. **There is no published
+proof for this combination.**
 
-**Activating and going back.** An existing tunnel hides broken settings: in an experiment, a phone
-still got answers through its old tunnel after it had got a foreign CA, and also after a wrong
-address of the lighthouse. So after the change the library closes its tunnels to the lighthouses and
-connects again, and only a new tunnel counts. Nebula keeps the last address that worked for a host,
-even then. If the way to a lighthouse is changed, the node therefore has to be started again. In all
-other cases a reload is enough, which keeps the connections to the other nodes.
+**Taking over and going back.** The app keeps the old settings beside the new ones and starts the
+VPN again. For up to 7 seconds the connection is unsteady, which the owner has accepted. When a
+lighthouse has answered, the old settings are deleted. If none answers for some minutes, the phone
+returns to the old ones, and tries the new ones twice more before it gives them up. A change in the
+running node was rejected, because an existing tunnel and a remembered address hide broken settings
+until the next start, when the old ones are already deleted. A new tunnel is no proof either: it can
+exist in the phone although the lighthouse has refused its certificate. Only an answer is.
 
 **Changing the CA** works as in section 7.2, now without an action on the phones: both CAs to all,
 then certificates of the new CA, then the new CA alone. Three things are different:
@@ -1399,11 +1409,11 @@ administrator, so its package would have none. The format allows this already.
 | Download from a web server | A second service with a name, an address and a certificate, outside of the VPN |
 | Certificate must end later than the present one | Near the end of a CA all of them end on the same day, so nothing could be changed any more, not even the CA. It would also prevent a change to a shorter validity |
 
-**Traffic.** A question and its answer have about 510 bytes on the line (calculated). With two
-lighthouses this is about 25 KB in a day. A package for a phone with 7 hosts in its settings has
-about 1300 bytes and takes 3 questions (measured). For an observer these are packets of random
-length like those for the list of names, and he sees that tunnels to the lighthouses are made again.
-If all phones do this within an hour, he can guess that there was an update.
+**Traffic.** A question and its answer have about 1040 bytes on the line (measured), so with two
+lighthouses about 45 KB in a day (calculated). A package for a phone with 7 hosts in its settings
+has about 1300 bytes and takes 3 questions (measured). For an observer these are packets of random
+length like those for the list of names. He sees that the phone connects again. If all phones do
+this within an hour, he can guess that there was an update.
 
 ## 8. Repository, build and packages
 
