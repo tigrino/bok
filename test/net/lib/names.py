@@ -182,7 +182,7 @@ def pack_list(certs):
 
 class Store:
     """What a lighthouse has seen. A certificate that the pool does not accept neither keeps out nor replaces
-    another one, and is the first to go if there is no room."""
+    another one, and is the first to go if there is no room. One that ends earlier does neither as well."""
 
     def __init__(self, certs=(), pool=None):
         self.certs, self.accepts = [], pool.accepts if pool else lambda c: True
@@ -193,9 +193,9 @@ class Store:
         if any(c.raw == x.raw for x in self.certs) or len(c.raw) > MAX_CERTIFICATE or c.is_ca:
             return
         same = [x for x in self.certs if lower(x.name) == lower(c.name)]
-        if any(order(x) > order(c) and set(addresses(c)) <= set(addresses(x)) for x in same if self.accepts(x)):
+        if any(order(x) > order(c) and set(addresses(c)) <= set(addresses(x)) for x in same if self.accepts(x) and x.not_after >= c.not_after):
             return
-        same = same if self.accepts(c) else []
+        same = [x for x in same if x.not_after <= c.not_after] if self.accepts(c) else []
         self.certs = [x for x in self.certs if x not in same or order(x) > order(c) or not set(addresses(x)) <= set(addresses(c))] + [c]
         while sum(len(entry(x)) for x in self.certs) > MAX_STORE:
             self.certs.remove(min(self.certs, key=lambda x: (self.accepts(x), x.not_after)))

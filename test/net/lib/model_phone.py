@@ -109,6 +109,7 @@ class Fetching:
         self.silent, self.through, self.step = {}, set(), 0
         self.version, self.changed, self.begun, self.asking = 0, 0, None, set()
         self.received, self.asked = {}, {}  # bytes in the last attempt, and its beginning
+        self.added, self.wanted = set(), False  # by a reload, and not answered yet. A round for bok_rebind at the end of the pause
         self.lock = threading.Condition()
 
     def round(self):
@@ -144,18 +145,39 @@ class Fetching:
         """Rounds without a cause."""
         while self.node.running:
             with self.lock:
-                if self.node.setup.enabled and not self.replied and set(self.node.setup.hosts) - self.old and time.monotonic() - self.begun >= max(self.ALONE[self.step], self.pause()):
+                hosts, past = set(self.node.setup.hosts), time.monotonic() - self.begun
+                searching = (self.added if self.replied else hosts) & hosts
+                if not self.node.setup.enabled or not hosts:
+                    pass
+                elif self.wanted and past >= self.pause():
+                    self.wanted = False
+                    self.round()
+                elif searching - self.old and past >= max(self.ALONE[self.step], self.pause()):
                     self.step = min(self.step + 1, len(self.ALONE) - 1)
+                    self.round()
+                elif searching and not self.replied and past >= self.ALONE[-1]:
                     self.round()
             time.sleep(0.05)
 
     def rebind(self):
         with self.lock:
-            if self.replied:
+            if self.replied and not self.added:
                 return self.refresh(False)
-            self.step = 0
+            self.step, self.wanted = 0, True
             self.silent.clear()
-            if time.monotonic() - self.begun >= self.pause():
+            self.through.clear()
+
+    def configure(self, first):
+        """After a reload. first says that the names were switched on."""
+        with self.lock:
+            hosts = set(self.node.setup.hosts)
+            self.replied = {h: x for h, x in self.replied.items() if h in hosts}
+            new = hosts - set(self.asked)
+            self.added = (self.added | new) & hosts
+            self.version += 1
+            self.lock.notify_all()
+            if self.node.setup.enabled and (first or new):
+                self.step = 0
                 self.round()
 
     def refresh(self, missing):
@@ -201,6 +223,7 @@ class Fetching:
                         if step in ("more", "unchanged", "done"):
                             self.replied[host] = time.monotonic()
                             self.silent.pop(host, None)
+                            self.added.discard(host)
                     time.sleep(0.002)
                 if step or not self.node.running:
                     break
@@ -572,11 +595,7 @@ class Phone(libhost.Host):
             for h in set(n.setup.hosts) - set(n.fetching.states):
                 threading.Thread(target=n.contact, args=(h,), daemon=True).start()
             self.restart = n.device() != n.at_start
-        with n.fetching.lock:
-            n.fetching.version += 1
-            n.fetching.lock.notify_all()
-            if n.setup.enabled and (not before or set(n.setup.hosts) - set(n.fetching.states)):
-                n.fetching.round()
+        n.fetching.configure(not before)
         return None
 
     def bok_status(self):

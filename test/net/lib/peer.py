@@ -10,6 +10,7 @@ import hashlib
 import hmac
 import ipaddress
 import os
+import random
 import socket
 import struct
 import threading
@@ -140,11 +141,12 @@ class Peer:
     packet   the same for IP packets, returns IP packets
     offset   wrong clock in seconds
     silent   answers nothing at all, as if the computer was off
+    loss     share of the datagrams that get lost, in each direction
     """
 
     def __init__(self, lab, cert, private, place="X", port=0, key="lab", names=None, packet=None, offset=0, family=4):
         self.lab, self.cert, self.private, self.key = lab, cert, private, lab.key if key == "lab" else key
-        self.names, self.packet, self.offset, self.silent = names, packet, offset, False
+        self.names, self.packet, self.offset, self.silent, self.loss = names, packet, offset, False, 0.0
         self.tunnels, self.waiting, self.answered, self.relays, self.lock = {}, {}, {}, {}, threading.RLock()
         self.networks = [ipaddress.ip_interface(n) for n in cert.networks]
         self.vpn = str(self.networks[0].ip)
@@ -175,6 +177,8 @@ class Peer:
         if self.key:
             packet = self.key.mask(packet) if wire.is_tunnel_data(packet) else self.key.seal(
                 packet, wire.dest_hash(at[0].removeprefix("::ffff:"), at[1]), time.time() + self.offset)
+        if random.random() < self.loss:
+            return
         try:
             self.socket.sendto(packet, at[:2])
         except OSError:
@@ -188,7 +192,7 @@ class Peer:
                 return
             if not data and self.silent:
                 return
-            if self.silent:
+            if self.silent or random.random() < self.loss:
                 continue
             if self.key:
                 d = wire.decode(data, [self.key])

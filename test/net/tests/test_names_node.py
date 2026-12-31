@@ -30,7 +30,7 @@ from library import Host, put
 from lookup import (A, AAAA, ANY, FORMERR, HTTPS, MX, NOERROR, NOTIMP, NXDOMAIN, OPT, PTR, REFUSED, SERVFAIL, SOA, SVCB, TXT, message, opt, parse, parse_packet, query, question, record,
                     reverse)
 from names import MAX_LIST, pack_list, parse_message, stored_text
-from phone import App, Beacon, Phone, Tap, digest
+from phone import App, Beacon, Phone, Tap, digest, more_nodes
 from test_lib_node import closed_once
 from test_names import CA, Net, bytes_of, make
 
@@ -845,6 +845,115 @@ def lost_at_the_start(t):
     t.wait(lambda: p.states() == ["silent"], 9, "the first attempt has failed", 0.1)
     b.old = b.silent = False
     t.note(seconds=round(waits_for_list(t, p, "nas.bok", 40), 1))
+
+
+def fleet(t, letters, beacons, **options):
+    """Several phones that are not started yet, each in a network of its own. beacons is called with the network and gives the
+    lighthouses of the next phone."""
+    net = Net(t, more_nodes(letters), library=letters, **options)
+    for i, n in enumerate(net.lab.nodes.values()):
+        net.certify(n, f"phone{i}.bok", [f"{n.vpn}/24"])
+    first = next(iter(net.lab.nodes.values()))
+    supported(t, first.launch())
+    return [Phone(t, net, beacons(net), node=n) for n in net.lab.nodes.values()]
+
+
+@test(secs=50, library=True)
+def outage(t):
+    """The network ends when the tunnel has just come up, and returns after 4, 10, 20 and 35 seconds together with bok_rebind. No lookups"""
+    number = iter(range(10, 60))
+    phones = fleet(t, "abcd", lambda net: [Beacon(net, next(number), hosts())])
+
+    def journey(p, seconds):
+        b, what = p.beacons[0], f"network back after {seconds} s"
+        b.old = True  # the request that comes together with the tunnel is lost as well
+        p.start(app=False)
+        t.need(t.wait(lambda: (x := b.peer.of(p.node.vpn)) and b.peer.alive(x, 0.3), 5, f"{what}: the tunnel"), "a tunnel")
+        b.silent, b.old = True, False
+        time.sleep(seconds)
+        b.silent = False
+        p.host.call("bok_rebind")
+        back = time.time() - p.started
+        # bok_rebind forgets that a request went through a tunnel, so the pause is 8 seconds. Rounds began at 0 and, if nothing
+        # else happened, at 30. The next one begins at once or at the end of this pause. Its requests come within 3 seconds, and 2
+        # more are for a new handshake.
+        last = 30 if back >= 30 else 0
+        limit = max(back, last + 8) + 5
+        found = t.wait(lambda: "nas.bok" in p.known(), limit - back, f"{what}: the list, {limit:.0f} s after the start", 0.1)
+        took = time.time() - p.started - back
+        t.check(found, f"{what}: the list arrives, limit {limit - back:.0f} s after the network")
+        return f"{took:.1f} s" if found else "none"
+    running = [(s, Background(lambda p=p, s=s: journey(p, s))) for p, s in zip(phones, (4, 10, 20, 35))]
+    t.note(**{f"back_after_{s}": r.join() for s, r in running})
+
+
+@test(secs=70, cost=3, library=True)
+def lossy_network(t):
+    """24 phones without lookups, 30% of the datagrams are lost in each direction: each one without a list asks again, and nearly all get it"""
+    letters, loss = "DEFGHIJKMNOPQSTUVWYZbdeg", 0.3
+    shared = []
+
+    def beacon(net):
+        if not shared:
+            shared.append(Beacon(net, 10))
+            shared[0].data = pack_list([make("nas.bok", 5)])
+        return shared
+    phones = fleet(t, letters, beacon)
+    b, lab = shared[0], phones[0].lab
+    t.need(len(b.data) <= 300 - names.HEAD, "precondition: a list of one part, whatever the length of the request")
+    b.peer.loss = loss
+    # A phone is unlucky in the first round if one of two datagrams is lost three times: at least 13%. That nobody is among 24
+    # happens in at most 3% of all runs, and then they start again. Six times in a row have a probability of 2 in a thousand million.
+    for turn in range(6):
+        [s.join() for s in [Background(lambda p=p: p.start(app=False)) for p in phones]]
+        begun = max(p.started for p in phones)
+        time.sleep(max(0, begun + 9 - time.time()))
+        if empty := [p for p in phones if p.known() == []]:
+            break
+        [s.join() for s in [Background(p.stop) for p in phones]]
+    t.need(empty, "precondition: at least one phone was unlucky in the first round")
+    without_tunnel = [p for p in empty if not b.peer.of(p.node.vpn)]
+    time.sleep(max(0, begun + 46 - time.time()))
+    # The recorder sees what the phones send, before anything is lost.
+    asked = {}
+    for d, x in lab.decode(lab.capture.select(src=[p.node.addr for p in empty])):
+        if x.plain[:1] == b"\x16" and x.plain[1] == 0xB0:
+            asked.setdefault(d.src, []).append(d.time)
+    for p in empty:
+        later = [x - p.started for x in asked.get(p.node.addr, []) if x > p.started + 7.5]
+        t.check(later or p.known(), f"{p.node.name}: no list after the first round, and no further request in 46 seconds")
+    missing = [p.node.name for p in phones if p.known() == []]
+    # Two unlucky rounds in a row are 2 to 3% for each phone. The limit is far above that: with 5%, 1 run in a million reaches it.
+    limit = tail(len(phones), 0.05)
+    t.note(phones=len(phones), without_a_list_after_9_s=len(empty), of_them_without_a_tunnel=len(without_tunnel), without_a_list_after_46_s=len(missing), limit=limit)
+    t.check(len(missing) < limit, f"{len(missing)} of {len(phones)} phones have no list after 46 seconds, the limit is {limit}")
+
+
+@test(secs=60, library=True)
+def late_replacement(t):
+    """A reload brings a lighthouse that can be reached only 10 seconds later, in place of the only one or next to it: the list arrives without lookups"""
+    number = iter(range(10, 60))
+    phones = fleet(t, "ab", lambda net: [Beacon(net, next(number), [make("first.bok", 60)]), Beacon(net, next(number), [make("second.bok", 61)])])
+
+    def journey(p, what, together):
+        one, two = p.beacons
+        p.node.config["lighthouse"]["hosts"] = [one.vpn]
+        two.silent = True
+        p.start(app=False)
+        t.need(t.wait(lambda: "first.bok" in p.known(), 6, f"{what}: the list of the first one", 0.1), "the first list")
+        p.node.config["lighthouse"]["hosts"] = [one.vpn, two.vpn] if together else [two.vpn]
+        p.reload()
+        begun = time.monotonic()
+        time.sleep(10)
+        t.equal("second.bok" in p.known(), False, f"{what}: precondition: the new one cannot be reached yet")
+        two.silent = False
+        # Rounds without a cause: at once, after 8 and after 38 seconds, and 5 for requests and handshake.
+        found = t.wait(lambda: "second.bok" in p.known(), 33, f"{what}: the list of the new one", 0.1)
+        t.check(found, f"{what}: the list of the new lighthouse arrives by itself")
+        t.equal("first.bok" in p.known(), together, f"{what}: the list of the first one")
+        return f"{time.monotonic() - begun:.1f} s" if found else "none"
+    running = [(w, Background(lambda p=p, w=w, x=x: journey(p, w, x))) for p, w, x in zip(phones, ("replaced", "added"), (False, True))]
+    t.note(**{w: r.join() for w, r in running})
 
 
 @test(secs=45, cost=0, library=True)

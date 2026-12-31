@@ -8,6 +8,7 @@ import struct
 import threading
 import time
 
+import lab as lab_module
 import lookup
 import names
 import wire
@@ -15,6 +16,14 @@ from lookup import A, parse, parse_packet, query
 
 PACKET_OUTGOING = 4
 SO_TIMESTAMPNS = 35
+
+
+def more_nodes(letters):
+    """Makes names for further nodes known to the lab. The letter t is an attribute of the lab itself, and
+    ip takes vf for a word of its own."""
+    for i, name in enumerate(letters):
+        lab_module.HOSTS[name], lab_module.CERTS[name] = 100 + i, "node-alpha"
+    return letters
 
 
 class App:
@@ -160,11 +169,11 @@ class Beacon:
 
 
 class Phone:
-    """The library node A of a lab with functions of section 15.11."""
+    """A library node of a lab, by default A, with functions of section 15.11."""
 
-    def __init__(self, t, net, beacons=(), **config):
-        self.t, self.net, self.node, self.lab = t, net, net.lab.A, net.lab
-        self.beacons, self.app, self.tap = list(beacons), App(t), None
+    def __init__(self, t, net, beacons=(), node=None, **config):
+        self.t, self.net, self.node, self.lab = t, net, node or net.lab.A, net.lab
+        self.beacons, self.app, self.tap = list(beacons), App(t, self.node.name), None
         self.server = beacons[0].vpn if beacons else "10.20.30.10"
         c = self.node.config
         outside = self.lab.address("X")

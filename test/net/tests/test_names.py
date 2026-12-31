@@ -874,7 +874,7 @@ def collecting(t):
     for x in peers:
         x.close()
     # A renewal in another way of writing, another address, fewer addresses, and an older certificate that comes later.
-    second = [issue("NAS.bok", 5, (-1, 300)), issue("moved.bok", 17, (-1, 300)), issue("twice.bok", ["10.20.30.9/24"], (-1, 300)), issue("guest.bok", 6, (-50, 300))]
+    second = [issue("NAS.bok", 5, (-1, 300)), issue("moved.bok", 17, (-1, 300)), issue("twice.bok", ["10.20.30.9/24"], (-1, 300)), issue("guest.bok", 6, (-50, 150))]
     for c in second:
         h.visit(c)
     h.known += second
@@ -1246,6 +1246,26 @@ def back_to_the_former(t):
     t.equal([fingerprints(h.n, n) for n in hosts], [[hosts["nas.bok"][0].fingerprint.hex()], [hosts["cam.bok"][1].fingerprint.hex()]], "with the CA, the renewed certificate counts again")
 
 
+@test(secs=50)
+def longer_again(t):
+    """A node had a certificate for a short time and uses its longer one again after the end of the short one: the name stays"""
+    h = House(t).start()
+    long = h.net.issue("nas.bok", 5)
+    h.visit(long).close()
+    t.wait(lambda: fingerprints(h.n, "nas.bok") == [long.fingerprint.hex()], 12, "the long certificate", 0.3)
+    short = h.net.issue("nas.bok", 5, (-0.5, 25 / DAY))
+    h.visit(short).close()
+    t.wait(lambda: fingerprints(h.n, "nas.bok") == [short.fingerprint.hex()], 12, "the short one", 0.3)
+    t.equal(fingerprints(h.n, "nas.bok"), [short.fingerprint.hex()], "the newest valid certificate counts")
+    time.sleep(max(0, short.not_after + 2 - time.time()))
+    h.visit(long)
+    t.wait(lambda: fingerprints(h.n, "nas.bok") == [long.fingerprint.hex()], 12, "the long one again", 0.3)
+    t.equal(fingerprints(h.n, "nas.bok"), [long.fingerprint.hex()], "after the end of the short one, the long one counts again")
+    h.restart()
+    t.wait(lambda: fingerprints(h.n, "nas.bok"), 2, "the names after a restart")
+    t.equal(fingerprints(h.n, "nas.bok"), [long.fingerprint.hex()], "after a restart")
+
+
 @test(secs=16)
 def full_store(t):
     """A store full of certificates of a CA that was removed: they make room for the nodes that are there"""
@@ -1568,9 +1588,12 @@ def invite_settings(t):
         office.write(f"node{count}.yml", json.dumps(config))
         return office.command("-settings", "-config", f"node{count}.yml")
     hosts, results = {"printer": "192.0.2.10", "camera.bok": ["10.20.30.91", "2001:db8::10"], "bok": ["192.0.2.1"]}, []
+    twin = {"hosts": {"bok.bok": "192.0.2.1", "bok": "192.0.2.7"}}  # a host with the name of the zone, and the zone itself
     for what, section, want in (("no section", None, None), ("empty section", {}, None), ("only enabled", {"enabled": True}, None), ("switched off on the node", {"enabled": False}, None),
                                 ("hosts", {"hosts": hosts}, {"hosts": hosts}), ("everything", {"enabled": False, "zone": "bok.example.com", "hosts": {"printer": "192.0.2.10"}}, {"zone": "bok.example.com", "hosts": {"printer": "192.0.2.10"}}),
-                                ("zone", {"enabled": True, "zone": "LAB"}, {"zone": "LAB"})):
+                                ("zone", {"enabled": True, "zone": "LAB"}, {"zone": "LAB"}), ("a host named like the zone", twin, twin),
+                                ("the same in another zone", {"zone": "a.b.lab", "hosts": {"a.a.b.lab": "192.0.2.1", "lab.a.b.lab": "192.0.2.2", "a.b.lab": "192.0.2.3"}},
+                                 {"zone": "a.b.lab", "hosts": {"a.a.b.lab": "192.0.2.1", "lab.a.b.lab": "192.0.2.2", "a.b.lab": "192.0.2.3"}})):
         r = derive(section)
         t.need(r.returncode == 0, f"{what}: {r.err!r}")
         got = simple_yaml.load(r.out)
@@ -1691,8 +1714,13 @@ def unreadable_names(t):
     def closed():
         content(good)()
         os.chmod(path, 0)
+
+    def locked():
+        """As the service creates it on every node: only for its own user."""
+        os.chmod("/var/lib/bok", 0)
     for what, prepare, count, reason in (("missing", lambda: None, 0, ""), ("good", content(good), 0, ""), ("damaged", content(b"hello"), 1, "."), ("cut off", content(good[:-5]), 1, "."),
-                                         ("not readable", closed, 1, "permission denied"), ("a directory", lambda: os.mkdir(path), 1, "."), ("a pipe", lambda: os.mkfifo(path), 1, "."), ("a link", lambda: os.symlink("/etc/passwd", path), 1, ".")):
+                                         ("not readable", closed, 1, "permission denied"), ("a directory that nobody may enter", locked, 1, "permission denied"), ("a directory", lambda: os.mkdir(path), 1, "."), ("a pipe", lambda: os.mkfifo(path), 1, "."), ("a link", lambda: os.symlink("/etc/passwd", path), 1, ".")):
+        os.chmod("/var/lib/bok", 0o755)
         if os.path.lexists(path):
             os.rmdir(path) if os.path.isdir(path) and not os.path.islink(path) else os.unlink(path)
         prepare()
@@ -1704,6 +1732,10 @@ def unreadable_names(t):
             found = [x for x in re.split("(?=Warning:)", one_line(text))[1:] if "compared" in x or path in x]
             t.equal(len(found), count, f"{program_}, {what}: lines about names that could not be compared: {found}")
             t.check(all(re.match(f"Warning: names could not be compared with {path}: .*{reason}", x) for x in found), f"{program_}, {what}: text and reason {reason!r}: {found}")
+            # The usual case of an ordinary user on a node that is no lighthouse.
+            hint = "permission denied. If this node is a lighthouse, run the command as root."
+            t.equal([hint in x or "as root" in x for x in found], [reason == "permission denied"] * count, f"{program_}, {what}: what to do: {found}")
+            t.check(reason != "permission denied" or all(hint in x for x in found), f"{program_}, {what}: the exact text: {found}")
 
 
 @test(secs=2)
