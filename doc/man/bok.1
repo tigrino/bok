@@ -37,6 +37,13 @@
 .Cm invite
 .Fl list
 .Nm
+.Cm update
+.Fl cert Ar file
+.Fl groups Ar list
+.Fl template Ar file
+.Fl out Ar file
+.Op Ar flags
+.Nm
 .Fl version | help
 .Sh DESCRIPTION
 .Nm
@@ -116,6 +123,8 @@ The most important ones are:
 Show the state of the disguise, see below.
 .It Cm bok-names
 On a lighthouse, show the names of hosts, see below.
+.It Cm bok-updates
+On a lighthouse, show the updates of phones, see below.
 .It Cm reload
 Read the configuration again.
 Fails if the new configuration cannot be used.
@@ -307,6 +316,86 @@ Add other settings by hand, and create it again when the lighthouses or the bloc
 .Nm Cm invite Fl list
 prints name, addresses, end of the validity and fingerprint of each certificate in
 .Pa phones .
+.Ss Updating phones
+.Nm Cm update
+makes a package for one phone that is in the network already, with its certificate, the CA
+certificates, the network keys and the complete settings.
+Lighthouses hand it out, and only this phone can read it.
+The command asks nothing and needs no terminal, so a timer can call it for each phone.
+It works on Linux only.
+.Bl -tag -width Ds
+.It Fl cert Ar file
+All certificates of this phone, the newest first.
+A file with one certificate is a good beginning.
+A new one is signed if the groups differ, if the first CA has not issued the present one, or if it is
+older than
+.Fl renew-after .
+It is added in front.
+Certificates stay in the file until a year after their end.
+All of them that have not expired have to be blocked if the phone is lost.
+.It Fl groups Ar list
+The groups of the phone, separated by commas.
+An empty value means none.
+.It Fl template Ar file
+The configuration for the phone, as for
+.Cm enroll .
+It must contain the option
+.Va bok_updates.fetch
+and no section
+.Va logging .
+.It Fl out Ar file
+The package.
+Its name must end in
+.Pa .update .
+The program keeps the file
+.Ar file Ns .state
+beside it, to recognise that nothing has changed.
+Copy the package to the lighthouses, but do not move it.
+.It Fl duration Ar time
+The validity of a new certificate from now on, 8760h by default.
+It always ends with the CA at the latest.
+.It Fl renew-after Ar time
+The age at which a certificate is replaced, 720h by default.
+.It Fl ca-crt Ar file , Fl ca-key Ar file , Fl keys Ar file
+As for
+.Cm enroll .
+.It Fl ca-passphrase-file Ar file
+A file with the passphrase of the CA key in its first line.
+The default is the environment variable
+.Ev NEBULA_CA_PASSPHRASE ,
+which other processes of the same user can read.
+.El
+.Pp
+Two calls for files in the same directories run one after the other.
+The exit code is 0 if a new package was written, 3 if there was nothing to do, 1 after an error and 2
+for a wrong command line.
+.Pp
+On a lighthouse with
+.Va bok_updates.directory ,
+.Ql bok ctl reload
+reads the packages, and fails if one of them cannot be used.
+All others, and everything else of the reload, are in force nevertheless.
+.Pp
+.Ql bok ctl bok-updates
+shows for each phone its certificate in use, the time of the package that this lighthouse offers, the
+time of the settings that the phone uses, when it asked last, and why it does not use a package:
+.Bl -tag -width certificate
+.It Sy asking , declined , off
+The user has not answered yet, does not want it, or has switched updates off.
+Also if the settings of the phone do not allow them.
+.It Sy unreached , activation
+No lighthouse answered with the new settings, or the VPN crashed with them.
+The phone uses its old ones.
+.It Sy storage
+The phone could not store it.
+.It Sy other_ca
+A CA has signed it that the phone does not know.
+.It Sy damaged , content , certificate , settings
+The file, the content, the certificate or the settings cannot be used.
+.El
+.Pp
+The report comes from the phone.
+Each lighthouse knows only what it was told itself since its start.
 .Ss Showing the code of the network
 .Nm Cm network-code
 shows the code that the app asks for when a phone joins the network.
@@ -426,6 +515,9 @@ calls
 and therefore reports whether the new configuration is in use.
 .Sh ENVIRONMENT
 .Bl -tag -width Ds
+.It Ev NEBULA_CA_PASSPHRASE
+Passphrase of the CA key for
+.Cm update .
 .It Ev STATE_DIRECTORY
 Directory in which a lighthouse stores the certificates of all nodes.
 Systemd sets it for the service.
@@ -471,7 +563,12 @@ or
 .Cm network-code
 has failed.
 .It 2
-A running node ended because of a fatal error.
+A running node ended because of a fatal error, or
+.Cm update
+was called in a wrong way.
+.It 3
+.Cm update
+had nothing to do.
 .El
 .Sh EXAMPLES
 Create a network key in a file that other users cannot read:

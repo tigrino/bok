@@ -23,7 +23,9 @@ The section
 .Va bok
 must be in exactly one of them, and
 .Va bok_names
-in at most one.
+and
+.Va bok_updates
+in at most one each.
 .Ss The section bok
 .Bd -literal -offset indent
 bok:
@@ -185,6 +187,36 @@ only count for lookups after the app has started the VPN again.
 Until then, names in the old zone fail.
 If the section is wrong, Bok does not start, and a reload fails and leaves the previous settings of
 the section in force.
+.Ss The section bok_updates
+Updates bring certificates, settings and network keys to phones.
+.Ql bok update
+makes them, see
+.Xr bok 1 .
+The section is optional, and without it there are no updates.
+.Bl -tag -width Ds
+.It Va directory
+On a lighthouse, the absolute path of the directory with the packages that it hands out.
+All files in it whose names end in
+.Pa .update
+are read at the start and with each reload, but not those in its subdirectories.
+There can be 4096 files with 16 MiB together.
+A reload fails if one of them is damaged, was not signed by a CA of this node, is older than another
+one for the same phone, or was made more than a day in the future.
+All others are handed out nevertheless.
+.It Va fetch
+.Sy true
+lets a phone take the updates that its lighthouses offer.
+The default is
+.Sy false .
+It belongs into the configuration for phones, and the program
+.Nm bok
+ignores it.
+.El
+.Pp
+A lighthouse cannot read the packages.
+They need no protection, but the user
+.Sy bok
+must be able to read them.
 .Ss The key file
 The key file contains one to four network keys, one on each line, as printed by
 .Ql bok keygen :

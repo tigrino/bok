@@ -56,6 +56,16 @@ A lighthouse hands out a list with the names, addresses and groups of all nodes 
 member of the network, and stores it in /var/lib/bok/names. The option bok_names.enabled in
 the configuration switches this off, see bok-config(5).
 
+Updates of phones
+-----------------
+
+A lighthouse can hand out the packages that "bok update" makes, see bok(1). The directory
+is not created by the package:
+
+  sudo install -d -o root -g bok -m 750 /etc/bok/updates
+
+The command for the permissions above would make it unusable. Call this one again after it.
+
 Upgrades, removal, purge
 ------------------------
 

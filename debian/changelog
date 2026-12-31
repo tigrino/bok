@@ -1,3 +1,17 @@
+bok (1.3.0) unstable; urgency=medium
+
+  * Phones get new certificates, settings and network keys automatically. The
+    new command "bok update" makes a package for each phone, and lighthouses
+    hand it out. This is off by default, see the section "bok_updates" in
+    bok-config(5).
+  * "bok ctl bok-updates" on a lighthouse shows which package each phone uses.
+  * "bok enroll -cert" also accepts a file with all certificates of a phone.
+  * "bok invite" says in which order to act if somebody else has seen the codes:
+    first block the certificate, then change the network key.
+  * Works together with 1.0.0, 1.1.0 and 1.2.0.
+
+ -- Albert 'Tigr' Zenkoff <albert@tigr.net>  Thu, 31 Dec 2026 23:00:00 +0100
+
 bok (1.2.0) unstable; urgency=medium
 
   * The results of the library and "bok ctl bok-names -json" contain the groups

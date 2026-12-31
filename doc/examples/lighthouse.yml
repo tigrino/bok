@@ -33,6 +33,10 @@ firewall:
 #bok_names:
 #  enabled: false
 
+# The packages that "bok update" has made for phones, see bok(1).
+#bok_updates:
+#  directory: /etc/bok/updates
+
 bok:
   key_file: /etc/bok/keys
   # All addresses under which other nodes reach this one, also private ones and the

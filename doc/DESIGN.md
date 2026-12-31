@@ -20,6 +20,7 @@ cmd/bok/ctl.go             "bok ctl", default control socket
 cmd/bok/enroll*.go         "bok enroll" and "bok network-code" (section 13.7)
 cmd/bok/terminal_linux.go  questions on the terminal (section 13.7)
 cmd/bok/invite*.go         "bok invite" (section 14.3)
+cmd/bok/update*.go         "bok update" (section 17.5)
 cmd/bok/collisions.go      warnings about equal names and missing groups in both (15.13, 16.3)
 cmd/bok/defaults_*.go      default paths per platform
 cmd/bok/notify_linux.go    systemd notification, notify_other.go is empty
@@ -28,10 +29,10 @@ cmd/libbok/exports.map     the visible functions (section 6.3)
 cmd/libbok/main.go         the exported functions
 internal/node/             start, reload, stop, status, warnings, refused values
 internal/libbok/           the library without its C interface (section 12)
-internal/enroll/           formats, codes and checks of the enrolment (sections 13, 14)
+internal/enroll/           formats, codes and checks of enrolment and updates (13, 14, 17)
 internal/codec/            wire formats and keys
 internal/transport/        socket wrapper and everything with state
-internal/config/           the sections bok and bok_names, and the key file
+internal/config/           the sections bok, bok_names, bok_updates, and the key file
 internal/names/            names of hosts (section 15)
 internal/resolver/         DNS queries of a phone (section 15.10)
 ```
@@ -291,6 +292,9 @@ type Options struct {
 
 	LoadNames func(c *config.C) (*names.Settings, error) // section 15.1
 	StateDir  string                                     // section 15.8
+
+	LoadUpdates func(c *config.C) (*config.Updates, error) // section 17.6
+	Updates     *UpdateOptions                             // of a phone, section 17.9
 
 	Fetch   bool            // this and the following: sections 15.1 and 15.9
 	Lists   names.Lists
@@ -990,6 +994,7 @@ bok -config PATH ctl COMMAND   the same, as in Nebula
 bok enroll [FLAGS] REQUEST     create the reply for a phone, section 13.7
 bok network-code FILE          print the code of the network, section 13.7
 bok invite [FLAGS] NAME        invite a phone, section 14.3
+bok update [FLAGS]             make an update for a phone, section 17.5
 ```
 
 | Call | Output | Exit code |
@@ -1000,6 +1005,7 @@ bok invite [FLAGS] NAME        invite a phone, section 14.3
 | `enroll` | result on stdout, questions on the terminal | 0, or 1 if no reply was written |
 | `network-code` | the CAs and the code on stdout | 0, or 1 without a usable CA certificate |
 | `invite` | result on stdout, everything else on the terminal | 0, or 1, section 14.3 |
+| `update` | result on stdout, warnings on stderr | 0, 1, 2 or 3, section 17.5 |
 | `-test`, valid | log lines on stdout, among them Nebula's final configuration | 0 |
 | unknown flag, command or superfluous argument | `bok: ...` and a hint on stderr, nothing starts | 1 |
 | error in configuration or start | section 5.3 | 1 |
@@ -1039,7 +1045,7 @@ Steps 2 to 9 use package `node`, except for loading the files and the control so
 7. Log the warnings and the line `Disguise is active` (section 5.7).
 8. Set `udp.WrapListener` to the `Wrap` method of the `Transport` and call `nebula.Main`. With
    `-test`, stop here with exit code 0.
-9. Register `bok-status` and `bok-names` in `Control.Commands()`. A lighthouse reads the stored
+9. Register `bok-status`, `bok-names` and `bok-updates` in `Control.Commands()`. A lighthouse reads the stored
    names and makes its list before step 10.
 10. `Control.Start`, register SIGTERM and SIGINT, `localapi.Wire`, start the goroutine that waits
     for a signal, logs `Caught signal, shutting down` and calls `Control.Stop`, notify systemd.
@@ -1630,7 +1636,7 @@ build/android/LICENCES.txt
 | macOS, FreeBSD | builds, not tested. No service files |
 | Android 8 (API 26) and newer | library for four ABIs. The build and the use on Android are tested by the developers of the app, not here |
 | Library on Linux | for tests, amd64 |
-| `bok enroll`, `bok network-code`, `bok invite` | for Linux. They have to compile for the other systems and are not tested there |
+| `bok enroll`, `bok network-code`, `bok invite`, `bok update` | for Linux. They have to compile for the other systems and are not tested there |
 | iOS | not supported |
 | FIPS mode of Go, BoringCrypto | not supported. In enforced FIPS mode the start fails, because `codec.Derive` returns an error |
 
@@ -2785,7 +2791,7 @@ bok enroll -template FILE -out FILE (-networks LIST | -cert FILE) [flags] REQUES
 | `-groups LIST` | groups, separated by commas | none |
 | `-name NAME` | name in the certificate | name in the request |
 | `-duration TIME` | validity from now on, for example `2160h` | `8760h`, at most until the CA ends |
-| `-cert FILE` | existing certificate of this phone. No new one is signed | |
+| `-cert FILE` | existing certificate of this phone. No new one is signed. In the record of `bok update` (section 17.5) the first one counts | |
 | `-check CODE` | the code, instead of the question. Requires `-name` or `-cert` | |
 | `-out FILE` | file for the reply. The new certificate goes to `FILE.crt` | required |
 | `-qr` | also show the reply as a QR code | |
@@ -2960,7 +2966,7 @@ other cases, with `bok: TEXT` on stderr as for the other commands.
 | `no code, nothing was signed` | after an empty answer |
 | `CA certificate: not valid yet`, `certificate: not valid yet` | |
 | `CA certificate: number N is not the certificate of a CA` | also `appears twice` |
-| `NAME: not the private key of a CA` | also `not a certificate of Nebula`, `certificate N is not usable`, `more than one certificate`, `more than four certificates` |
+| `NAME: not the private key of a CA` | also `not a certificate of Nebula`, `certificate N is not usable`, `more than one certificate` (also for `-cert` with certificates of different nodes), `more than four certificates` |
 | `groups: entry N is empty` | also `is not allowed`, if the filter for output would change it |
 | `certificate: contains a name that cannot be shown` | with `-cert`, the same for its name and groups |
 | `template: not a text in UTF-8` | also with NUL |
@@ -5443,11 +5449,19 @@ package enroll
 
 // Update is a package that was read. Nothing in it is certain before Verify.
 type Update struct {
+	UpdateHeader
+	/* unexported: the bytes */
+}
+
+type UpdateHeader struct {
 	NodeKey [32]byte  // public, for whom it is
 	Created time.Time // whole seconds
 	Signer  [32]byte  // fingerprint of the CA certificate
-	/* unexported: the bytes */
 }
+
+// The header can be read alone, so that nobody fetches a package in vain.
+func ReadUpdateHeader(data []byte) (UpdateHeader, error)
+func (h *UpdateHeader) FindSigner(cas *cert.CAPool) (cert.Certificate, error) // step 4
 
 func ReadUpdate(data []byte) (*Update, error)   // step 1 of section 17.3
 func (u *Update) Verify(cas *cert.CAPool) error // steps 4 and 5
@@ -5457,7 +5471,12 @@ func (u *Update) Open(nodeKey string, present cert.Certificate) (*Opened, error)
 // SealUpdate makes steps 7 to 9 with the plaintext before the encryption, and steps 1, 4 and 5 with
 // the result. It cannot decrypt it.
 func SealUpdate(p *Reply, present cert.Certificate, caKey ed25519.PrivateKey) ([]byte, error)
+
+func UpdateDigest(p *Reply) ([32]byte, error) // for the state, section 17.5
+func IsSameNode(a, b cert.Certificate) bool   // key, name and networks
 ```
+
+The codes of the errors of `Verify` and `Open` are the words of section 17.8.
 
 ### 17.2 Package
 
@@ -5807,7 +5826,9 @@ bok_updates:                        bok_updates:
   `bok_updates.directory: must be an absolute path`.
 - Warnings: `bok_updates.fetch is ignored, only the library fetches updates`, `bok_updates.directory
   is ignored in the library`, and `bok_updates.directory is ignored, this node is no lighthouse`.
-- `directory` takes effect with a reload.
+- `directory` takes effect with a reload. In the program, an invalid section is logged as `The
+  bok_updates section cannot be used, the previous settings stay active`, and the reload counts as
+  failed.
 - `bok invite -settings` does not write the section. Whoever wants updates adds `fetch: true` to
   `phone.yml`. This is the permission of the administrator. The user of the phone decides in the app
   as well (section 17.9).
@@ -5833,6 +5854,12 @@ by node key.
   timer of the administrator notices it. Everything else of the reload is in force, above all all
   other packages and a new block list. At the start there is only the log, because a lighthouse must
   not stay down for this.
+- The problem of a file is one of these texts, or that of the operating system: `damaged`, `not
+  signed by a CA of this network`, `made more than a day in the future`, `not a regular file`,
+  `larger than 64 KiB`, `another file for the same node is newer`, `another file for the same node
+  has the same time`, `more than 4096 files`, `all files together have more than 16 MiB`. If the
+  directory itself cannot be read, its path stands in place of the file. The log contains the first
+  16 of them and the number of the others.
 - The administrator copies a file to a name with another ending, renames it, and then reloads.
 - The service runs as the user `bok` and needs only to read. `bok.service` needs no change.
 
@@ -5879,8 +5906,18 @@ complete again after a restart. `since` says how old it is.
 - Without `directory`, `directory` is null and `offered` is null everywhere. On a node that is no
   lighthouse, `since` is null as well, and both lists are empty.
 
-As text, one line for each node with the same values, after a line `packages: 1 in /etc/bok/updates,
-questions since 2026-12-31T04:00:00Z`. Everything passes the filters of section 15.8.
+As text, without the fingerprints. A node without a known name has a hyphen and its `key` at the
+end:
+
+```
+packages: 1 in /etc/bok/updates, questions since 2026-12-31T04:00:00Z
+phone1.bok  10.20.30.7  until 2027-12-31T21:00:00Z  offered 2026-12-31T21:05:00Z  used 2026-12-31T21:05:00Z  asked 2026-12-31T21:40:12Z
+file "old.update"  problem another file for the same node is newer
+```
+
+`problem` and `with` follow behind `asked`. Without `directory` the first line begins with
+`packages: no directory`, and on a node that is no lighthouse the only one is `updates: this node is
+no lighthouse`. Everything passes the filters of section 15.8.
 
 ### 17.8 Messages
 
@@ -5976,12 +6013,13 @@ far in a night is not measured.**
 package goes through section 17.3 by itself. The first one that is newer wins, a later one replaces
 it only if it is newer still. If two lighthouses have the same package, it is fetched twice.
 
-**A lighthouse with an unusable package** (`damaged`, or an exchange that breaks off after more than
-1 KB) is asked again after 24 hours or after the next start. All others are asked as before.
+**A lighthouse with an unusable package** (`damaged`, or an answer that makes no sense after more
+than 1 KB) is asked again after 24 hours or after the next start. All others are asked as before. An
+exchange that only falls silent has no consequence, because that is what a bad network looks like.
 
-**Without permission,** that is with `ask` 0 or without `fetch: true`, the node asks only until the
-first answer after each start, fetches nothing, and names the problem `off`. So the app learns that
-a lighthouse was reached, and the administrator that this phone takes no updates.
+**Without permission,** that is with `ask` 0 or without `fetch: true`, the node asks once after each
+start, and then only until the first answer, fetches nothing, and names the problem `off`. So the
+app learns that a lighthouse was reached, and the administrator that this phone takes no updates.
 
 **The two times.** The app stores them for good and passes them after each start.
 
@@ -6119,9 +6157,10 @@ char *bok_update_wait(void);
 | `reached` | none | section 17.10. Once in each run, and always before the first `update`. If it happened before `bok_update_begin`, it comes at once then |
 | `update` | `created`, `changed`, `config`, `keys`, `pki` | a package has passed section 17.3. The last three are as in the result of `bok_enroll_open`, with the private node key, and go unchanged into the functions of the library. `changed` is a list with `ca` if the set of CAs differs, and `lighthouses` if `lighthouse.hosts` or their entries in `static_host_map` do |
 
-- `bok_update_wait` belongs into a thread of its own, like `bok_wait`. Before the first
-  `bok_update_begin` it only waits. Each event goes to one call. An `update` that nobody has fetched
-  yet is replaced by a newer one.
+- Both functions fail or return at once in every state but `running`, except that `bok_update_wait`
+  also waits during the start. It belongs into a thread of its own, like `bok_wait`. Before the
+  first `bok_update_begin` it only waits. Each event goes to one call. An `update` that nobody has
+  fetched yet is replaced by a newer one.
 - The app stores the last problem with its time and passes it after each start, until `used` has
   reached this time. The lighthouses would otherwise forget the reason with the next start.
 - Within a run, a later call never lowers `seen`.
@@ -6139,7 +6178,9 @@ char *bok_update_wait(void);
 Log: info `An update is available` (`created`, `lighthouse`), warn `An update was refused`
 (`created`, `lighthouse`, `problem`), info `A lighthouse has answered`. On a lighthouse: info
 `Updates are handed out` (`packages`, `directory`), warn `A file with an update cannot be used`
-(`file`, `error`). Never a content.
+(`file`, `error`) and `More files with updates cannot be used` (`count`). On both: error `A message
+about updates cannot be handled`, on a phone also `Updates are no longer fetched`, after a panic.
+Never a content.
 
 ### 17.12 Network key, CA, lost phone
 

@@ -10,7 +10,7 @@ find nothing to recognise.
 The name comes from Bok globules, small and dense dark nebulae that block the light
 behind them.
 
-> **Status:** the present version is 1.2.0. It is tested thoroughly in lab networks. Version 1.0.0,
+> **Status:** the present version is 1.3.0. It is tested thoroughly in lab networks. Version 1.0.0,
 > which sends the same packets between computers, has passed a first short test on the Internet,
 > directly and through a relay. How Bok does over weeks and against real filters is not known yet, so
 > keep another way to your computers at first.
@@ -138,8 +138,9 @@ The names end with `.bok`, the zone of the network, see [Names of hosts](#names-
 
 The CA is valid for one year, and the certificates of the nodes end with it. A longer time can
 be set for the CA with `-duration`, for example `-duration 43800h` for five years. Certificates
-are not renewed automatically yet, and a node whose certificate has expired drops out of the
-network. Note when they end, `bok-cert print -path FILE` shows it.
+of computers are not renewed automatically yet, and a node whose certificate has expired drops out
+of the network. Note when they end, `bok-cert print -path FILE` shows it. Phones can be
+[updated automatically](#updating-phones-automatically).
 
 To renew the certificate of a computer, sign a new one with the same name, addresses and groups
 into other files:
@@ -351,7 +352,8 @@ Request and reply can be recognised as messages of Bok. Where this is a risk, us
 in person.
 
 Keep the file `phone.reply.crt`. If the phone is lost, you need the fingerprint in it to
-block the phone. If you move it to the directory `phones`, `bok invite` knows this phone as well and
+block the phone. It is also the beginning of the file for [updates](#updating-phones-automatically).
+If you move it to the directory `phones`, `bok invite` knows this phone as well and
 can renew its certificate. [Section 7.2](doc/ARCHITECTURE.md#72-enrolment-of-phones) of the
 architecture document describes what to do then, and how to change the CA.
 
@@ -453,13 +455,132 @@ together with the usual settings. All options are described in bok-config(5).
 - One lighthouse can hand out the names of about 700 nodes. With more, some are missing, and a name
   that was signed twice can lead to the wrong computer.
 
+### Updating phones automatically
+
+A phone needs a new certificate before the old one ends, new settings when something in the network
+changes, and now and then a new network key. With updates, all of this arrives without an action
+on the phone. This needs version 1.3.0 of Bok on the lighthouses and an app that supports it. It is
+off unless you switch it on in two places.
+
+**How it works.** `bok update` makes a package for one phone, with its certificate, the CAs, the
+network keys and the complete settings. It is signed with your CA key and encrypted for this phone.
+You copy it to the lighthouses. They cannot read it, and hand it to this phone when it asks, about
+once an hour. The app starts the VPN again with the new settings, so the connection is unsteady for
+some seconds. If no lighthouse answers with them, the phone goes back to the old ones.
+
+**1. Allow it on the phones.** Add this to `phone.yml`, then invite the phones. A phone that is in
+the network already needs one more invitation or reply with it. The app shows it on the page
+before joining, and the user can switch updates off or be asked each time.
+
+```yaml
+bok_updates:
+  fetch: true
+```
+
+**2. Prepare the lighthouses.** Do this on each one, and reload:
+
+```
+sudo install -d -o root -g bok -m 750 /etc/bok/updates
+```
+
+Repeat this command whenever you set the permissions of everything in `/etc/bok` at once.
+
+```yaml
+# config.yml of a lighthouse
+bok_updates:
+  directory: /etc/bok/updates
+```
+
+**3. Make a file for each phone with its certificates.** `bok invite` has put the certificate into
+the directory `phones`. Give it a name that stays the same, for example `phones/tablet.crt`. From now
+on `bok update` keeps all certificates of this phone in it, the newest first.
+
+**4. Make the packages,** in the directory with `ca.crt`, `ca.key`, `keys` and `phone.yml`:
+
+```
+bok update -cert phones/tablet.crt -groups phones -template phone.yml -out updates/tablet.update
+```
+
+The program signs a new certificate if the present one is older than 30 days or if the groups have
+changed. If there is nothing to do, it writes nothing and ends with exit code 3. So a timer can call
+it every night for every phone:
+
+```sh
+#!/bin/sh
+# One line for each phone in the file "list": its name and its groups, separated by a space
+cd /srv/bok-ca || exit 1
+failed=0
+while read -r name groups; do
+    bok update -cert "phones/$name.crt" -groups "$groups" -template phone.yml \
+        -out "updates/$name.update" -ca-passphrase-file passphrase
+    case $? in 0|3) ;; *) failed=1 ;; esac
+done < list
+for host in lighthouse1 lighthouse2; do
+    rsync --chmod=F644 updates/*.update "root@$host:/etc/bok/updates/" &&
+        ssh "root@$host" systemctl reload bok || failed=1
+done
+exit $failed
+```
+
+Copy the packages, do not move them. Without the last one, the program makes a new package each
+time, and each phone starts its VPN again.
+
+**The computer that signs needs strict protection.** The CA key is always at hand there. Whoever can
+change `phone.yml` or the list changes the settings of all phones with the next call.
+
+**What has arrived** is shown on each lighthouse:
+
+```
+sudo bok ctl bok-updates
+```
+
+`offered` is the time of the package on this lighthouse and `used` that of the settings on the phone.
+With `-json`, a monitor can read it. Look at a phone that does not follow for long, at the problem
+`unreached`, which means that the phone went back to its old settings, and at every time that none of
+your packages has: then somebody else has signed it. After `unreached`, correct the settings. To offer
+the same package again, delete `updates/tablet.update.state` and make it once more.
+
+**Try a changed `phone.yml` on one phone first.** A phone goes back only if no lighthouse answers.
+It does not notice a firewall rule that is too strict or a wrong address of another computer.
+
+**Lost phone.** First block all of its certificates that have not ended, on all lighthouses, and
+reload. `bok-cert print -path phones/tablet.crt` shows the fingerprints. Then change the network key.
+In the other order the finder gets the new key as well.
+
+**Other groups.** Take a group away with the next package, wait until the lighthouse shows it as used,
+and then block the earlier certificates of this phone if it must not be able to use them any more. If
+you block them first, the phone can fetch nothing.
+
+**Changing the network key.** Nodes accept all keys in their file and send with the first one.
+
+1. All lighthouses and computers: the old key first, the new one second.
+2. All phones: packages with the new key first and the old one second. Wait until all phones use them,
+   for example 90 days.
+3. All lighthouses and computers: the new key first. A phone that is still without it is cut off now
+   and needs an invitation.
+4. All phones: packages with the new key only. Then remove the old one everywhere.
+
+**Changing the CA.** Begin a year before it ends, because all certificates end with it.
+`both.crt` contains the old and the new CA certificate, and `new.crt` first the new one, then the
+old one.
+
+1. All computers get both CA certificates. Phones: packages with `-ca-crt both.crt` and the old key.
+2. When a phone uses this package: `-ca-crt new.crt -ca-key new.key`. Computers get certificates of
+   the new CA, one lighthouse last of all.
+3. When nothing uses the old CA any more: packages and computers with the new CA certificate only.
+
+A phone that is off for so long that its certificate ends needs a new invitation. After an invitation,
+the phone has a new key, and `bok update` needs its new certificate in a new file. Keep the old file
+until all certificates in it have ended.
+
 ### Changing the network key
 
 This works without an interruption, in three rounds. Run `sudo systemctl reload bok` on a
 node after every change, and finish each round on all nodes before starting the next one.
 `bok ctl bok-status` shows which keys a node has loaded. A node that is offline and misses
 the rounds is cut off until it gets the new key by another way. Phones get the new key
-with a new invitation or reply, see the steps for a lost phone in the architecture document.
+with an [update](#updating-phones-automatically), a new invitation or a reply. Updates need a
+waiting time in between, which is described there.
 
 1. Add the new key to `keys` as the second line.
 2. Move the new key to the first line.

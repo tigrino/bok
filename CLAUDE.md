@@ -15,12 +15,12 @@ removes a file or section.
 | `cmd/libbok/` | The library for apps: C interface and header |
 | `internal/node/` | Start, reload, stop, shared by program and library |
 | `internal/libbok/` | The library without its C interface |
-| `internal/enroll/` | Enrolment and invitation of phones: formats, codes, checks for both ends |
-| `internal/names/` | Names of hosts: lists of certificates, rules, messages |
+| `internal/enroll/` | Enrolment, invitation and updates of phones: formats, codes, checks for both ends |
+| `internal/names/` | Names of hosts: lists of certificates, rules, messages, also those for updates |
 | `internal/resolver/` | DNS queries of a phone: packets, answers, socket to the app |
 | `internal/codec/` | Wire formats and keys |
 | `internal/transport/` | Socket wrapper, replay cache, decoys, counters |
-| `internal/config/` | The sections `bok` and `bok_names`, and the key file |
+| `internal/config/` | The sections `bok`, `bok_names` and `bok_updates`, and the key file |
 | `patches/` | Patch for Nebula |
 | `test/` | Independent tests, see `test/README.md` |
 | `debian/` | Debian package |
