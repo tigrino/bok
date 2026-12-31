@@ -40,6 +40,7 @@ const usage = `Usage:
   bok network-code FILE          print the code that a phone asks for when it joins the
                                  network, FILE contains the CA certificate
   bok invite [FLAGS] NAME        invite a phone with QR codes, "bok invite -h" lists the flags
+  bok update [FLAGS]             make an update for a phone, "bok update -h" lists the flags
   bok -version                   print the versions of Bok and Nebula
   bok -help                      print this text
 
@@ -48,6 +49,9 @@ Flags:
                  (default ` + defaultConfigName + `)
   -test          check the configuration, print it and exit
 `
+
+// exitUsage is for a wrong call of "bok update". Other commands use 1.
+const exitUsage = 2
 
 func main() {
 	os.Exit(run(os.Args[1:]))
@@ -103,6 +107,12 @@ func run(args []string) int {
 			return usageError("the flags of enroll must stand behind it")
 		}
 		return enrollPhone(fs.Args()[1:])
+	case "update":
+		if args[0] != "update" {
+			usageError("the flags of update must stand behind it")
+			return exitUsage
+		}
+		return updatePhone(fs.Args()[1:])
 	case "invite":
 		if args[0] != "invite" {
 			return usageError("the flags of invite must stand behind it")

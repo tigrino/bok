@@ -3453,7 +3453,7 @@ default from `/etc/bok/config.yml`, and prints YAML to stdout with these and onl
 
 ```
 Certificate: phones/1cd91f924a7e....crt
-If somebody else could have seen the codes, block this certificate and change the network key.
+If somebody else could have seen the codes, first block this certificate on all lighthouses, then change the network key.
 ```
 
 With `-file` the second line is `Invitation:  tablet.invite, 1240 characters`. The terminal

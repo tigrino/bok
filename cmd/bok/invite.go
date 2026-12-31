@@ -259,7 +259,7 @@ func (i *invitation) run() error {
 	return i.terminal.showParts(parts)
 }
 
-const advice = "If somebody else could have seen the codes, block this certificate and change the network key.\n"
+const advice = "If somebody else could have seen the codes, first block this certificate on all lighthouses, then change the network key.\n"
 
 func (i *invitation) readFiles() error {
 	if !i.given["template"] {

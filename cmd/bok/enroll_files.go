@@ -45,8 +45,11 @@ func (e *enrolment) readFiles() error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", e.cert, err)
 		}
-		if len(certificates) != 1 {
-			return fmt.Errorf("%s: more than one certificate", e.cert)
+		// The record of "bok update" has all certificates of one phone, the present one first.
+		for _, c := range certificates {
+			if !enroll.IsSameNode(c, certificates[0]) {
+				return fmt.Errorf("%s: more than one certificate", e.cert)
+			}
 		}
 		e.existing = certificates[0]
 	}

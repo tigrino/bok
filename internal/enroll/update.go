@@ -153,15 +153,15 @@ func (h *UpdateHeader) checkContent(content []byte, present cert.Certificate) (*
 	if err := checkCertificate(pool, p.Cert, h.NodeKey); err != nil {
 		return nil, nil, withCode(CodeCertificate, err)
 	}
-	if !isSameNode(p.Cert, present) {
+	if !IsSameNode(p.Cert, present) {
 		return nil, nil, fail(CodeCertificate, "content: certificate has another name or other networks")
 	}
 	return p, signer, nil
 }
 
-// isSameNode reports whether two certificates have the same key, name and networks. Groups may differ,
+// IsSameNode reports whether two certificates have the same key, name and networks. Groups may differ,
 // because this is how a node gets others.
-func isSameNode(a, b cert.Certificate) bool {
+func IsSameNode(a, b cert.Certificate) bool {
 	return bytes.Equal(a.PublicKey(), b.PublicKey()) && a.Name() == b.Name() && sameNetworks(a.Networks(), b.Networks()) && sameNetworks(a.UnsafeNetworks(), b.UnsafeNetworks())
 }
 

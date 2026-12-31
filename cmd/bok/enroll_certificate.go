@@ -178,6 +178,13 @@ func (e *enrolment) openCAKey() (ed25519.PrivateKey, error) {
 	if err != nil {
 		return nil, err
 	}
+	return e.checkCAKey(key)
+}
+
+var errWrongPassphrase = errors.New("CA key: wrong passphrase or damaged file")
+
+// checkCAKey makes sure that a private key belongs to the CA that signs.
+func (e *enrolment) checkCAKey(key []byte) (ed25519.PrivateKey, error) {
 	// Also compares the two halves of the key, because only the second one is public. A key
 	// for P256 has only one half.
 	if !bytes.Equal(ed25519.NewKeyFromSeed(key[:ed25519.SeedSize]), key) ||
@@ -209,5 +216,5 @@ func (e *enrolment) decryptCAKey() ([]byte, error) {
 			return key, nil
 		}
 	}
-	return nil, errors.New("CA key: wrong passphrase or damaged file")
+	return nil, errWrongPassphrase
 }
