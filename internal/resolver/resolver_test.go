@@ -210,7 +210,7 @@ func TestWithoutList(t *testing.T) {
 			t.Errorf("%s: %s", name, got)
 		}
 	}
-	// Switched off by a reload, every name is a foreign one.
+	// A table without the zone does not know it.
 	l.takeCalls()
 	l.setTable(nil)
 	l.giveBytes(toServer(flow4, ask{name: "nas.bok."}.message(t)))
@@ -283,6 +283,44 @@ func TestWaiting(t *testing.T) {
 	}
 }
 
+// TestOwnNames: after a reload with another zone or without names, the names of the network still
+// must not leave the phone, neither to the app nor to a foreign server.
+func TestOwnNames(t *testing.T) {
+	l := newLab(t)
+	own := tableWith(t, false)
+	l.options.IsOwn = func(name string) bool { return own.Lookup(name, time.Now()).Kind != names.Foreign }
+	for _, table := range []*names.Table{nil, names.NewTable(&names.Settings{Enabled: true, Zone: "lab"}, nil, nil, nil, nil)} {
+		l.setTable(table)
+		for _, section := range []bool{false, true} {
+			l.options.Section, l.options.Match = section, []string{"bok", "example.net", "example.org"}
+			for _, name := range []string{"nas.bok.", "x.BOK.", "bok.", "a.b.bok.", "nas.bok.example.org.", reverse} {
+				if kept := l.giveBytes(toServer(flow4, ask{name: name}.message(t))); len(kept) != 0 {
+					t.Errorf("%s goes to the server", name)
+				} else if got := describe(l.reply(flow4)); got != "serverfailure" {
+					t.Errorf("%s: %s", name, got)
+				}
+			}
+			for _, name := range []string{"www.example.net.", "www.example.org.", "example.org.", "bok.example.net."} {
+				kept := l.giveBytes(toServer(flow4, ask{name: name}.message(t)))
+				if section && len(kept) != 1 {
+					t.Errorf("%s does not go to the server", name)
+				}
+				if !section {
+					if kind, _, _ := l.received(); kind != kindQuery {
+						t.Errorf("%s does not go to the app", name)
+					}
+				}
+			}
+		}
+	}
+	// What the new table knows is answered.
+	l.setTable(tableWith(t, true, member{"nas.bok", "10.20.30.5/24"}))
+	l.giveBytes(toServer(flow4, ask{name: "nas.bok."}.message(t)))
+	if got := describe(l.reply(flow4)); got != "success 60:10.20.30.5" {
+		t.Error(got)
+	}
+}
+
 func TestForeign(t *testing.T) {
 	l := newLab(t)
 	answer := func(message []byte, ttl uint32, records int) []byte {
@@ -345,8 +383,14 @@ func TestForeign(t *testing.T) {
 		"pointer outside":   func(c []byte) []byte { return appendRecord(good(c), 0xc0, 255) },
 		"pointer to itself": func(c []byte) []byte { b := good(c); return appendRecord(b, 0xc0|byte(len(b)>>8), byte(len(b))) },
 		"reserved length":   func(c []byte) []byte { return appendRecord(good(c), 0x80, 0) },
-		"half a pointer":    func(c []byte) []byte { b := good(c); b[9]++; return append(b, 0xc0) },
-		"8193 bytes":        func(c []byte) []byte { return append(good(c), make([]byte, 8193)...) },
+		// Behind the pointer, a TTL of 0x00ffffff is the end of a name, and one of 60 a label that is too long.
+		"pointer to a TTL": func(c []byte) []byte {
+			b := answer(c, 0x00ffffff, 1)
+			at := len(b) - 10
+			return appendRecord(b, 0xc0|byte(at>>8), byte(at)+3)
+		},
+		"half a pointer": func(c []byte) []byte { b := good(c); b[9]++; return append(b, 0xc0) },
+		"8193 bytes":     func(c []byte) []byte { return append(good(c), make([]byte, 8193)...) },
 	} {
 		l.giveBytes(toServer(flow4, ask{name: "www.example.com.", id: 6}.message(t)))
 		_, number, content := l.received()
@@ -381,6 +425,27 @@ func TestForeign(t *testing.T) {
 	l.ListChanged()
 	if kind, number, content := l.received(); kind != kindList || number != 0 || len(content) != 0 {
 		t.Errorf("list: %d %d %x", kind, number, content)
+	}
+}
+
+// TestQuestionInTTL: the question is a pointer to a name that contains a TTL. After the change it is
+// another question, which can still be read.
+func TestQuestionInTTL(t *testing.T) {
+	label := "abcd\x00\x02e" // TTL, length of the data, first byte of the data
+	query := []byte{0, 5, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 7}
+	query = append(append(query, label...), 0, 0, 1, 0, 1)
+	q, _ := parseQuery(flow4, query)
+	if q == nil {
+		t.Fatal("not a query")
+	}
+	answer := []byte{0, 5, 0x80, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0xc0, 22, 0, 1, 0, 1}
+	answer = append(append(answer, 0, 0, 1, 0, 7), label...) // name, type, class
+	answer = append(answer, 0)
+	if !q.isAnsweredBy(answer) {
+		t.Fatal("not an answer")
+	}
+	if got := q.foreign(answer); got != nil {
+		t.Errorf("%x", got)
 	}
 }
 
@@ -557,7 +622,7 @@ func TestPackets(t *testing.T) {
 		"version 5":              {change(dns, 0, 0x55), passed, passed},
 	} {
 		for section, want := range map[bool]string{false: c.without, true: c.within} {
-			l.SetMatch(section, []string{"example.com"})
+			l.options.Section, l.options.Match = section, []string{"example.com"}
 			got := passed
 			if kept := l.giveBytes(bytes.Clone(c.p)); len(kept) == 0 {
 				got = taken
@@ -643,7 +708,7 @@ func TestSegments(t *testing.T) {
 		t.Errorf("%d: %s", m.ID, describe(m))
 	}
 	// With the section dns, segments can be passed on, and must not overwrite each other.
-	l.SetMatch(true, nil)
+	l.options.Section = true
 	payload := slices.Concat(ask{name: "a.example.com.", id: 1}.message(t), ask{name: "b.example.com.", id: 2}.message(t), ask{name: "c.example.com.", id: 3}.message(t))
 	size := len(payload) / 3
 	kept := l.give(tio.Packet{Bytes: toServer(flow4, payload), GSO: tio.GSOInfo{Size: uint16(size), HdrLen: 28, CsumStart: 20, Proto: tio.GSOProtoUDP}})
@@ -670,7 +735,7 @@ func TestMatch(t *testing.T) {
 		{"a.EXAMPLE.com.", []string{"example.com"}, "passed"}, {"aexample.com.", []string{"example.com"}, "app"},
 		{"nas.bok.", []string{"bok"}, "answered"}, {"x.bok.", []string{"bok"}, "answered"},
 	} {
-		l.SetMatch(true, c.match)
+		l.options.Section, l.options.Match = true, c.match
 		got := "answered"
 		if len(l.giveBytes(toServer(flow4, ask{name: c.name}.message(t)))) > 0 {
 			got = "passed"
@@ -697,7 +762,7 @@ func TestForged(t *testing.T) {
 			section bool
 			arrives bool
 		}{{forged, false, false}, {forged, true, true}, {other.packetTo(nil), false, true}, {elsewhere.packetTo(nil), false, true}, {forged[:10], false, true}} {
-			l.SetMatch(c.section, nil)
+			l.options.Section = c.section
 			if n, err := l.queue.Write(c.p); n != len(c.p) || err != nil {
 				t.Errorf("%d, %v", n, err)
 			}

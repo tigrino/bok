@@ -202,22 +202,16 @@ func (q *query) empty(code dnsmessage.RCode, zone string) []byte {
 // foreign turns an answer from the app into the one for the program. It returns nil if the answer
 // cannot be used.
 func (q *query) foreign(message []byte) []byte {
-	if len(message) > maxAnswer {
-		return nil
-	}
-	var p dnsmessage.Parser
-	header, err := p.Start(message)
-	if err != nil || !header.Response || binary.BigEndian.Uint16(message[4:]) != 1 {
-		return nil
-	}
-	question, err := p.Question()
-	if err != nil || question.Type != q.question.Type || question.Class != q.question.Class ||
-		!sameName(question.Name, q.question.Name) {
+	if len(message) > maxAnswer || !q.isAnsweredBy(message) {
 		return nil
 	}
 	message = bytes.Clone(message)
 	binary.BigEndian.PutUint16(message, q.id)
 	if !limitTTL(message) {
+		return nil
+	}
+	// A name can have a pointer to something that was changed, so everything is read once more.
+	if !limitTTL(message) || !q.isAnsweredBy(message) {
 		return nil
 	}
 	if len(message) > q.size {
@@ -226,6 +220,18 @@ func (q *query) foreign(message []byte) []byte {
 		return q.build(h, nil)
 	}
 	return message
+}
+
+// isAnsweredBy reports whether a message is an answer with the same question.
+func (q *query) isAnsweredBy(message []byte) bool {
+	var p dnsmessage.Parser
+	header, err := p.Start(message)
+	if err != nil || !header.Response || binary.BigEndian.Uint16(message[4:]) != 1 {
+		return false
+	}
+	question, err := p.Question()
+	return err == nil && question.Type == q.question.Type && question.Class == q.question.Class &&
+		sameName(question.Name, q.question.Name)
 }
 
 // sameName ignores the case of ASCII letters.

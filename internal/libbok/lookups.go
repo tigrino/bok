@@ -35,9 +35,11 @@ func (h *nameRun) prepare(r *run, o *node.Options, app *descriptor) error {
 	o.Lists, h.stored = lists, ""
 	o.Fetch = true
 	o.LoadNames = func(*config.C) (*names.Settings, error) { return r.next.names.Settings, nil }
-	o.Search = func() []string { return r.next.names.search[1:] }
-
+	// The tun device keeps its search domains until the next start.
 	n := r.next
+	search := n.names.search[1:]
+	o.Search = func() []string { return search }
+
 	h.started = n.names.result()
 	if app.fd < 0 {
 		return nil
@@ -49,17 +51,20 @@ func (h *nameRun) prepare(r *run, o *node.Options, app *descriptor) error {
 	fd := app.fd
 	app.fd = -1
 	// The first packet comes after the node was started, so r.node is there.
-	h.resolver, err = resolver.New(resolver.Options{
+	options := resolver.Options{
 		Servers: servers,
+		IsOwn:   n.names.isOwn(),
 		Table:   func() *names.Table { return r.node.Names() },
 		Refresh: func(missing bool) <-chan struct{} { return r.node.Refresh(missing) },
 		Socket:  fd,
 		Log:     log,
-	})
-	if err != nil {
+	}
+	if dns := n.device.DNS; dns != nil {
+		options.Section, options.Match = true, dns.MatchDomains
+	}
+	if h.resolver, err = resolver.New(options); err != nil {
 		return err
 	}
-	h.setMatch(n)
 	o.OnLists = h.resolver.ListChanged
 	newDevice := o.Device
 	o.Device = func(c *config.C, l *slog.Logger, networks []netip.Prefix, routines int) (overlay.Device, error) {
@@ -72,21 +77,12 @@ func (h *nameRun) prepare(r *run, o *node.Options, app *descriptor) error {
 	return nil
 }
 
-func (h *nameRun) setMatch(n *checked) {
-	if dns := n.device.DNS; dns != nil {
-		h.resolver.SetMatch(true, dns.MatchDomains)
-	} else {
-		h.resolver.SetMatch(false, nil)
-	}
-}
-
-// apply takes over what a reload has changed. It returns true if the tun device does not fit any
-// more.
-func (h *nameRun) apply(n *checked) bool {
-	if h.resolver != nil {
-		h.setMatch(n)
-	}
-	return !h.started.sameDevice(n.names.result())
+// isOwn returns a function that reports whether a name could belong to a host of the network: one in
+// the zone, also with a search domain behind it, or a reverse name. All others in a search domain
+// are foreign.
+func (s *nameSettings) isOwn() func(name string) bool {
+	table := names.NewTable(&names.Settings{Enabled: true, Zone: s.Zone}, s.networks, s.search[1:], nil, nil)
+	return func(name string) bool { return table.Lookup(name, time.Now()).Kind != names.Foreign }
 }
 
 // sameDevice compares what the app has to know for the tun device. nil means switched off.

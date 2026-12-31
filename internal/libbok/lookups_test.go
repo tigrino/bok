@@ -281,11 +281,6 @@ func TestStartNames(t *testing.T) {
 	if m := n.lookup("nas.lab."); m.RCode != dnsmessage.RCodeNameError {
 		t.Errorf("%+v", m)
 	}
-	// Android makes such names from the search domains. Nobody else should see them.
-	restart(map[string]string{"dns": "{enabled: true, nameservers: [10.20.30.1], search_domains: [example.org], match_domains: [other.example]}"}, true)
-	if m := n.lookup("nas.bok.example.org."); m.RCode != dnsmessage.RCodeNameError {
-		t.Errorf("%+v", m)
-	}
 	restart(map[string]string{"bok_names": "{enabled: false}"}, true)
 	want := `{"node":"` + fingerprintOf(t, n.id.cert) + `","zones":["bok"],"hosts":[],"lighthouses":[],"stored":null}`
 	if got := n.Names("", "", ""); got != want {
@@ -333,6 +328,117 @@ func TestStartNames(t *testing.T) {
 	if got := n.Names("", "", ""); got != `{"code":"no_names","error":"no node with names"}` {
 		t.Error(got)
 	}
+}
+
+// TestIsOwn: in a search domain, only names below ZONE.DOMAIN belong to the network.
+func TestIsOwn(t *testing.T) {
+	s := &nameSettings{
+		Settings: &names.Settings{Enabled: true, Zone: "bok"}, search: []string{"bok", "Example.org", "example.com."},
+		networks: []netip.Prefix{netip.MustParsePrefix("10.20.30.7/24"), netip.MustParsePrefix("2001:db8:1::7/64")},
+	}
+	isOwn := s.isOwn()
+	six := "5." + strings.Repeat("0.", 19) + "1.0.0.0.8.b.d.0.1.0.0.2.ip6.arpa."
+	for name, want := range map[string]bool{
+		"bok.": true, "nas.bok.": true, "NAS.Bok.": true, "a.b.bok.": true,
+		"bok.example.org.": true, "nas.bok.example.org.": true, "nas.BOK.example.com.": true, "a.b.bok.example.org.": true,
+		"example.org.": false, "www.example.org.": false, "nas.example.org.": false, "xbok.example.org.": false, "bok.www.example.org.": false,
+		"nas.bok.example.net.": false, "nas.": false, "nas.lab.": false, "xbok.": false, ".": false,
+		"5.30.20.10.in-addr.arpa.": true, "5.31.20.10.in-addr.arpa.": false, six: true, "2" + six[1:]: true, strings.Replace(six, "1.0.0.0.8", "2.0.0.0.8", 1): false,
+	} {
+		if got := isOwn(name); got != want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+}
+
+// TestReloadKeepsDevice: a reload changes neither the servers for foreign names nor lets names of the
+// network leave the phone, because the tun device stays the same.
+func TestReloadKeepsDevice(t *testing.T) {
+	const withDNS = "{enabled: true, nameservers: [10.20.30.1], search_domains: [example.org], match_domains: [example.net]}"
+	for _, c := range []struct {
+		name, before string
+		app          []string // names that the app gets, before and after
+		own          []string // that nobody gets
+	}{
+		{"without the section dns", "{enabled: false}", []string{"www.example.com.", "www.example.net.", "nas.bok.example.org."}, []string{"nas.bok.", "5.30.20.10.in-addr.arpa."}},
+		{"with it", withDNS, []string{"www.example.com.", "www.example.org.", "nas.bok.example.com."}, []string{"nas.bok.", "nas.bok.example.org.", "5.30.20.10.in-addr.arpa."}},
+	} {
+		n := newTestNode(t, hooks{})
+		config := func(dns, bokNames string) string {
+			return text(map[string]string{"lighthouse": "{hosts: [10.20.30.1]}", "static_host_map": `{10.20.30.1: ["127.0.0.1:9"]}`, "dns": dns, "bok_names": bokNames})
+		}
+		n.config = config(c.before, "{}")
+		fd, app := newApp(t)
+		n.mustStartNames("", fd)
+		b := make([]byte, 1000)
+		goesToApp := func(when, name string) {
+			t.Helper()
+			n.query(name)
+			if count, err := unix.Read(app, b); err != nil || b[0] != 1 || !strings.Contains(string(b[:count]), strings.Split(name, ".")[1]) {
+				t.Errorf("%s, %s: %s does not go to the app: %x, %v", c.name, when, name, b[:max(count, 0)], err)
+			}
+		}
+		// Status also lists the tunnels, which is a race inside Nebula while a handshake is going on.
+		restartRequired := func() bool {
+			n.mu.Lock()
+			defer n.mu.Unlock()
+			return n.current.restart || n.current.changed
+		}
+		for _, name := range c.app {
+			goesToApp("start", name)
+		}
+		for when, now := range map[string][2]string{
+			"another server":       {"{enabled: true, nameservers: [10.20.30.9], match_domains: []}", "{}"},
+			"other match_domains":  {"{enabled: true, nameservers: [10.20.30.1], search_domains: [example.org], match_domains: [example.com]}", "{}"},
+			"other search domains": {"{enabled: true, nameservers: [10.20.30.1], search_domains: [example.com], match_domains: [example.net]}", "{}"},
+			"another zone":         {c.before, "{zone: lab}"},
+			"switched off":         {c.before, "{enabled: false}"},
+		} {
+			if got := n.Reload(config(now[0], now[1]), n.key, n.id.pki()); got != "" {
+				t.Fatal(got)
+			}
+			if !restartRequired() {
+				t.Errorf("%s, %s: no restart required", c.name, when)
+			}
+			for _, name := range c.app {
+				goesToApp(when, name)
+			}
+			for _, name := range c.own {
+				if m := n.lookup(name); m.RCode != dnsmessage.RCodeServerFailure {
+					t.Errorf("%s, %s: %s: %+v", c.name, when, name, m)
+				}
+			}
+		}
+		if got := n.Reload(n.config, n.key, n.id.pki()); got != "" || restartRequired() {
+			t.Errorf("%s: %q, or a restart is still required", c.name, got)
+		}
+		n.Stop()
+	}
+}
+
+// TestSearchDuringReload: the goroutine that fetches lists asks for the search domains while a reload
+// replaces the settings. Without a lock, this is only allowed because they stay those of the start.
+func TestSearchDuringReload(t *testing.T) {
+	settings := func(domain string) *checked {
+		return &checked{names: &nameSettings{Settings: names.Default(), search: []string{"bok", domain}}}
+	}
+	r := &run{logger: slog.New(slog.DiscardHandler), next: settings("example.org")}
+	var o node.Options
+	must(t, new(nameRun).prepare(r, &o, &descriptor{fd: -1}))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 1000 {
+			if got := o.Search(); !slices.Equal(got, []string{"example.org"}) {
+				t.Errorf("%q", got)
+				return
+			}
+		}
+	}()
+	for range 1000 {
+		r.next = settings("example.com")
+	}
+	<-done
 }
 
 func TestNamesStates(t *testing.T) {

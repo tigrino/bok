@@ -25,7 +25,7 @@ func FuzzPacket(f *testing.F) {
 	l := newLab(f)
 	f.Fuzz(func(t *testing.T, p []byte, section bool) {
 		l.t = t
-		l.SetMatch(section, nil)
+		l.options.Section = section
 		if len(p) > 1<<16-1 {
 			return
 		}
@@ -90,6 +90,8 @@ func FuzzForeign(f *testing.F) {
 	f.Add(append(good, make([]byte, 700)...))
 	f.Add(query)
 	f.Add([]byte{})
+	// A name with a pointer into a TTL, which cannot be read any more after the TTL was changed.
+	f.Add([]byte("00\x800\x00\x01\x00\x02\x00\x01\x00\x00\x03www\aeXAmple\x03Com\x00\x00\x01\x00\x01\xc0*0000000 \x00\x040000\xc0800000\x0000\x00\x0200\xc0100000000\x00\x02\xc01"))
 	f.Fuzz(func(t *testing.T, message []byte) {
 		before := bytes.Clone(message)
 		answer := q.foreign(message)
@@ -104,6 +106,9 @@ func FuzzForeign(f *testing.F) {
 		}
 		if again := bytes.Clone(answer); !limitTTL(again) || !bytes.Equal(again, answer) {
 			t.Fatalf("%x", answer)
+		}
+		if !q.isAnsweredBy(answer) {
+			t.Fatalf("another question: %x", answer)
 		}
 	})
 }

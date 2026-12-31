@@ -59,13 +59,13 @@ type run struct {
 }
 
 // begin makes a new run the current one. It returns nil if there is one already.
-func (l *Library) begin() *run {
+func (l *Library) begin(hosts *nameRun) *run {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.current != nil {
 		return nil
 	}
-	r := &run{state: starting, logger: slog.New(slog.DiscardHandler), done: make(chan struct{})}
+	r := &run{state: starting, hosts: hosts, logger: slog.New(slog.DiscardHandler), done: make(chan struct{})}
 	l.current, l.reason, l.log, l.lastNames = r, "", nil, nil
 	return r
 }

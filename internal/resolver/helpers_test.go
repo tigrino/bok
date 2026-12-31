@@ -145,6 +145,7 @@ func newLab(t testing.TB) *lab {
 			l.calls = append(l.calls, missing)
 			return l.refresh(missing)
 		},
+		IsOwn:  func(string) bool { return false },
 		Socket: fds[0],
 		Log:    slog.New(slog.NewTextHandler(l.log, nil)),
 	}))

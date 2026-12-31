@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -25,10 +24,18 @@ const (
 	maxForeign = 256 // queries that wait for the app
 )
 
-// Options describe a Resolver. All are required.
+// Options describe a Resolver. The functions, the socket and the log are required. Everything that
+// belongs to the tun device stays as it is, because the device only changes with the next start.
 type Options struct {
 	Servers []netip.Addr // the addresses whose DNS packets are taken out
-	// Table returns nil while the names are switched off. Every name is a foreign one then.
+	// Section tells whether there is a section dns. Without it, all foreign names go to the app.
+	Section bool
+	// Match are its match_domains. An empty list means that all foreign names go to the servers.
+	Match []string
+	// IsOwn reports whether a name belongs to the network for which the device was made. It must not
+	// leave the phone, even if Table does not know the zone any more.
+	IsOwn func(name string) bool
+	// Table returns nil while the names are switched off.
 	Table func() *names.Table
 	// Refresh renews the lists if necessary. If missing is true, a name was not found, and the
 	// result is closed when it is worth to look again. It must not block.
@@ -44,7 +51,6 @@ type Resolver struct {
 	six     [][16]byte
 	output  output
 	socket  *socket
-	match   atomic.Pointer[matching]
 	failed  sync.Once   // reports a panic
 	gone    atomic.Bool // the app has closed its end
 
@@ -56,12 +62,6 @@ type Resolver struct {
 
 	done   chan struct{}
 	active sync.WaitGroup
-}
-
-// matching is what the section dns says about foreign names.
-type matching struct {
-	section bool // without it, all of them go to the app
-	domains []string
 }
 
 // place holds a foreign query until its answer comes.
@@ -84,15 +84,8 @@ func New(o Options) (*Resolver, error) {
 			r.six = append(r.six, addr.As16())
 		}
 	}
-	r.match.Store(&matching{})
 	r.active.Go(r.listen)
 	return r, nil
-}
-
-// SetMatch tells whether there is a section dns, and its match_domains. An empty list means that all
-// foreign names go to the servers of the VPN.
-func (r *Resolver) SetMatch(section bool, match []string) {
-	r.match.Store(&matching{section, slices.Clone(match)})
 }
 
 // ListChanged tells the app that there is a new list. If the app does not accept the message, it is
@@ -150,7 +143,7 @@ func (r *Resolver) isServer(b []byte, at4, at6 int) bool {
 // the section dns, no query leaves the phone.
 func (r *Resolver) isForged(b []byte) bool {
 	defer r.catch()
-	if r.match.Load().section {
+	if r.options.Section {
 		return false
 	}
 	h, ok := parseHeader(b)
@@ -201,7 +194,7 @@ func (r *Resolver) reactionTo(b []byte) reaction {
 		return drop
 	case isUDP && port == portDNS:
 		return resolve
-	case port == portDoT, port == portDNS && !r.match.Load().section:
+	case port == portDoT, port == portDNS && !r.options.Section:
 		return refuse
 	}
 	return passOn
@@ -249,7 +242,7 @@ func (r *Resolver) answer(f flow, message []byte) (taken bool) {
 	}
 	result := r.lookup(q)
 	if result.Kind == names.Foreign {
-		if m := r.match.Load(); m.section && (len(m.domains) == 0 || isWithin(q.name(), m.domains)) {
+		if r.options.Section && (len(r.options.Match) == 0 || isWithin(q.name(), r.options.Match)) {
 			return false
 		}
 		r.forward(q, message)
@@ -278,11 +271,14 @@ func (r *Resolver) reply(q *query, message []byte) {
 }
 
 func (r *Resolver) lookup(q *query) names.Result {
-	table := r.options.Table()
-	if table == nil {
-		return names.Result{Kind: names.Foreign}
+	result := names.Result{Kind: names.Foreign}
+	if table := r.options.Table(); table != nil {
+		result = table.Lookup(q.name(), time.Now())
 	}
-	return table.Lookup(q.name(), time.Now())
+	if result.Kind == names.Foreign && r.options.IsOwn(q.name()) {
+		return names.Result{Kind: names.Unknown, Empty: true} // which fails
+	}
+	return result
 }
 
 // resolve answers a query for a name that is not a foreign one.

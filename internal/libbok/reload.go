@@ -34,8 +34,9 @@ func (l *Library) Reload(config, keys, pki string) (result string) {
 	applied.Log(r.logger)
 	r.logWarnings()
 	changed := !n.device.equal(r.device)
-	if r.hosts != nil {
-		changed = r.hosts.apply(n) || changed
+	// Lookups follow the tun device, which the app only replaces with the next start.
+	if r.hosts != nil && !r.hosts.started.sameDevice(n.names.result()) {
+		changed = true
 	}
 
 	l.mu.Lock()

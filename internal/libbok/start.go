@@ -34,12 +34,11 @@ func (l *Library) start(a arguments, hosts *nameRun, tunFD, logFD, namesFD int) 
 	tun := takeDescriptor(tunFD)
 	app := takeNames(namesFD, tun)
 	defer app.close() // does nothing once the resolver has it
-	r := l.begin()
+	r := l.begin(hosts)
 	if r == nil {
 		tun.close()
 		return "a node is already running"
 	}
-	r.hosts = hosts
 	if err := l.launch(r, a, tun, app, logFD); err != nil {
 		l.finish(r, "")
 		return clean(describe(err))
