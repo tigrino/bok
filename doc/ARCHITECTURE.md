@@ -1789,6 +1789,9 @@ Accepted for now:
   this is forgotten, the node drops out of the network when its certificate expires, and Bok gives
   no warning before (section 7.4)
 - an invitation that was photographed, recorded or shown to the wrong phone (section 7.3)
+- a phone with updates sends one or two more pairs of packets after each start than one without
+  (measured), as it does with names. This tells these phones apart, but does not make Bok itself
+  easier to recognise
 - on a line that lets packets pass in one direction only, two nodes do not reach each other and
   do not use the relay either. Plain Nebula 1.12.0 behaves the same.
   `lighthouse.remote_allow_list` helps, see bok-config(5)

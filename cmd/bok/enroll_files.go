@@ -233,8 +233,10 @@ func (e *enrolment) write(crt cert.Certificate, reply string) error {
 	return nil
 }
 
-// createFile never changes a file that exists already.
-func createFile(name string, content []byte) error {
+// createFile never changes a file that exists already. Only its owner can read it.
+func createFile(name string, content []byte) error { return createFileWith(name, content, 0o600) }
+
+func createFileWith(name string, content []byte, mode fs.FileMode) error {
 	f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if errors.Is(err, fs.ErrExist) {
 		return fmt.Errorf("%s: already exists", name)
@@ -243,6 +245,10 @@ func createFile(name string, content []byte) error {
 		return fmt.Errorf("%s: %w", name, reason(err))
 	}
 	_, err = f.Write(content)
+	if err == nil && mode != 0o600 {
+		// The open file and not its name, because somebody could have put a link there.
+		err = f.Chmod(mode)
+	}
 	if err == nil {
 		err = f.Sync()
 	}

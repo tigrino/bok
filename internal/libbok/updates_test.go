@@ -5,6 +5,7 @@ package libbok
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/slackhq/nebula/cert"
+	"github.com/slackhq/nebula/config"
 
 	"github.com/tigrino/bok/internal/codec"
 	"github.com/tigrino/bok/internal/enroll"
@@ -176,6 +178,12 @@ func TestUpdates(t *testing.T) {
 	if e := m.phone.next(); e.Event != "reached" {
 		t.Fatalf("%+v", e)
 	}
+	// The contact can come from the answer about names, before the lighthouse has the question.
+	within(t, "report", func() {
+		for m.report().Used != created {
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
 	if r := m.report(); r.Used != created || r.Fingerprint != fingerprintOf(t, next.cert) || r.Expires != utc(certificate(t, next.cert).NotAfter()) ||
 		!slices.Equal(r.Addrs, []string{"10.20.30.7"}) || r.Problem != "" {
 		t.Errorf("after: %+v", r)
@@ -301,13 +309,6 @@ func TestUpdateBegin(t *testing.T) {
 			t.Errorf("%q: %q", c, got)
 		}
 	}
-	// Times from a wrong clock count as unknown.
-	if s, err := readTime("used", utc(time.Now().Add(25*time.Hour)), time.Now()); s != 0 || err != nil {
-		t.Errorf("%d, %v", s, err)
-	}
-	if s, err := readTime("used", utc(time.Now().Add(23*time.Hour)), time.Now()); s == 0 || err != nil {
-		t.Errorf("%d, %v", s, err)
-	}
 }
 
 // TestUpdateOff: without permission nothing is fetched, but the app learns of the contact and the
@@ -421,5 +422,39 @@ func TestCheckUpdates(t *testing.T) {
 	got = newLibrary(hooks{}).Check(with("bok_updates", "{fetch: 1}"), newNetworkKey(), id.pki())
 	if !strings.Contains(got, `{"code":"config","error":"config:`) || !strings.Contains(got, `bok_updates.fetch: must be true or false"}`) {
 		t.Error(got)
+	}
+}
+
+// TestWaysToLighthouses: no second way of writing an address hides a change.
+func TestWaysToLighthouses(t *testing.T) {
+	ways := func(hosts, entries string) string {
+		c := config.NewC(slog.New(slog.DiscardHandler))
+		must(t, c.LoadString("lighthouse: {hosts: "+hosts+"}\nstatic_host_map: {"+entries+"}\n"))
+		return waysToLighthouses(c)
+	}
+	const hosts, old = "[10.20.30.1, 10.20.30.2]", "10.20.30.1: ['192.0.2.1:1'], 10.20.30.2: ['192.0.2.2:1', '192.0.2.3:1']"
+	want := ways(hosts, old)
+	for _, same := range [][2]string{
+		{"[10.20.30.2, 10.20.30.1, 10.20.30.1]", old},
+		{hosts, "10.20.30.2: ['192.0.2.3:1', '192.0.2.2:1'], 10.20.30.1: '192.0.2.1:1', 10.20.30.9: ['192.0.2.9:1']"},
+	} {
+		if got := ways(same[0], same[1]); got != want {
+			t.Errorf("%q: %s", same, got)
+		}
+	}
+	for range 50 { // the order of a map is random
+		for _, other := range [][2]string{
+			{"[10.20.30.1]", old},
+			{hosts, strings.Replace(old, "192.0.2.1", "192.0.2.7", 1) + ", '::ffff:10.20.30.1': ['192.0.2.1:1']"},
+			{hosts, old + ", '::ffff:10.20.30.1': ['192.0.2.7:1']"},
+			{"['::ffff:10.20.30.1', 10.20.30.2]", old},
+		} {
+			if got := ways(other[0], other[1]); (got == want) != strings.Contains(other[1], "10.20.30.1': ['192.0.2.7") {
+				t.Fatalf("%q: %s", other, got)
+			}
+		}
+	}
+	if a, b := ways("['2001:db8::1']", "'2001:db8::1': ['192.0.2.1:1'], '2001:DB8::1': ['192.0.2.7:1']"), ways("['2001:db8::1']", "'2001:db8::1': ['192.0.2.1:1']"); a == b {
+		t.Error("a second text for the same address is overlooked")
 	}
 }

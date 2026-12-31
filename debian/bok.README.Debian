@@ -10,7 +10,7 @@ It installs no configuration, and the service is neither enabled nor started.
  1. Put the configuration into /etc/bok/config.yml, and the certificates and keys into
     the same directory. There are examples in /usr/share/doc/bok/examples.
  2. Set the permissions:
-      sudo sh -c 'chown root:bok /etc/bok/* && chmod 640 /etc/bok/*'
+      sudo find /etc/bok -maxdepth 1 -type f -exec chown root:bok {} + -exec chmod 640 {} +
  3. Check the configuration:
       sudo -u bok bok -test -config /etc/bok/config.yml
  4. Start the service:
@@ -63,8 +63,6 @@ A lighthouse can hand out the packages that "bok update" makes, see bok(1). The 
 is not created by the package:
 
   sudo install -d -o root -g bok -m 750 /etc/bok/updates
-
-The command for the permissions above would make it unusable. Call this one again after it.
 
 Upgrades, removal, purge
 ------------------------

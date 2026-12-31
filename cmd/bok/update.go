@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -64,7 +63,8 @@ type update struct {
 	renewAfter     time.Duration
 	passphraseFile string
 
-	recordText []byte             // the file of -cert
+	recordPath string // the file of -cert without symbolic links
+	recordText []byte
 	record     []cert.Certificate // its content, the present one first
 	isNew      bool               // the package gets a new certificate
 	last       int64              // time of the last package, 0 without one
@@ -82,6 +82,10 @@ func updatePhone(args []string) int {
 		return exitUsage
 	}
 	code, err := u.run()
+	if errors.Is(err, errSameFile) {
+		fail(err)
+		return exitUsage
+	}
 	if err != nil {
 		return fail(err)
 	}
@@ -121,8 +125,6 @@ func parseUpdate(args []string) (*update, error) {
 		return nil, errors.New("-out is missing")
 	case !strings.HasSuffix(u.out, updateEnding):
 		return nil, errors.New("-out: the name must end in " + updateEnding)
-	case filepath.Clean(u.out) == filepath.Clean(u.cert):
-		return nil, errors.New("-cert and -out: the same file")
 	case u.renewAfter <= 0:
 		return nil, errors.New("-renew-after: must be positive")
 	case u.duration <= u.renewAfter:
@@ -135,7 +137,10 @@ func parseUpdate(args []string) (*update, error) {
 func (u *update) run() (int, error) {
 	// Before anything is read. Otherwise two calls could add a certificate to the same record, and one of
 	// them would be lost, so that nobody could block it.
-	unlock, err := lockForUpdate(u.cert, u.out)
+	if err := u.findRecord(); err != nil {
+		return 0, err
+	}
+	unlock, err := lockForUpdate(u.recordPath, u.out)
 	if err != nil {
 		return 0, err
 	}

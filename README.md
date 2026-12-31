@@ -226,7 +226,7 @@ Before you add more lighthouses, or one at home, read [doc/NETWORKS.md](doc/NETW
 Then set the permissions, check the configuration and start:
 
 ```
-sudo sh -c 'chown root:bok /etc/bok/* && chmod 640 /etc/bok/*'
+sudo find /etc/bok -maxdepth 1 -type f -exec chown root:bok {} + -exec chmod 640 {} +
 sudo -u bok bok -test -config /etc/bok/config.yml
 sudo systemctl enable --now bok
 ```
@@ -482,8 +482,6 @@ bok_updates:
 ```
 sudo install -d -o root -g bok -m 750 /etc/bok/updates
 ```
-
-Repeat this command whenever you set the permissions of everything in `/etc/bok` at once.
 
 ```yaml
 # config.yml of a lighthouse

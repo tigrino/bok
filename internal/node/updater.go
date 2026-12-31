@@ -104,7 +104,7 @@ type updateAttempt struct {
 	sent  int           // how often the present question was sent
 
 	bytes   int           // in its answers
-	started bool          // the header of the package was checked
+	header  []byte        // of the package after the first part, if it is wanted
 	problem uint8         // with its last package, if its signature was not right. Only it gets to know this
 	rests   time.Duration // is not asked before this time
 }
@@ -149,7 +149,10 @@ func (u *updater) configure(asked []netip.Addr) {
 func (u *updater) begin(state UpdateState) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	state.Seen = max(state.Seen, u.state.Seen)
+	// Never lower than before, unless the time before is unknown.
+	if u.known(u.state.Seen) > state.Seen {
+		state.Seen = u.state.Seen
+	}
 	isAllowedNow := u.began && state.Allowed && !u.state.Allowed
 	u.state = state
 	if isAllowedNow {
@@ -286,7 +289,7 @@ func (u *updater) due() (questions []request, next time.Duration) {
 		for _, a := range u.asked {
 			if a.fetch == nil && now >= a.rests {
 				a.fetch = names.NewUpdateFetch(u.question(a), u.requestLen(), u.random)
-				a.began, a.since, a.sent, a.bytes, a.started = now, now, 0, 0, false
+				a.began, a.since, a.sent, a.bytes, a.header = now, now, 0, 0, nil
 			}
 		}
 		u.early++
@@ -323,7 +326,8 @@ func (u *updater) mayAsk() bool { return u.state.Allowed || !u.reached || u.earl
 
 // question returns what the phone says to a lighthouse. It needs mu.
 func (u *updater) question(a *updateAttempt) names.Question {
-	q := names.Question{Used: u.state.Used, Seen: u.seen()}
+	used := u.known(u.state.Used)
+	q := names.Question{Used: used, Seen: u.seen()}
 	switch {
 	case a.problem != 0:
 		q.Problem = a.problem // its time is not certain
@@ -334,7 +338,7 @@ func (u *updater) question(a *updateAttempt) names.Question {
 		if u.refused != 0 && u.with > q.ProblemWith {
 			q.Problem, q.ProblemWith = u.refused, u.with
 		}
-		if q.ProblemWith <= u.state.Used {
+		if q.ProblemWith <= used {
 			q.Problem, q.ProblemWith = 0, 0
 		}
 	}
@@ -342,7 +346,19 @@ func (u *updater) question(a *updateAttempt) names.Question {
 }
 
 // seen needs mu.
-func (u *updater) seen() uint32 { return max(u.state.Used, u.state.Seen, u.passed) }
+func (u *updater) seen() uint32 {
+	return max(u.known(u.state.Used), u.known(u.state.Seen), u.known(u.passed))
+}
+
+// known returns 0 for a time that lies more than a day ahead. It was made by a computer with a wrong
+// clock, and no update would be newer. The clock of this moment counts: that of the phone can be wrong
+// at the start as well, and is right once it reaches a lighthouse.
+func (u *updater) known(seconds uint32) uint32 {
+	if time.Unix(int64(seconds), 0).After(u.now().Add(maxAhead)) {
+		return 0
+	}
+	return seconds
+}
 
 // receive handles one answer. Everything that takes time happens without mu.
 func (u *updater) receive(r reply) {
@@ -379,14 +395,23 @@ func (u *updater) receive(r reply) {
 			u.finish(a, 0)
 		}
 	case names.FetchMore:
-		if a.started {
+		if a.header != nil {
 			return
 		}
-		a.started = true
 		if problem, wanted := u.checkHeader(data); !wanted {
 			u.finish(a, problem)
+			return
 		}
+		a.header = bytes.Clone(data[:enroll.UpdateHeaderLen])
 	case names.FetchDone:
+		// With another header at the end than at the beginning, a hacked lighthouse could cause much traffic
+		// without a pause. If another lighthouse has been faster with the same package, the header is the same.
+		if a.header != nil && !bytes.HasPrefix(data, a.header) {
+			if _, wanted := u.checkHeader(data); !wanted {
+				u.finish(a, ProblemDamaged)
+				return
+			}
+		}
 		u.finish(a, u.examine(a.addr, data))
 	}
 }

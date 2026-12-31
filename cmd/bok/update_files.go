@@ -23,6 +23,8 @@ const (
 	updateEnding = ".update"
 	stateEnding  = ".state"
 	stateWord    = "bokupdate1"
+	// No other program reads files with this ending.
+	temporaryEnding = ".tmp"
 
 	// keepExpired is how long a certificate stays in the record after its end. With a wrong clock, one that
 	// is still valid would disappear otherwise, and nobody could block it.
@@ -86,10 +88,39 @@ func lockForUpdate(record, out string) (unlock func(), err error) {
 	return unlock, nil
 }
 
+// findRecord follows symbolic links to the file with the record, because a new file takes its place. The
+// record must not have the name of another file that is written, or it would be lost.
+func (u *update) findRecord() error {
+	real, err := filepath.EvalSymlinks(u.cert)
+	if err != nil {
+		return fmt.Errorf("%s: %w", u.cert, reason(err))
+	}
+	u.recordPath = real
+	directory, err := filepath.EvalSymlinks(filepath.Dir(u.out))
+	if err != nil {
+		return fmt.Errorf("%s: %w", u.out, reason(err))
+	}
+	if real, err = filepath.Abs(real); err != nil {
+		return err
+	}
+	out, err := filepath.Abs(filepath.Join(directory, filepath.Base(u.out)))
+	if err != nil {
+		return err
+	}
+	for _, name := range []string{out, out + stateEnding, out + temporaryEnding, out + stateEnding + temporaryEnding} {
+		if real == name {
+			return errSameFile
+		}
+	}
+	return nil
+}
+
+var errSameFile = errors.New("-cert: is one of the files that are written for -out")
+
 // readRecord reads the certificates of the node. The first one is the present one.
 func (u *update) readRecord() error {
 	var err error
-	if u.recordText, err = readPublicFile(u.cert, maxEnrollFile); err != nil {
+	if u.recordText, err = readPublicFile(u.recordPath, maxEnrollFile); err != nil {
 		return err
 	}
 	if u.record, err = readCertificates(u.recordText); err != nil {
@@ -204,8 +235,8 @@ func (u *update) writeRecord(crt cert.Certificate) (removed []string, err error)
 	if text.Len() > maxEnrollFile {
 		return nil, fmt.Errorf("%s: larger than %d KiB", u.cert, maxEnrollFile>>10)
 	}
-	return removed, replaceFile(u.cert, text.Bytes(), 0o644, func() error {
-		now, err := readPublicFile(u.cert, maxEnrollFile)
+	return removed, replaceFile(u.recordPath, text.Bytes(), 0o644, func() error {
+		now, err := readPublicFile(u.recordPath, maxEnrollFile)
 		if err != nil {
 			return err
 		}
@@ -220,18 +251,15 @@ func (u *update) writeRecord(crt cert.Certificate) (removed []string, err error)
 // new one takes its place.
 func replaceFile(name string, content []byte, mode fs.FileMode, check func() error) error {
 	failed := func(err error) error { return fmt.Errorf("%s: %w", name, reason(err)) }
-	// No other program reads files with this ending. A rest of an interrupted call can be there.
-	temporary := name + ".tmp"
+	temporary := name + temporaryEnding // a rest of an interrupted call can be there
 	if err := os.Remove(temporary); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return failed(err)
 	}
-	if err := createFile(temporary, content); err != nil {
+	err := createFileWith(temporary, content, mode)
+	if err != nil {
 		return err
 	}
-	err := os.Chmod(temporary, mode)
-	if err != nil {
-		err = failed(err)
-	} else if check != nil {
+	if check != nil {
 		err = check()
 	}
 	if err == nil {

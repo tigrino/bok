@@ -279,7 +279,6 @@ func TestUpdateErrors(t *testing.T) {
 		{[]string{"-cert", "x", "-groups", ""}, "-template is missing"},
 		{[]string{"-cert", "x", "-groups", "", "-template", "x"}, "-out is missing"},
 		{[]string{"-cert", "x", "-groups", "", "-template", "x", "-out", "x"}, "-out: the name must end in .update"},
-		{[]string{"-cert", "a/x.update", "-groups", "", "-template", "x", "-out", "a/../a/x.update"}, "-cert and -out: the same file"},
 		{append(slices.Clone(usualUpdate), "-groups", "", "x"), "update accepts no arguments"},
 		{append(slices.Clone(usualUpdate), "-groups", "", "-renew-after", "0"), "-renew-after: must be positive"},
 		{append(slices.Clone(usualUpdate), "-groups", "", "-duration", "720h"), "-duration: must be longer than -renew-after"},
@@ -451,6 +450,7 @@ func TestUpdateRecordChanged(t *testing.T) {
 	t.Chdir(u.dir)
 	c := &update{}
 	c.enrollOptions.cert = "nodes/phone1.crt"
+	c.recordPath = c.enrollOptions.cert
 	c.now = time.Now()
 	if err := c.readRecord(); err != nil {
 		t.Fatal(err)
@@ -487,5 +487,64 @@ func TestEnrollWithRecord(t *testing.T) {
 	_, stderr, code = o.run(o.command("-cert", "record", "-template", "phone.yml", "-out", "reply2", "-check", o.phone.Check, "request.txt"))
 	if code != 1 || stderr != "bok: record: more than one certificate\n" {
 		t.Errorf("exit code %d, %s", code, stderr)
+	}
+}
+
+// TestUpdateFileNames: the record is never lost, whatever its name is.
+func TestUpdateFileNames(t *testing.T) {
+	u := newUpdater(t, oldCA, -31, 100)
+	record := u.read("nodes/phone1.crt")
+	os.Symlink("nodes", filepath.Join(u.dir, "other"))
+	for _, name := range []string{"x.update", "x.update.state", "x.update.tmp", "x.update.state.tmp"} {
+		u.write("nodes/"+name, record)
+		for _, out := range []string{"nodes/x.update", "other/x.update", "nodes/../nodes/x.update"} {
+			_, stderr := u.want(name, 2, "-cert", "nodes/"+name, "-out", out)
+			if stderr != "bok: -cert: is one of the files that are written for -out\n" || u.read("nodes/"+name) != record {
+				t.Errorf("%s with %s: %s", name, out, stderr)
+			}
+		}
+		os.Remove(filepath.Join(u.dir, "nodes", name))
+	}
+	// A link stays, and the file behind it gets the new certificate.
+	os.Symlink("nodes/phone1.crt", filepath.Join(u.dir, "link.crt"))
+	u.want("through a link", 0, "-cert", "link.crt")
+	if info := must[os.FileInfo](t)(os.Lstat(filepath.Join(u.dir, "link.crt"))); info.Mode()&os.ModeSymlink == 0 || len(u.record()) != 2 {
+		t.Errorf("%v, %d certificates", info.Mode(), len(u.record()))
+	}
+	if _, stderr := u.want("nothing there", 1, "-cert", "nodes/x"); stderr != "bok: nodes/x: no such file or directory\n" {
+		t.Error(stderr)
+	}
+}
+
+// TestReplaceFileLink: somebody puts a link in the place of the temporary file. The mode of the file behind
+// it must not change.
+func TestReplaceFileLink(t *testing.T) {
+	directory := t.TempDir()
+	victim, name := filepath.Join(directory, "victim"), filepath.Join(directory, "x")
+	if err := os.WriteFile(victim, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	end, ended := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(ended)
+		for {
+			select {
+			case <-end:
+				return
+			default:
+			}
+			if info, err := os.Lstat(name + ".tmp"); err == nil && info.Mode().IsRegular() {
+				os.Remove(name + ".tmp")
+				os.Symlink(victim, name+".tmp")
+			}
+		}
+	}()
+	for range 200 {
+		replaceFile(name, []byte("x"), 0o644, nil) // can fail, because the file is gone
+	}
+	close(end)
+	<-ended
+	if info := must[os.FileInfo](t)(os.Stat(victim)); info.Mode() != 0o600 || info.Size() != 0 {
+		t.Errorf("%v, %d bytes", info.Mode(), info.Size())
 	}
 }

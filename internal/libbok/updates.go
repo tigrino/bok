@@ -113,10 +113,20 @@ func identityOf(n *checked) (identityOfRun, error) {
 // waysToLighthouses describes lighthouse.hosts and their entries in static_host_map. The order does not
 // matter.
 func waysToLighthouses(c *config.C) string {
-	ways := make(map[netip.Addr]any)
+	// The addresses are compared as Nebula does, which does not take an IPv4 address and its form in IPv6
+	// for the same. Several texts can still mean one address, and then all of them count.
+	ways := make(map[netip.Addr][]string)
 	for key, value := range c.GetMap("static_host_map", nil) {
-		if addr, err := netip.ParseAddr(key); err == nil {
-			ways[addr.Unmap()] = value
+		addr, err := netip.ParseAddr(key)
+		if err != nil {
+			continue
+		}
+		entries, ok := value.([]any)
+		if !ok {
+			entries = []any{value}
+		}
+		for _, entry := range entries {
+			ways[addr] = append(ways[addr], fmt.Sprint(entry))
 		}
 	}
 	var all []string
@@ -125,18 +135,8 @@ func waysToLighthouses(c *config.C) string {
 		if err != nil {
 			continue
 		}
-		var entries []string
-		switch value := ways[addr.Unmap()].(type) {
-		case nil:
-		case []any:
-			for _, entry := range value {
-				entries = append(entries, fmt.Sprint(entry))
-			}
-		default:
-			entries = append(entries, fmt.Sprint(value))
-		}
-		slices.Sort(entries)
-		all = append(all, addr.Unmap().String()+" "+strings.Join(entries, " "))
+		slices.Sort(ways[addr])
+		all = append(all, addr.String()+" "+strings.Join(ways[addr], " "))
 	}
 	slices.Sort(all)
 	return strings.Join(slices.Compact(all), "\n")
@@ -211,13 +211,12 @@ func (l *Library) updateEvent(r *run, o *enroll.Opened) (event string, problem u
 // or is empty.
 func (l *Library) UpdateBegin(used, seen string, ask bool, problem, problemWith string) (result string) {
 	defer catch(func(text string) { result = text })
-	now := time.Now()
 	state := node.UpdateState{Allowed: ask}
 	var err error
-	if state.Used, err = readTime("used", used, now); err != nil {
+	if state.Used, err = readTime("used", used); err != nil {
 		return err.Error()
 	}
-	if state.Seen, err = readTime("seen", seen, now); err != nil {
+	if state.Seen, err = readTime("seen", seen); err != nil {
 		return err.Error()
 	}
 	if problem != "" {
@@ -263,15 +262,10 @@ func (l *Library) UpdateWait() (result string) {
 	return r.updates.wait()
 }
 
-// readTime returns 0 for a time that lies more than a day ahead. It was made by a computer with a wrong
-// clock, and no update would be newer.
-func readTime(name, text string, now time.Time) (uint32, error) {
+func readTime(name, text string) (uint32, error) {
 	seconds, err := parseTime(text)
 	if err != nil {
 		return 0, errors.New(name + ": not a time")
-	}
-	if time.Unix(int64(seconds), 0).After(now.Add(24 * time.Hour)) {
-		return 0, nil
 	}
 	return seconds, nil
 }

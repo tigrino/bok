@@ -5699,6 +5699,7 @@ Curve25519, name, networks and unsafe networks. A file with one certificate, fro
   certificates.
 - It belongs to the program. Others may read it. Give it a stable name such as `phone1.crt`: the
   names of `bok invite` in `phones` contain the fingerprint of the first certificate only.
+- If `-cert` is a symbolic link, the file behind it is the record, and the link stays.
 - It cannot be used as `pki.cert` of a node, because Nebula accepts one certificate of each version.
 - After a new invitation, the phone has a new key and needs a new record and a new package. The old
   record stays until its last certificate has expired. A timer that still uses the old one makes
@@ -5746,8 +5747,9 @@ Curve25519, name, networks and unsafe networks. A file with one certificate, fro
    last year of the CA as well.
 9. Make the package.
 10. Write the record if there is a new certificate, then the package, then the state. Each is
-    written to a new file whose name ends in `.tmp`, flushed, and renamed. Directly before renaming
-    the record, read it again: if it is not the one of step 2, somebody else has changed it, and the
+    written to a new file whose name ends in `.tmp`, flushed, and renamed. Its mode is set through
+    the open file, because somebody could have put a link in its place. Directly before renaming the
+    record, read it again: if it is not the one of step 2, somebody else has changed it, and the
     program ends with an error. Modes: record and package 0644, state 0600. The package is
     encrypted, and the service of a lighthouse has to read it.
 11. Print the result.
@@ -5788,7 +5790,8 @@ fingerprint follows for each certificate that has left the record. With exit cod
 
 | Error, on stderr as `bok: TEXT` | Exit code |
 |---|---|
-| `-cert is missing`, also `-groups`, `-template`, `-out`; `update accepts no arguments`; `-out: the name must end in .update`; `-cert and -out: the same file` | 2 |
+| `-cert is missing`, also `-groups`, `-template`, `-out`; `update accepts no arguments`; `-out: the name must end in .update` | 2 |
+| `-cert: is one of the files that are written for -out`, also for `.state`, `.tmp` and other ways to write a path | 2 |
 | `-renew-after: must be positive`, `-duration: must be longer than -renew-after`. Otherwise a certificate could end before it is renewed | 2 |
 | `CERT: the certificates belong to different nodes` | 1 |
 | `CERT: no certificate of a node`, `CERT: larger than 64 KiB`, `CERT: uses the curve P256, updates need Curve25519` | 1 |
@@ -6016,9 +6019,10 @@ far in a night is not measured.**
 package goes through section 17.3 by itself. The first one that is newer wins, a later one replaces
 it only if it is newer still. If two lighthouses have the same package, it is fetched twice.
 
-**A lighthouse with an unusable package** (`damaged`, or an answer that makes no sense after more
-than 1 KB) is asked again after 24 hours or after the next start. All others are asked as before. An
-exchange that only falls silent has no consequence, because that is what a bad network looks like.
+**A lighthouse with an unusable package** (`damaged`, an answer that makes no sense after more than
+1 KB, or a content that changes during the exchange and ends with a header that fails in step 3) is
+asked again after 24 hours or after the next start. All others are asked as before. An exchange that
+only falls silent has no consequence, because that is what a bad network looks like.
 
 **Without permission,** that is with `ask` 0 or without `fetch: true`, the node asks once after each
 start, and then only until the first answer, fetches nothing, and names the problem `off`. So the
@@ -6044,8 +6048,9 @@ app learns that a lighthouse was reached, and the administrator that this phone 
 | refused in steps 6 to 10 | unchanged | unchanged |
 
 **A `used` or `seen` more than one day ahead of the clock** counts as unknown in the library, so as
-0. Such a time comes from a reply or an invitation that was made with a wrong clock, and would
-   otherwise end the updates for good.
+0. The clock at the time of each question and check counts, because that of the phone can be wrong
+at the start, and is right once there is a connection. Such a time comes from a reply or an
+invitation that was made with a wrong clock, and would otherwise end the updates for good.
 
 **Within one run** the library also remembers the greatest time of a package that has passed step 5,
 whether it was given to the app or refused later. It uses the greatest of this one and the `seen` of
@@ -6164,7 +6169,7 @@ char *bok_update_wait(void);
 | `event` | Further fields | Meaning |
 |---|---|---|
 | `reached` | none | section 17.10. Once in each run, and always before the first `update`. If it happened before `bok_update_begin`, it comes at once then |
-| `update` | `created`, `changed`, `config`, `keys`, `pki` | a package has passed section 17.3. The last three are as in the result of `bok_enroll_open`, with the private node key, and go unchanged into the functions of the library. `changed` is a list with `ca` if the set of CAs differs, and `lighthouses` if `lighthouse.hosts` or their entries in `static_host_map` do |
+| `update` | `created`, `changed`, `config`, `keys`, `pki` | a package has passed section 17.3. The last three are as in the result of `bok_enroll_open`, with the private node key, and go unchanged into the functions of the library. `changed` is a list with `ca` if the set of CAs differs, and `lighthouses` if `lighthouse.hosts` or their entries in `static_host_map` do. An IPv4 address and its form in IPv6 are different ones there, as for Nebula |
 
 - Both functions fail or return at once in every state but `running`, except that `bok_update_wait`
   also waits during the start. It belongs into a thread of its own, like `bok_wait`. Before the

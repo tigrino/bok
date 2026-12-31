@@ -367,6 +367,12 @@ which other processes of the same user can read.
 .El
 .Pp
 Two calls for files in the same directories run one after the other.
+Only the caller should be able to write in the directories of
+.Fl cert
+and
+.Fl out .
+Whoever can only read them can hold up the command for up to 5 minutes, after which it fails.
+So give them the mode 0700, or 0750 with a group that you trust.
 The exit code is 0 if a new package was written, 3 if there was nothing to do, 1 after an error and 2
 for a wrong command line.
 .Pp

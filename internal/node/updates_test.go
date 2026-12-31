@@ -625,3 +625,71 @@ func TestUpdaterEarlyAnswer(t *testing.T) {
 	f.run(time.Second)
 	f.wantSent("allowed later, during the first attempt", "5 1")
 }
+
+// TestUpdaterClock: a time far ahead counts as unknown, but only as long as the clock says so.
+func TestUpdaterClock(t *testing.T) {
+	a := newAuthority(t)
+	f := newUpdaterFixture(t, a, one)
+	right := f.clock
+	recent := uint32(right.Add(-time.Hour).Unix())
+	f.clock = time.Unix(0, 0) // the battery was empty
+	f.begin(UpdateState{Allowed: true, Used: recent, Seen: recent})
+	f.run(time.Second)
+	if q := f.asked[0]; q.Used != 0 || q.Seen != 0 {
+		t.Errorf("%+v", q)
+	}
+	// The clock is right once there is a connection. An older package is of no interest then.
+	f.clock = right
+	f.answers[one] = offering(a.pack(f.phone, right.Add(-72*time.Hour), "old"))
+	f.run(time.Minute)
+	if len(f.got) != 0 || f.contact != 1 || f.seen() != recent {
+		t.Errorf("%d updates, seen %d", len(f.got), f.seen())
+	}
+	// A time from a computer with a wrong clock does not stop the updates.
+	f = newUpdaterFixture(t, a, one)
+	f.answers[one] = honest(a.pack(f.phone, right, "new"))
+	f.begin(UpdateState{Allowed: true, Used: uint32(right.Add(1000 * time.Hour).Unix())})
+	f.begin(UpdateState{Allowed: true, Used: uint32(right.Add(1000 * time.Hour).Unix()), Seen: 5})
+	f.run(2 * time.Second)
+	if len(f.got) != 1 || f.asked[0].Seen != 5 {
+		t.Errorf("%d updates, %+v", len(f.got), f.asked[0])
+	}
+}
+
+// TestUpdaterChangingContent: a lighthouse that changes the content until its header is of no interest
+// rests like one with a damaged package. One that has a newer package now does not.
+func TestUpdaterChangingContent(t *testing.T) {
+	a := newAuthority(t)
+	for name, c := range map[string]struct {
+		last  func(f *updaterFixture) []byte
+		rests bool
+		got   int
+	}{
+		"old header":    {func(f *updaterFixture) []byte { return a.pack(f.phone, f.clock.Add(-9*time.Hour), "x") }, true, 0},
+		"newer package": {func(f *updaterFixture) []byte { return a.pack(f.phone, f.clock.Add(time.Hour), "x") }, false, 1},
+	} {
+		f := newUpdaterFixture(t, a, one)
+		first, last := offering(a.pack(f.phone, f.clock, strings.Repeat("#", 5000))), offering(c.last(f))
+		number := 0
+		f.answers[one] = func(m []byte) []byte {
+			if number++; number == 1 {
+				return first(m)
+			}
+			return last(m)
+		}
+		f.begin(UpdateState{Allowed: true, Used: uint32(f.clock.Add(-time.Hour).Unix())})
+		f.run(2 * time.Second)
+		if u := f.updater.asked[0]; len(f.got) != c.got || (u.rests > 0) != c.rests || (u.problem == ProblemDamaged) != c.rests {
+			t.Errorf("%s: %d updates, rests until %v, problem %d", name, len(f.got), u.rests, u.problem)
+		}
+	}
+	// Two lighthouses with the same package: the slower one is no liar.
+	f := newUpdaterFixture(t, a, one, two)
+	data := a.pack(f.phone, f.clock, strings.Repeat("#", 5000))
+	f.answers[one], f.answers[two] = offering(data), offering(data)
+	f.begin(UpdateState{Allowed: true})
+	f.run(2 * time.Second)
+	if len(f.got) != 1 || f.updater.asked[0].problem != 0 || f.updater.asked[1].problem != 0 {
+		t.Errorf("%d updates, problems %d and %d", len(f.got), f.updater.asked[0].problem, f.updater.asked[1].problem)
+	}
+}
