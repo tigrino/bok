@@ -1,5 +1,6 @@
 """Large certificates (DESIGN 16.4 to 16.6): the size of the first packets, calculated a second time in lib/size.py,
 the warning in every place, what bok-cert refuses, and the limits in real networks."""
+import bisect
 import json
 import os
 import re
@@ -126,14 +127,16 @@ def read_pem(text):
 @test(secs=5, namespace=False)
 def table(t):
     """Certificates made by bok-cert sign for each row of the table: H, and with it S, are those of the document"""
+    more = [f"2001:db8:{i:x}::1/64" for i in range(20)]
+    unsafe = ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24")
     contents = {"none": {}, 60: {"groups": SIXTY}, 95: {"groups": [f"group-{i:04}" for i in range(95)]}, 650: {"groups": [f"group-{i:04}" for i in range(650)]}, "long": {"groups": [c * 200 for c in "abcd"]}}
     signers = {0: Signer(t), 1: Signer(t, "P256", name="p256")}
     for curve, version, content, h, _, _, s in TABLE:
+        flags, options = (), contents.get(content)
         if content == "networks":
-            # The document does not say which networks, only how many. The exact H follows from their lengths.
-            continue
-        # The document does not mention the name. With one of 9 characters, every row fits.
-        r = signers[curve].sign("node-abcd", version=version, **contents[content])
+            flags = ("-unsafe-networks", ",".join(unsafe[:2] if version == 2 else unsafe))
+            options = {"groups": SIXTY[:5], "networks": ["10.20.30.1/24", *(more if version == 2 else [])]}
+        r = signers[curve].sign("nodeA.bok", *flags, version=version, **options)
         t.need(r.returncode == 0 and r.cert, f"bok-cert sign: {r.err}")
         t.equal((r.cert.version, r.cert.curve), (version, curve), "version and curve")
         got = size.handshake_length(r.cert), size.size(r.cert)
@@ -191,7 +194,7 @@ def sign(t):
 
 @test(secs=4, namespace=False)
 def sign_unreadable(t):
-    """bok-cert sign above 65536 bytes: version 2 ends with 1 and writes nothing, version 1 writes both files, with the warning"""
+    """bok-cert sign above 65536 bytes: version 2 ends with 1 and writes nothing, version 1 writes both files, with the warning, up to 131072 bytes of PEM text"""
     s = Signer(t)
     groups = [f"group-{i:05}" for i in range(5400)]  # 70 KB
     refused = "Error: refusing to write a certificate that nobody can read, probably because it is too large: bad wire format\n"
@@ -207,7 +210,25 @@ def sign_unreadable(t):
     t.equal(r.err, f"Warning: {warning(r.cert)}\n", "version 1: stderr")
     r = t.run(t.bok_cert, "print", "-path", f"{s.count}.crt", cwd=s.dir)
     t.check(r.returncode == 0 and "group-05399" in r.out, "it can be read")
-    # The largest that can be read is still written: 65535 bytes or a little less.
+    # A node reads at most 131072 bytes of PEM text, which version 1 can reach.
+    t.write("keys", t.add_key(wire.Key()).text + "\n")
+
+    def length(n):
+        return len(names.issue_v1(CA, "node-a", bytes(32), CA.cert.not_before, CA.cert.not_after, ["10.20.30.7/24"], ["g" * n]).pem)
+    first = bisect.bisect_right(range(110000), 131072, 70000, key=length)   # the shortest group that is too long
+    for n, code in ((first - 1, 0), (first, 1)):
+        r, what = s.sign("node-a", groups=["g" * n], version=1), f"version 1 with {length(n)} bytes of PEM text"
+        t.equal((r.returncode, r.new), (code, [] if code else [f"{s.count}.crt", f"{s.count}.key"]), f"{what}: exit code and files, {r.err[-90:]!r}")
+        if code:
+            t.equal(r.err, refused.replace("bad wire format", "bufio.Scanner: token too long"), f"{what}: stderr")
+        else:
+            with open(f"{s.dir}/{s.count}.crt") as f:
+                t.equal(len(f.read()), length(n), f"{what}: precondition: its length")
+            config = {**base_config(), "tun": {"disabled": True}, "bok": {"key_file": t.path("keys")},
+                      "pki": {"ca": f"{s.dir}/ca.crt", "cert": f"{s.dir}/{s.count}.crt", "key": f"{s.dir}/{s.count}.key"}}
+            r = tested(t, config)
+            t.equal(r.returncode, 0, f"{what}: bok -test loads it: {r.out[-200:]}")
+    # The largest of version 2 that can be read is still written: 65535 bytes or a little less.
     readable = [f"group-{i:05}" for i in range(4990)]
     r = s.sign("node-a", groups=readable)
     t.check(r.returncode == 0 and r.cert and 60000 < len(r.cert.raw) < 65536 and "is large" in r.err, f"version 2 just below: {r.returncode}, {r.err[:100]!r}")
@@ -232,7 +253,7 @@ def tested(t, config, binary=None, **options):
 
 @test(secs=4, namespace=False)
 def test_mode(t):
-    """bok -test: the text for every size in the log, exit code 0, behind the warnings of section 5.7"""
+    """bok -test: the text for every size in the log, exit code 0, behind the warnings of section 5.7 and before those about names"""
     node = os.urandom(32)
     for what, c in cases(node):
         r = tested(t, program_config(t, c, node))
@@ -246,6 +267,9 @@ def test_mode(t):
     found = [m for m in logged(r.out, "public_addrs is not set|port of Nebula|recovery after a crash|contains host names|is large")]
     t.equal((r.returncode, len(found)), (0, 6), f"number of warnings: {found}")
     t.equal([i for i, m in enumerate(found) if "is large" in m], [5], "the size comes behind those of section 5.7")
+    config["bok_names"] = {"zone": "lab"}
+    found = [m for m in logged(tested(t, config).out, "is large|bok_names")]
+    t.equal(["bok_names" in m for m in found], [False, True], f"the size comes before those about names: {found}")
     config["logging"] = {"level": "info", "format": "json"}
     r = tested(t, config)
     lines = [json.loads(x) for x in r.out.splitlines() if x.startswith("{") and "is large" in x and '"msg"' in x]
@@ -299,8 +323,12 @@ def sources(t):
     no_cert = json.loads(json.dumps(config))
     del no_cert["pki"]["cert"]
     compare("without the option", no_cert, None)
-    # A file of more than 1 MiB whose certificate is at the beginning. How much of it is read does not matter for this one.
+    # A file of more than 1 MiB whose certificate is at the beginning.
     compare("2 MiB behind the certificate", program_config(t, big.pem + "# filler\n" * 250000, node), big)
+    # Only the first MiB is looked at for the warning. Nebula reads all of it, and skips blocks of a version that it does not know.
+    unknown = enroll.to_pem("NEBULA CERTIFICATE V3", small.raw)
+    behind = unknown * (1 + (1 << 20) // len(unknown)) + big.pem
+    t.equal(compare("a certificate behind the first MiB", program_config(t, behind, node), None).returncode, 0, "it is usable")
     # Pipes, as from "bok -config ... <(command)". The writer ends with an error if somebody opens and closes it before.
     for binary, name in ((t.bok, "this version"), (old, "1.1.0")):
         config = program_config(t, small, node)
