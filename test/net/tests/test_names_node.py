@@ -8,6 +8,7 @@ import faulthandler
 import functools
 import io
 import json
+import math
 import os
 import random
 import re
@@ -20,6 +21,7 @@ import time
 
 import lookup
 import names
+import observer
 import wire
 from enroll import Authority
 from harness import Abort, T, test
@@ -523,16 +525,29 @@ def over_ipv6(t):
 
 # --- fetching, section 15.9 ---
 
-def judge_requests(t, p, size=1100):
-    """The form of all requests that lighthouses have received."""
+def judge_requests(t, p, largest=1100, stored=False):
+    """The form of all requests that lighthouses have received: fields, and the length within its limits. A repetition is the same
+    message. stored says whether the phone had a list from each of them at the start."""
     seen = {}
     for b in p.beacons:
-        for _, raw in b.requests:
+        for _, raw in list(b.requests):
             m = parse_message(raw)
-            if not t.check(m and (m.version, m.kind, m.size) == (1, 1, size), f"request: {raw[:2].hex()}, {len(raw)} bytes"):
+            if not t.check(m and (m.version, m.kind) == (1, 1), f"request: {raw[:2].hex()}, {len(raw)} bytes"):
                 return
-            t.check(raw[46:] == bytes(size - 46), "ignored bytes of a request are zeros")
+            low, high = names.request_range(largest, stored, m.offset == 0)
+            t.check(low <= m.size <= high, f"a request with offset {m.offset} has {m.size} bytes, {low} to {high} are allowed, {'with' if stored else 'without'} a stored list")
+            t.check(raw[46:] == bytes(m.size - 46), "ignored bytes of a request are zeros")
             t.check(seen.setdefault(m.number, raw) == raw, "a number belongs to one request only")
+
+
+def follow(messages, first=0):
+    """Whether each request of a transfer begins where the reply to the one before ended."""
+    at = first
+    for m in messages:
+        if m.offset != at:
+            return False
+        at += m.size - names.HEAD
+    return True
 
 
 @test(secs=26, library=True)
@@ -548,8 +563,8 @@ def fetching(t):
     t.equal(p.host.status()["names"], {"hosts": KNOWN, "changed": 1}, "names in bok_status")
     t.check(t.wait(lambda: len(p.app.news) == 1, 1, "message of kind 3"), "the app was told once")
     m = [x for _, x in p.inputs()]
-    t.equal((m[0].offset, m[0].digest, len(m)), (0, names.ZEROS, -(-len(b.data) // 1050)), "first request, and their number")
-    t.equal([(x.offset, x.digest) for x in m[1:]], [(i * 1050, digest(b.data)) for i in range(1, len(m))], "the following ones")
+    t.equal((m[0].digest, len(m) > 1), (names.ZEROS, True), "first request, and a list of several parts")
+    t.check({x.digest for x in m[1:]} == {digest(b.data)} and follow(m) and m[-1].offset + m[-1].size - names.HEAD >= len(b.data) > m[-1].offset, "the following ones continue where the one before ended")
     lines = p.node.grep("List of names changed")
     t.check(len(lines) == 1 and f"hosts={len(hosts()) + 1}" in lines[0] and f"lighthouse={b.vpn}" in lines[0], f"log line: {lines}")
     stored, addrs = r["stored"], p.ask("nas.bok").addrs
@@ -564,6 +579,7 @@ def fetching(t):
     time.sleep(0.3)
     m = [x for _, x in p.inputs()]
     t.equal([(x.offset, x.digest) for x in m], [(0, digest(b.data))], "one request with the hash of the stored list")
+    judge_requests(t, p, stored=True)
     t.equal((p.app.news, p.host.status()["names"]["changed"], p.result()["stored"] == stored), ([], 0, True), "nothing has changed")
     p.stop()
     # Another list, small datagrams, and a list that changes once during the transfer.
@@ -582,7 +598,7 @@ def fetching(t):
     p.start(stored)
     t.check(t.wait(lambda: "newer.bok" in p.known(), 5, "the list after a change"), "a change during the transfer")
     t.check("new.bok" not in p.known() and b.data != first and p.result()["stored"] == stored_text([(b.vpn, b.data)]), "only the later list counts")
-    judge_requests(t, p, 460)
+    judge_requests(t, p, 460, stored=True)
     p.stop()
     # Replies that are lost: the same request after 1 and 3 seconds.
     del p.node.config["bok"]["max_datagram"]
@@ -671,7 +687,7 @@ def hostile_lighthouses(t):
 
 @test(secs=45, library=True)
 def silent_lighthouse(t):
-    """Only lighthouses without names, as 1.0.0: nobody waits after they were recognised, and no further round begins by itself"""
+    """Only lighthouses without names, as 1.0.0: nobody waits after they were silent in two rounds, and no further round begins by itself"""
     p = prepare(t, lighthouses=2, bok_names={"hosts": FIXED})
     p.beacons[0].old = p.beacons[1].old = True
     p.start()
@@ -692,12 +708,18 @@ def silent_lighthouse(t):
             break
         time.sleep(1)
     t.equal(len(p.inputs()), 2, "different requests in the first 28 seconds, one for each lighthouse")
-    # A second round begins, but nobody waits for it.
-    time.sleep(max(0, p.started + 31 - time.time()))
-    before = len(p.beacons[0].requests)
+    # In the second round they can still answer, so lookups may wait for its first 2 seconds. Then they are old.
+    time.sleep(max(0, p.started + 30.5 - time.time()))
     a = p.ask("x.bok")
-    t.check(a and a.code == SERVFAIL and p.took < 0.5, f"an unknown name in the second round: {p.took:.1f} s")
-    t.check(t.wait(lambda: len(p.beacons[0].requests) > before, 2, "the second round"), "precondition: this lookup has begun a round")
+    t.check(a and a.code == SERVFAIL and p.took < 2.5, f"an unknown name in the second round: {p.took:.1f} s")
+    time.sleep(max(0, p.started + 40 - time.time()))
+    t.equal((p.states(), len(p.inputs())), (["silent"] * 2, 4), "both were silent in two rounds")
+    time.sleep(max(0, p.started + 62.5 - time.time()))
+    before = len(p.beacons[0].requests)
+    t.equal(len(p.inputs()), 4, "no round has begun by itself since then")
+    a = p.ask("x.bok")
+    t.check(a and a.code == SERVFAIL and p.took < 0.5, f"nobody waits in the third round, which this lookup begins: {p.took:.1f} s")
+    t.check(t.wait(lambda: len(p.beacons[0].requests) > before, 2, "the third round"), "precondition: it has begun")
     t.equal(p.app.names(), ["nas"], "names that the app has seen")
     # The lighthouse is upgraded during the round.
     p.beacons[0].serve(*hosts())
@@ -774,21 +796,195 @@ def old_and_late(t):
     t.equal(p.states()[1], "current", "state of the late one")
 
 
-@test(secs=48, cost=0, library=True)
+def rounds(p, beacon):
+    """Seconds after the start at which each different request reached a lighthouse for the first time."""
+    first = {}
+    for at, raw in list(beacon.requests):
+        first.setdefault(raw, at - p.started)
+    return [round(x, 1) for x in first.values()]
+
+
+@test(secs=80, cost=0, library=True)
 def only_old(t):
-    """Only lighthouses of 1.0.0: the rounds without a cause end as soon as they are recognised"""
-    p = prepare(t, lighthouses=2).start(app=False)
+    """Only lighthouses of 1.0.0: two silent attempts through a tunnel show it, and the rounds without a cause end"""
+    p = prepare(t, lighthouses=2)
     for b in p.beacons:
         b.old = True
-    p.stop()
-    [b.requests.clear() for b in p.beacons]
     p.start(app=False)
-    time.sleep(45)
-    # Recognised in the second round at the latest, if the tunnel came after the last request of the first one.
-    late = [round(at - p.started) for at, _ in p.inputs() if at > p.started + 17]
-    t.equal(late, [], "seconds of requests after the first two rounds")
-    t.check(2 <= len(p.inputs()) <= 4, f"different requests to two lighthouses: {len(p.inputs())}")
+    time.sleep(75)
+    # The next round would come after 60 seconds, or after 68 if the first tunnel was late.
+    for b in p.beacons:
+        at = rounds(p, b)
+        t.check(len(at) in (2, 3) and at[-1] < 45, f"seconds of the rounds for {b.vpn}: {at}, expected two, or three if the tunnel was not there in the first one")
     t.equal(p.states(), ["silent"] * 2, "states")
+
+
+@test(secs=80, cost=0, library=True)
+def rebind_forgives(t):
+    """bok_rebind sets back what was counted: after it, a lighthouse has two attempts again"""
+    p = prepare(t)
+    b = p.beacons[0]
+    b.old = True
+    p.start(app=False)
+    t.wait(lambda: p.states() == ["silent"], 9, "the first attempt")
+    p.host.call("bok_rebind")
+    time.sleep(max(0, p.started + 75 - time.time()))
+    at = rounds(p, b)
+    t.check(len(at) == 3 and 58 < at[2] < 70, f"seconds of the rounds: {at}, expected one more about 60 seconds after the start")
+
+
+@test(secs=45, cost=0, library=True)
+def lost_at_the_start(t):
+    """There is a tunnel, but all packets of the first seconds are lost, and nobody looks up a name: the list still arrives"""
+    p = prepare(t, hosts())
+    b = p.beacons[0]
+    b.old = True  # what comes together with the tunnel is lost as well
+    p.start(app=False)
+    t.need(t.wait(lambda: (x := b.peer.of("10.20.30.1")) and b.peer.alive(x, 0.3), 5, "the tunnel"), "a tunnel")
+    b.silent = True
+    t.wait(lambda: p.states() == ["silent"], 9, "the first attempt has failed", 0.1)
+    b.old = b.silent = False
+    t.note(seconds=round(waits_for_list(t, p, "nas.bok", 40), 1))
+
+
+@test(secs=45, cost=0, library=True)
+def greedy_lighthouse(t):
+    """A lighthouse with another list of 60 KiB in every round makes only its own pause longer, not that of the others"""
+    p = prepare(t, lighthouses=3)
+    greedy, steady, late = p.beacons
+    group = ["x" * 60 + f"{i:03}" for i in range(58)]
+    big = [make(f"node{i}.bok", 20 + i, groups=group) for i in range(15)]
+
+    def renew(number):
+        greedy.serve(*big, make(f"new{number}.bok", 100 + number))
+    renew(1)
+    t.need(49152 < len(greedy.data) < 65536 - 4000, f"precondition: a list of {len(greedy.data)} bytes")
+    late.serve(*hosts())
+    late.silent = True
+    p.start()
+    t.wait(lambda: "new1.bok" in p.known() and p.states()[1] == "current", 6, "the lists of two lighthouses")
+    renew(2)
+    count = {b: len(rounds(p, b)) for b in (greedy, steady)}
+    time.sleep(max(0, p.started + 10 - time.time()))
+    late.silent = False
+    while time.time() < p.started + 27.5:
+        p.ask("nas.bok")
+        time.sleep(1)
+    t.equal((len(rounds(p, steady)), p.ask("nas.bok").code), (count[steady], NXDOMAIN), "the usual pause of 30 seconds is not shorter")
+    while time.time() < p.started + 40 and not (a := p.ask("nas.bok")).addrs:
+        time.sleep(0.5)
+    t.note(seconds=round(time.time() - p.started, 1))
+    t.check(p.ask("nas.bok").addrs == ["10.20.30.5"], "the host that only the late lighthouse knows is found after the usual pause")
+    t.equal((len(rounds(p, steady)), len(rounds(p, greedy))), (count[steady] + 1, count[greedy]), "the others are asked, the greedy one is left out")
+
+
+def tail(n, chance):
+    """The smallest number that n attempts with this chance reach with a probability below 1 in a million."""
+    left, k = 1.0, 0
+    while left > 1e-6:
+        left -= math.comb(n, k) * chance ** k * (1 - chance) ** (n - k)
+        k += 1
+    return k
+
+
+def judge_sizes(t, what, sizes, low, high, minimum):
+    """The lengths of requests are drawn evenly from low to high. A correct phone fails with a probability of 1 in a million."""
+    t.need(len(sizes) >= minimum, f"precondition: {what}: {len(sizes)} requests")
+    outside = [n for n in sizes if not low <= n <= high]
+    t.equal(outside, [], f"{what}: lengths outside of {low} to {high}")
+    value = observer.ks_uniform([(min(max(n, low), high) - low, high - low) for n in sizes])
+    t.check(value < observer.KS_LIMIT, f"{what}: the lengths of {len(sizes)} requests are not spread evenly over {low} to {high}: {value:.1f}, {len(set(sizes))} different ones, for example {sizes[:8]}")
+    return round(value, 2)
+
+
+def large_chance(n, bound=1232):
+    """The chance that the datagram with a request of n bytes has 1184 bytes or more: the padding is even up to 512, or to what fits."""
+    room = min(512, bound - 84 - n)
+    return max(0, room - max(0, 1184 - 84 - n) + 1) / (room + 1)
+
+
+@test(secs=6, namespace=False)
+def own_sizes(t):
+    """The check for random lengths accepts 3000 correct phones and finds lengths that are fixed, too narrow, or of a few kinds"""
+    rng = random.Random(8)
+
+    def failures(sizes, low, high):
+        j = Judge(t)
+        with contextlib.redirect_stdout(io.StringIO()):
+            judge_sizes(j, "sizes", sizes, low, high, 40)
+        return len(j.failures)
+    for low, high, n in ((300, 1100, 56), (50, 350, 56), (600, 1100, 110), (230, 460, 200)):
+        t.equal(sum(failures([rng.randint(low, high) for _ in range(n)], low, high) for _ in range(750)), 0, f"correct lengths from {low} to {high}, {n} in each run")
+        for what, draw in (("one size", lambda: high), ("half of the range", lambda: rng.randint(low, (low + high) // 2)), ("mostly the largest", lambda: high if rng.random() < 0.6 else rng.randint(low, high)),
+                           ("two sizes", lambda: rng.choice((low, high)))):
+            t.equal(sum(failures([draw() for _ in range(n)], low, high) > 0 for _ in range(50)), 50, f"{what}, {low} to {high}: found in each of 50 runs")
+    expected = sum(large_chance(n) for n in range(300, 1101)) / 801
+    limit = tail(56, expected)
+    t.check(all(sum(rng.random() < large_chance(rng.randint(300, 1100)) for _ in range(56)) < limit for _ in range(3000)), f"large datagrams of correct phones stay below {limit} of 56")
+
+
+@test(secs=40, library=True)
+def request_sizes(t):
+    """Recorded datagrams of many starts: requests have random lengths within their limits, and no size stands out in the first seconds"""
+    certs = [make(f"node{i}.bok", 20 + i, groups=["x" * 60 + f"{j:03}" for j in range(58)]) for i in range(24)]
+    p = prepare(t, lighthouses=14)  # so many first requests in each start
+    lab = p.lab
+    values = {}
+
+    def run(starts, stored=None):
+        """The different requests of some starts, by the kind of request, and all datagrams that carried them."""
+        first, further, datagrams = [], [], []
+        for _ in range(starts):
+            since, seen = time.time(), set()
+            p.start(stored, app=False, log=False)
+            t.need(t.wait(lambda: p.states() == ["current"] * len(p.beacons), 25, "all lists", 0.05), "all lists have arrived")
+            p.stop()
+            time.sleep(0.05)
+            for d, x in lab.decode(lab.capture.select(src=[p.node.addr], since=since)):
+                if x.plain[:1] != b"\x16" or x.plain[1] != 0xB0:
+                    continue
+                # A repetition follows its request, so only the first datagram of each counts for the statistics.
+                again = (x.plain[4:8], len(x.plain)) in seen
+                seen.add((x.plain[4:8], len(x.plain)))
+                datagrams.append((d.data, len(x.plain) - 32, again))
+                key = x.plain[4:8], x.plain[8:16]  # tunnel and number of the packet
+                t.check(key not in seen, "precondition: each packet is recorded once")
+                seen.add(key)
+            for b in p.beacons:
+                known = set()
+                for _, raw in b.requests:
+                    m = parse_message(raw)
+                    if m.number not in known:
+                        known.add(m.number)
+                        (further if m.offset else first).append(m.size)
+            judge_requests(t, p, largest, stored is not None)
+            [b.requests.clear() for b in p.beacons]
+        # Header and tag of Nebula around the request. A repetition has the same length inside, only the padding differs.
+        t.check({n for _, n, _ in datagrams} == {*first, *further}, "the recorded datagrams contain requests of these lengths and no others")
+        return first, further, [len(d) for d, _, again in datagrams if not again]
+    for bound, largest in ((1232, 1100), (576, 460)):
+        what = f"max_datagram {bound}"
+        p.node.config["bok"]["max_datagram"] = bound
+        for b in p.beacons:
+            b.serve()
+        low, high = names.request_range(largest, False, True)
+        first, _, new = run(4)
+        values[f"first_{bound}"] = judge_sizes(t, f"{what}, first requests without a list", first, low, high, 56)
+        first, _, known = run(4, p_stored := stored_text([(b.vpn, b.data) for b in p.beacons]))
+        values[f"stored_{bound}"] = judge_sizes(t, f"{what}, first requests with a stored list", first, 50, 350, 56)
+        for b in p.beacons[:2]:
+            b.serve(*certs)
+        _, further, _ = run(1, p_stored)
+        low, high = names.request_range(largest, False, False)
+        values[f"further_{bound}"] = judge_sizes(t, f"{what}, further requests of a transfer", further, low, high, 100)
+        if bound == 1232:
+            # With requests of one size, every start had datagrams of 1184 to 1232 bytes.
+            expected = sum(large_chance(n) for n in range(300, 1101)) / 801
+            large, limit = sum(n >= 1184 for n in new), tail(len(new), expected)
+            t.check(large < limit, f"{large} of {len(new)} datagrams with a first request have 1184 bytes or more, {expected * len(new):.0f} are normal, the limit is {limit}")
+            t.check(max(known) <= 350 + 84 + 512, f"with a stored list, the largest datagram with a request has {max(known)} bytes")
+            values["large"] = f"{large} of {len(new)}, limit {limit}"
+    t.note(**values)
 
 
 @test(secs=24, cost=0, library=True)
@@ -973,7 +1169,7 @@ def without_lighthouse(t):
     t.equal(p.app.names(), [], "names that the app has seen")
 
 
-@test(secs=45, library=True)
+@test(secs=52, library=True)
 def largest_fetch(t):
     """A list of exactly 128 KiB arrives with a delay of 250 ms for each part, one of 128 KiB and a byte does not"""
     group = ["x" * 60 + f"{i:03}" for i in range(58)]
@@ -985,9 +1181,10 @@ def largest_fetch(t):
     t.need(len(names.parse_list(b.data)[0]) == 30 and len(b.data) == MAX_LIST, "precondition: the largest list")
     b.delay = 0.25
     p.start()
-    p.arrives(30, 50)
+    p.arrives(30, 60)
     t.note(seconds=round(time.time() - p.started, 1), requests=len(b.requests))
-    t.equal(len({m.number for _, m in p.inputs()}), 125, "number of requests")
+    count = len(p.inputs())
+    t.check(125 <= count <= 239, f"number of requests: {count}")
     t.check(p.result()["stored"] == stored_text([(b.vpn, b.data)]), "the list is unchanged")
     lines = p.node.grep("Certificates in the list of names cannot be read")
     t.check(len(lines) == 1 and "level=WARN" in lines[0] and "count=" in lines[0] and f"lighthouse={b.vpn}" in lines[0], f"log line about unusable entries: {lines}")

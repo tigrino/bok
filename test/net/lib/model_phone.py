@@ -105,16 +105,23 @@ class Fetching:
 
     def __init__(self, node):
         self.node, self.states, self.replied = node, {}, {}
-        self.old, self.through, self.step = set(), set(), 0  # silent although asked through a tunnel, asked so in this round, place in ALONE
+        # silent answers although asked through a tunnel, in a row. Those that were asked so in this round. Place in ALONE
+        self.silent, self.through, self.step = {}, set(), 0
         self.version, self.changed, self.begun, self.asking = 0, 0, None, set()
-        self.received = 0
+        self.received, self.asked = {}, {}  # bytes in the last attempt, and its beginning
         self.lock = threading.Condition()
 
     def round(self):
-        self.begun, self.received, self.through = time.monotonic(), 0, set()
-        for h in self.node.setup.hosts:
+        """Asks all whose pause is over. Without one, no round begins."""
+        now = time.monotonic()
+        due = [h for h in self.node.setup.hosts if h not in self.asked or now - self.asked[h] >= self.long(h)]
+        if not due:
+            return
+        self.begun, self.through = now, set()
+        for h in due:
             if h not in self.asking:
                 self.asking.add(h)
+                self.asked[h], self.received[h] = now, 0
                 self.states[h] = "asking"
                 threading.Thread(target=self.attempt, args=(h,), daemon=True).start()
 
@@ -122,13 +129,22 @@ class Fetching:
         """Seconds from the beginning of the last round to the next one."""
         if "impatient" in FAULTS:
             return 5
-        return max(30 if self.replied or self.through else 8, min(300, 30 * -(-self.received // 16384)))
+        return 30 if self.replied or self.through else 8
+
+    def long(self, host):
+        """The longer pause of a lighthouse that has sent much."""
+        received = sum(self.received.values()) if "one pause for all" in FAULTS else self.received.get(host, 0)
+        return min(300, 30 * -(-received // 16384)) if received > 16384 else 0
+
+    @property
+    def old(self):
+        return {h for h, n in self.silent.items() if n >= (1 if "old at once" in FAULTS else 2)}
 
     def alone(self):
         """Rounds without a cause."""
         while self.node.running:
             with self.lock:
-                if self.node.setup.enabled and not self.replied and set(self.node.setup.hosts) - self.old and time.monotonic() - self.begun >= self.ALONE[self.step]:
+                if self.node.setup.enabled and not self.replied and set(self.node.setup.hosts) - self.old and time.monotonic() - self.begun >= max(self.ALONE[self.step], self.pause()):
                     self.step = min(self.step + 1, len(self.ALONE) - 1)
                     self.round()
             time.sleep(0.05)
@@ -138,6 +154,7 @@ class Fetching:
             if self.replied:
                 return self.refresh(False)
             self.step = 0
+            self.silent.clear()
             if time.monotonic() - self.begun >= self.pause():
                 self.round()
 
@@ -165,7 +182,7 @@ class Fetching:
         inbox, size = [], min(names.REQUEST_SIZE, self.node.setup.config["bok"].get("max_datagram", 1392) - 116)
         have, end, state = self.node.lists.get(host), time.monotonic() + 120, "silent"
         asked_through = False
-        f = names.Fetch(have, size)
+        f = names.Fetch(have, size if "one size" in FAULTS else names.random_size(size))
         self.node.inboxes[host] = inbox
         while time.monotonic() < end and state != "over":
             step, asked = None, time.monotonic()
@@ -179,10 +196,11 @@ class Fetching:
                     while inbox and not step:
                         raw = inbox.pop(0)
                         got = f.step(raw)
-                        self.received += 0 if got == "ignored" else len(raw)
+                        self.received[host] += 0 if got == "ignored" else len(raw)
                         step = None if got == "ignored" else got
                         if step in ("more", "unchanged", "done"):
                             self.replied[host] = time.monotonic()
+                            self.silent.pop(host, None)
                     time.sleep(0.002)
                 if step or not self.node.running:
                     break
@@ -206,7 +224,7 @@ class Fetching:
             self.states[host] = state
             self.asking.discard(host)
             if state == "silent" and asked_through and host not in self.replied:
-                self.old.add(host)
+                self.silent[host] = self.silent.get(host, 0) + 1
             self.lock.notify_all()
 
 

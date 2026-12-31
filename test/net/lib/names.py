@@ -9,6 +9,7 @@ import functools
 import hashlib
 import ipaddress
 import os
+import random
 import re
 import struct
 from dataclasses import dataclass, field
@@ -20,7 +21,7 @@ GRACE = 30 * DAY
 AHEAD = 120  # a certificate may begin that much later, because clocks differ
 MAX_CERTIFICATE, MAX_LIST, MAX_STORE, MAX_STORED = 4096, 128 << 10, 256 << 10, 256 << 10
 MAX_TEXT = 349536
-REQUEST_SIZE, HEAD = 1100, 50
+REQUEST_SIZE, HEAD = 1100, 50  # the largest request, and the smallest
 ZEROS = bytes(32)
 RESERVED_LABELS = ("localhost", "wpad", "isatap")
 RESERVED_ZONES = ("local", "localhost", "onion", "invalid", "arpa")
@@ -462,16 +463,35 @@ def answer(data, raw, faults=()):
     return reply(q.number, q.offset, digest, len(data), data[q.offset:q.offset + room])
 
 
+def request_range(largest, stored, first):
+    """The limits between which a phone draws the length of a request. largest is what fits, stored says whether it has a
+    list from this lighthouse, first whether it is the first request of an attempt."""
+    if first and stored:
+        return HEAD, 350
+    low = 300 if first else 600
+    return (low if low <= largest else max(HEAD, largest // 2)), largest
+
+
+def random_size(largest):
+    """Draws as a phone does, for Fetch."""
+    def draw(stored, first):
+        low, high = request_range(largest, stored, first)
+        return random.SystemRandom().randint(low, high)
+    return draw
+
+
 class Fetch:
-    """One attempt of a phone. step takes a reply and returns ignored, more, unchanged, done or failed."""
+    """One attempt of a phone. step takes a reply and returns ignored, more, unchanged, done or failed. size is the length
+    of each request, or a function that draws it."""
 
     def __init__(self, have=None, size=REQUEST_SIZE):
-        self.have, self.size, self.data, self.digest, self.begun, self.length = have, size, b"", None, 0, 0
+        self.draw = size if callable(size) else lambda stored, first: size
+        self.have, self.data, self.digest, self.begun, self.length = have, b"", None, 0, 0
         self.result = None
         self.ask(0, ZEROS if have is None else hashlib.sha256(have).digest())
 
     def ask(self, offset, digest):
-        self.number = os.urandom(8)
+        self.number, self.size = os.urandom(8), self.draw(self.have is not None, not self.begun)
         self.message = request(offset, digest, self.size, self.number)
         return "more"
 
