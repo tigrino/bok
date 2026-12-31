@@ -25,9 +25,9 @@ const (
 
 	// roundPause is the shortest time between two rounds.
 	roundPause = 30 * time.Second
-	// earlyPause applies instead as long as the phone reaches no lighthouse. A phone that starts
-	// without a network would otherwise have no names for half a minute after it is there. It has to
-	// be longer than silentEnd, so that the round before has ended.
+	// earlyPause applies instead as long as no request gets as far as a lighthouse. A phone that
+	// starts without a network would otherwise have no names for half a minute after it is there. It
+	// has to be longer than silentEnd, so that the round before has ended.
 	earlyPause = 8 * time.Second
 	// After a round with much data, the pause is roundPause for each pauseBytes, at most longPause.
 	// Otherwise a lighthouse could keep a phone busy with a different list in every round.
@@ -40,7 +40,15 @@ const (
 
 	attemptEnd = 120 * time.Second
 	silentEnd  = 7 * time.Second // without an accepted reply
+	// lateEnd is how late an attempt may be ended. If it is later, the phone has slept, and nothing
+	// follows from the silence.
+	lateEnd = 2 * time.Second
 )
+
+// ownPauses are the times between the beginnings of rounds without a cause, the last one again and
+// again. They end with the first accepted reply. Without them, a phone without lookups that starts
+// before it has a network would never get a list.
+var ownPauses = []time.Duration{earlyPause, 30 * time.Second, 2 * time.Minute, 10 * time.Minute}
 
 // repeats are the times at which a request without an accepted reply is sent again.
 var repeats = []time.Duration{time.Second, 3 * time.Second}
@@ -87,14 +95,14 @@ type nameFetcher struct {
 
 	building sync.Mutex // taken before mu, so that an older table never replaces a newer one
 
-	mu         sync.Mutex // protects everything below, except for attempt.fetch and its times
+	mu         sync.Mutex // protects everything below
 	lists      names.Lists
 	asked      []*attempt // in the order of lighthouse.hosts
 	enabled    bool
 	ended      bool // no more rounds
-	rounds     int
 	roundBegan time.Duration
-	reached    bool // there was a tunnel to a lighthouse when the last round ended
+	ownRounds  int  // how many of ownPauses are over, -1 for one round more with the first of them
+	reached    bool // a request of the last round was sent through a tunnel
 	received   int  // bytes in the replies of the last round
 	hasReply   bool
 	lastReply  time.Duration
@@ -106,12 +114,18 @@ type attempt struct {
 	addr     netip.Addr
 	state    FetchState
 	answered bool // has sent an accepted reply since the start
+	old      bool // was silent although it got a request, so it has version 1.0.0 and does not count
 
-	// These belong to the goroutine. fetch is nil if the attempt has not sent anything yet.
-	fetch *names.Fetch
-	began time.Duration
-	since time.Duration // of the present request
-	sent  int           // how often the present request was sent
+	fetch   *names.Fetch // nil if the attempt has not sent anything yet. Only the goroutine uses it
+	began   time.Duration
+	since   time.Duration // of the present request
+	sent    int           // how often the present request was sent
+	through bool          // a request was sent while there was a tunnel
+}
+
+// isOver reports whether the time of an attempt is over.
+func (a *attempt) isOver(now time.Duration) bool {
+	return a.fetch != nil && (now-a.began >= attemptEnd || now-a.since >= silentEnd)
 }
 
 type reply struct {
@@ -120,6 +134,7 @@ type reply struct {
 }
 
 type request struct {
+	attempt *attempt
 	to      netip.Addr
 	message []byte
 }
@@ -171,7 +186,8 @@ func (f *nameFetcher) configure(asked []netip.Addr) {
 	}
 	f.asked = attempts
 	maps.DeleteFunc(f.lists, func(addr netip.Addr, _ *names.List) bool { return !slices.Contains(asked, addr) })
-	begins := enabled && !f.enabled
+	// Also if there is a lighthouse that was never asked.
+	begins := enabled && slices.ContainsFunc(f.asked, func(a *attempt) bool { return a.state == FetchNone })
 	f.enabled = enabled
 	f.mu.Unlock()
 
@@ -179,6 +195,7 @@ func (f *nameFetcher) configure(asked []netip.Addr) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if begins {
+		f.ownRounds = 0
 		f.beginRound()
 	}
 	f.release() // the table is new
@@ -216,18 +233,52 @@ func (f *nameFetcher) lighthouses() []Lighthouse {
 
 // beginRound asks every lighthouse that is not being asked yet. It needs mu.
 func (f *nameFetcher) beginRound() {
-	f.rounds++
 	f.roundBegan = f.uptime()
 	f.reached, f.received = false, 0
 	for _, a := range f.asked {
-		if a.state != FetchAsking {
-			a.state, a.fetch = FetchAsking, nil
+		// If the phone has slept, the time of an attempt can be over without anybody having noticed.
+		if a.state != FetchAsking || a.isOver(f.roundBegan) {
+			a.state, a.fetch, a.through = FetchAsking, nil, false
 		}
 	}
+	f.wake()
+}
+
+func (f *nameFetcher) wake() {
 	select {
 	case f.kick <- struct{}{}:
 	default:
 	}
+}
+
+// ownRound returns when a round begins without a cause. ok is false if there will be none: after the
+// first accepted reply, or if all lighthouses have version 1.0.0. It needs mu.
+func (f *nameFetcher) ownRound() (at time.Duration, ok bool) {
+	if !f.enabled || f.hasReply || !slices.ContainsFunc(f.asked, func(a *attempt) bool { return !a.old }) {
+		return 0, false
+	}
+	pause := ownPauses[min(max(f.ownRounds, 0), len(ownPauses)-1)]
+	return f.roundBegan + max(pause, f.pause()), true
+}
+
+// rebind is called when the network of the phone has changed.
+func (f *nameFetcher) rebind() {
+	if !f.startOver() {
+		f.refresh(false)
+	}
+}
+
+// startOver begins a round as soon as the pause allows it, and then with all of ownPauses again. It
+// returns false if no round without a cause would follow.
+func (f *nameFetcher) startOver() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.ownRound(); !ok {
+		return false
+	}
+	f.ownRounds = -1
+	f.wake()
+	return true
 }
 
 // refresh begins a round if it is time for one. missing is true if a name was asked for that is
@@ -252,8 +303,9 @@ func (f *nameFetcher) refresh(missing bool) <-chan struct{} {
 	return f.waiters
 }
 
-// pause returns the shortest time between the last round and the next one. A lighthouse with a tunnel
-// that does not answer has version 1.0.0, and there is no use in asking it more often. It needs mu.
+// pause returns the shortest time between the last round and the next one. A lighthouse that has got a
+// request and does not answer has version 1.0.0, and there is no use in asking it more often. It needs
+// mu.
 func (f *nameFetcher) pause() time.Duration {
 	if !f.hasReply && !f.reached {
 		return earlyPause
@@ -262,12 +314,9 @@ func (f *nameFetcher) pause() time.Duration {
 	return min(time.Duration(max(parts, 1))*roundPause, longPause)
 }
 
-// isWorthWaiting reports whether a lighthouse is being asked that counts: any in the first round,
-// later only those that have answered before. It needs mu.
+// isWorthWaiting reports whether a lighthouse is being asked that can answer. It needs mu.
 func (f *nameFetcher) isWorthWaiting() bool {
-	return slices.ContainsFunc(f.asked, func(a *attempt) bool {
-		return a.state == FetchAsking && (f.rounds == 1 || a.answered)
-	})
+	return slices.ContainsFunc(f.asked, func(a *attempt) bool { return a.state == FetchAsking && !a.old })
 }
 
 // release lets everybody look again who waits. It needs mu.
@@ -309,12 +358,15 @@ func (f *nameFetcher) run(ctx context.Context) {
 	timer := time.NewTimer(time.Hour)
 	defer timer.Stop()
 	for ctx.Err() == nil {
-		requests, ended, next := f.due()
-		f.noteTunnels(ended)
+		requests, next := f.due()
 		for _, r := range requests {
+			// This takes a lock of Nebula, so it happens without mu.
+			if f.hasTunnel(r.to) {
+				f.noteTunnel(r.attempt)
+			}
 			f.send(r.to, r.message)
 		}
-		// Without an attempt in progress there is no timer.
+		// Without an attempt in progress, there is only a timer for the next round without a cause.
 		timer.Stop()
 		if next > 0 {
 			timer.Reset(next)
@@ -336,30 +388,34 @@ func (f *nameFetcher) end() {
 	f.release()
 }
 
-// noteTunnels looks for tunnels to the lighthouses of a round that has ended. This takes a lock of
-// Nebula, so it happens without mu.
-func (f *nameFetcher) noteTunnels(asked []netip.Addr) {
-	if !slices.ContainsFunc(asked, f.hasTunnel) {
-		return
-	}
+func (f *nameFetcher) noteTunnel(a *attempt) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.reached = true
+	a.through, f.reached = true, true
 }
 
-// due ends the attempts whose time is over and returns the requests that have to be sent now. If
-// this ends the round, ended are its lighthouses. next is the time until the next call, 0 if nothing
-// is in progress.
-func (f *nameFetcher) due() (requests []request, ended []netip.Addr, next time.Duration) {
+// due ends the attempts whose time is over, begins a round if it is time for one without a cause, and
+// returns the requests that have to be sent now. next is the time until the next call, 0 if there is
+// nothing to do.
+func (f *nameFetcher) due() (requests []request, next time.Duration) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	now := f.uptime()
+	for _, a := range f.asked {
+		if a.state == FetchAsking && a.isOver(now) {
+			f.giveUp(a, now)
+		}
+	}
+	if begin, ok := f.ownRound(); ok && now >= begin {
+		f.ownRounds++
+		f.beginRound()
+	}
+
 	at := func(t time.Duration) {
 		if d := max(t-now, time.Millisecond); next == 0 || d < next {
 			next = d
 		}
 	}
-	ends := false
 	for _, a := range f.asked {
 		if a.state != FetchAsking {
 			continue
@@ -368,36 +424,36 @@ func (f *nameFetcher) due() (requests []request, ended []netip.Addr, next time.D
 			a.fetch = names.NewFetch(f.lists[a.addr], f.requestLen(), f.random)
 			a.began, a.since, a.sent = now, now, 0
 		}
-		switch {
-		case now-a.began >= attemptEnd:
-			f.finish(a, FetchFailed)
-			ends = true
-			continue
-		case now-a.since >= silentEnd:
-			f.finish(a, FetchSilent)
-			ends = true
-			continue
-		}
 		at(min(a.began+attemptEnd, a.since+silentEnd))
 		if a.sent == 0 || a.sent <= len(repeats) && now-a.since >= repeats[a.sent-1] {
 			a.sent++
-			requests = append(requests, request{a.addr, a.fetch.Request()})
+			requests = append(requests, request{a, a.addr, a.fetch.Request()})
 		}
 		if a.sent <= len(repeats) {
 			at(a.since + repeats[a.sent-1])
 		}
 	}
-	if ends { // without an accepted reply, all of them end at the same time
-		for _, a := range f.asked {
-			ended = append(ended, a.addr)
-		}
+	if begin, ok := f.ownRound(); ok {
+		at(begin)
 	}
 	if now-f.roundBegan >= roundWait || !f.isWorthWaiting() {
 		f.release()
 	} else {
 		at(f.roundBegan + roundWait) // also if nobody waits yet
 	}
-	return requests, ended, next
+	return requests, next
+}
+
+// giveUp ends an attempt whose time is over. It needs mu.
+func (f *nameFetcher) giveUp(a *attempt, now time.Duration) {
+	if now-a.since < silentEnd {
+		f.finish(a, FetchFailed)
+		return
+	}
+	if a.through && !a.answered && now-a.since < silentEnd+lateEnd {
+		a.old = true
+	}
+	f.finish(a, FetchSilent)
 }
 
 // finish ends an attempt. It needs mu.
@@ -445,7 +501,7 @@ func (f *nameFetcher) record(a *attempt, state names.FetchState, size int) {
 		f.finish(a, FetchFailed)
 		f.reached = true
 	} else {
-		a.answered = true
+		a.answered, a.old = true, false
 		f.hasReply, f.lastReply = true, now
 	}
 	switch state {
@@ -535,6 +591,13 @@ func (n *Node) Refresh(missing bool) <-chan struct{} {
 		return nil
 	}
 	return n.fetcher.refresh(missing)
+}
+
+// Rebind tells a phone that the network has changed.
+func (n *Node) Rebind() {
+	if n.fetcher != nil {
+		n.fetcher.rebind()
+	}
 }
 
 // Lighthouses describes the last attempt to get the list of each lighthouse. changed is the number

@@ -420,7 +420,8 @@ together with the usual settings. All options are described in bok-config(5).
 
 **What to expect on the phone**
 
-- A new computer can be unknown for up to 40 seconds after it has contacted a lighthouse.
+- A new computer can be unknown for up to 50 seconds after it has contacted a lighthouse,
+  and for some minutes in a network with hundreds of nodes.
 - Chrome sends `nas.bok` in its address bar to the search engine. Type `nas.bok/` or
   `http://nas.bok`.
 - While the VPN is off, `nas.bok` goes to a foreign DNS server, which could answer with an address

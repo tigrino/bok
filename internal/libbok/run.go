@@ -182,7 +182,7 @@ func (l *Library) Rebind() {
 	if r := l.running(); r != nil {
 		// Nebula ignores the call if the node has begun to stop meanwhile.
 		r.control.RebindUDPServer()
-		r.node.Refresh(false)
+		r.node.Rebind()
 	}
 }
 

@@ -704,10 +704,11 @@ runs it in a process of its own. A build for Linux serves the tests.
   lighthouse there is a warning. Nebula's `dns` section is removed without one, because its
   content is handed to the app instead. This makes configurations usable that were written for
   computers.
-- **The tun descriptor** belongs to the library from the call of `bok_start` on. It is closed
-  exactly once, also if the start fails. Nebula closes it only if the start gets as far as the
-  device, so the library has to handle the earlier failures. It also makes the descriptor
-  non-blocking, because Nebula could not stop otherwise.
+- **The descriptors** of the tun device and, with `bok_start_names`, of the socket for lookups
+  belong to the library from this call on. Each is closed exactly once, also if the start fails.
+  Nebula closes that of the tun device only if the start gets as far as the device, so the library
+  has to handle the earlier failures. It also makes this descriptor non-blocking, because Nebula
+  could not stop otherwise.
 - **The log** goes to a descriptor of the app. A slow, full or closed one must never block the
   node, so the library drops lines instead and counts them.
 - **Panics.** The library catches a panic in a call. A panic in one of Nebula's goroutines
@@ -1120,13 +1121,15 @@ library takes the packets to its port 53 out of the stream, so they never reach 
   of the buffer in Android's resolver. TCP to port 53 and everything to port 853 is refused at once.
 - **An unknown name in the zone** makes the library renew the list, at most every 30 seconds, or
   every 8 seconds as long as the phone reaches no lighthouse. The query waits for it at most 2
-  seconds, and after the first round not for lighthouses that have never answered. A host that is
-  new in the network can therefore be unknown for up to 40 seconds after it has contacted a
+  seconds, but not for lighthouses that have turned out to have version 1.0.0. A host that is
+  new in the network can therefore be unknown for up to 50 seconds after it has contacted a
   lighthouse.
-- **No timer runs** while nothing is looked up. The list is renewed at the start, and when it is
-  used and older than an hour.
-- **Without lookups** the list is still fetched, and the app can show it. The library does not
-  depend on the arrival of queries.
+- **Without lookups** the list is fetched, too, and the app can show it. If no lighthouse answers
+  after the start, the library asks again after 8 seconds, 30 seconds, 2 minutes and then every 10
+  minutes, and when the network changes. This ends with the first answer, or when all lighthouses
+  turn out to have version 1.0.0.
+- **After that, no timer runs** while nothing is looked up. The list is renewed when it is used and
+  older than an hour.
 
 **Alternatives for the other choices**
 

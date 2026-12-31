@@ -29,9 +29,10 @@ type phoneFixture struct {
 	set     *names.Settings
 	pool    *cert.CAPool
 	hosts   []netip.Addr
-	answers map[netip.Addr]func(message []byte) []byte
-	tunnels atomic.Pointer[netip.Addr] // the only lighthouse with a tunnel
+	answers map[netip.Addr]func(message []byte) []byte // while it runs, only with setAnswer
+	tunnels atomic.Pointer[netip.Addr]                 // the only lighthouse with a tunnel
 	start   time.Time
+	slept   atomic.Int64 // time during which the phone was asleep and its timers stood still
 	stop    context.CancelFunc
 
 	mu   sync.Mutex
@@ -51,7 +52,7 @@ func newPhoneFixture(t *testing.T, a *authority, stored names.Lists, hosts ...ne
 	}
 	f := newNameFetcher(slog.New(slog.NewTextHandler(&p.log, &slog.HandlerOptions{Level: slog.LevelDebug})), stored)
 	p.nameFetcher = f
-	f.uptime = func() time.Duration { return time.Since(p.start) + 1000*time.Hour } // the computer runs for a while
+	f.uptime = func() time.Duration { return time.Since(p.start) + time.Duration(p.slept.Load()) + 1000*time.Hour } // the computer runs for a while
 	f.random = rand.Reader
 	f.hasTunnel = func(addr netip.Addr) bool { a := p.tunnels.Load(); return a != nil && *a == addr }
 	f.settings = func() *names.Settings { return p.set }
@@ -67,8 +68,9 @@ func newPhoneFixture(t *testing.T, a *authority, stored names.Lists, hosts ...ne
 	f.send = func(to netip.Addr, message []byte) {
 		p.mu.Lock()
 		p.sent = append(p.sent, fmt.Sprintf("%s %v", to, time.Since(p.start).Truncate(time.Millisecond)))
+		answer := p.answers[to]
 		p.mu.Unlock()
-		if answer := p.answers[to]; answer != nil {
+		if answer != nil {
 			if r := answer(message); r != nil {
 				f.handle([]netip.Addr{to}, r)
 			}
@@ -83,6 +85,12 @@ func (p *phoneFixture) run() {
 	p.stop = cancel
 	go p.nameFetcher.run(ctx)
 	synctest.Wait()
+}
+
+func (p *phoneFixture) setAnswer(addr netip.Addr, answer func(message []byte) []byte) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.answers[addr] = answer
 }
 
 // sleep also waits until everything that happens at the end of this time is over.
@@ -166,6 +174,7 @@ func TestFetchFirstRound(t *testing.T) {
 		a := newAuthority(t)
 		p := newPhoneFixture(t, a, nil, one, two)
 		p.answers[one] = serve(listOf(t, a.member("nas.bok", "10.20.30.5", -1, 1)))
+		p.tunnels.Store(&two) // it has version 1.0.0
 		p.run()
 		defer p.stop()
 		p.wantAsked("start", "10.20.30.1 0s", "10.20.30.2 0s")
@@ -198,8 +207,8 @@ func TestFetchFirstRound(t *testing.T) {
 		}
 		p.sleep(24 * time.Hour)
 		p.wantAsked("later")
-		// A known name renews a list that is older than one hour. In later rounds, only the
-		// lighthouse that has answered before counts.
+		// A known name renews a list that is older than one hour. The silent lighthouse does not count
+		// any more.
 		c := p.refresh(false)
 		if d := p.wait(c); d != 0 {
 			t.Errorf("waited %v", d)
@@ -271,6 +280,7 @@ func TestFetchPause(t *testing.T) {
 				p.takeSent()
 				p.refresh(missing)
 				p.wantAsked(name + ", too early")
+				p.tunnels.Store(nil) // only the round before counts
 				p.sleep(time.Second)
 				p.refresh(missing)
 				want := 2
@@ -281,9 +291,7 @@ func TestFetchPause(t *testing.T) {
 					t.Errorf("%s, missing %v: %q", name, missing, sent)
 				}
 				if c.tunnel {
-					// Only the last round counts.
-					p.tunnels.Store(nil)
-					p.sleep(10 * time.Second)
+					p.sleep(8 * time.Second)
 					p.takeSent()
 					if p.refresh(missing); len(p.takeSent()) != 2 {
 						t.Errorf("%s, missing %v: the tunnel has ended", name, missing)
@@ -292,6 +300,228 @@ func TestFetchPause(t *testing.T) {
 			})
 		}
 	}
+}
+
+// begins returns when rounds have begun since the last call, by the first requests to a lighthouse.
+func (p *phoneFixture) begins(addr netip.Addr) (seconds []int) {
+	p.t.Helper()
+	last := -100 * time.Second
+	for _, text := range p.takeSent() {
+		to, at, _ := strings.Cut(text, " ")
+		d := must[time.Duration](p.t)(time.ParseDuration(at))
+		if to == addr.String() && d-last > 4*time.Second {
+			seconds = append(seconds, int(d/time.Second))
+			last = d
+		}
+	}
+	return seconds
+}
+
+func (p *phoneFixture) wantBegins(what string, addr netip.Addr, want ...int) {
+	p.t.Helper()
+	if got := p.begins(addr); !slices.Equal(got, want) {
+		p.t.Errorf("%s: rounds after %v seconds, want %v", what, got, want)
+	}
+}
+
+// TestFetchWithoutLookups: the phone starts without a network, and nobody looks up a name.
+func TestFetchWithoutLookups(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := newAuthority(t)
+		p := newPhoneFixture(t, a, nil, one)
+		list := serve(listOf(t, a.member("nas.bok", "10.20.30.5", -1, 1)))
+		p.answers[one] = func(message []byte) []byte {
+			if time.Since(p.start) < 25*time.Minute {
+				return nil
+			}
+			return list(message)
+		}
+		p.run()
+		defer p.stop()
+		p.sleep(25*time.Minute - time.Second)
+		p.wantBegins("without a network", one, 0, 8, 38, 158, 758, 1358)
+		p.sleep(20 * time.Minute)
+		p.wantBegins("after the first list", one, 1958)
+		if !p.knows("nas.bok") {
+			t.Error(p.states())
+		}
+	})
+}
+
+// TestFetchOldLighthouses: one of version 1.0.0 must not stop the search for a newer one, but if there
+// are no others, the rounds end.
+func TestFetchOldLighthouses(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := newAuthority(t)
+		p := newPhoneFixture(t, a, nil, one, two)
+		p.tunnels.Store(&one)
+		p.answers[two] = func(message []byte) []byte {
+			if time.Since(p.start) < 3*time.Minute {
+				return nil
+			}
+			return names.Answer(listOf(t, a.member("nas.bok", "10.20.30.5", -1, 1)), message)
+		}
+		p.run()
+		defer p.stop()
+		p.sleep(9 * time.Second)
+		if d := p.wait(p.refresh(true)); d != -1 {
+			t.Errorf("waited %v", d)
+		}
+		p.sleep(time.Hour)
+		p.wantBegins("one of each version", two, 0, 30, 60, 180)
+		if p.states() != "silent 0, current 1" {
+			t.Error(p.states())
+		}
+	})
+	synctest.Test(t, func(t *testing.T) {
+		p := newPhoneFixture(t, newAuthority(t), nil, one)
+		p.tunnels.Store(&one)
+		p.run()
+		defer p.stop()
+		if d := p.wait(p.refresh(true)); d != 2*time.Second {
+			t.Errorf("waited %v in the first round", d)
+		}
+		p.sleep(24 * time.Hour)
+		p.wantBegins("only 1.0.0", one, 0)
+		if p.refresh(true) != nil {
+			t.Error("waits for a lighthouse of version 1.0.0")
+		}
+		p.rebind()
+		if sent := p.takeSent(); len(sent) != 1 {
+			t.Errorf("%q", sent)
+		}
+		// It gets the new version.
+		p.setAnswer(one, serve(listOf(t)))
+		p.sleep(time.Minute)
+		p.refresh(true)
+		p.setAnswer(one, nil)
+		p.sleep(time.Minute)
+		if d := p.wait(p.refresh(true)); d != 2*time.Second || p.states() != "asking 0" {
+			t.Errorf("waited %v, %s", d, p.states())
+		}
+	})
+}
+
+// TestFetchLaterRounds: lookups also wait in later rounds, as long as an answer can be expected.
+func TestFetchLaterRounds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := newAuthority(t)
+		p := newPhoneFixture(t, a, nil, one)
+		p.run()
+		defer p.stop()
+		p.sleep(7900 * time.Millisecond)
+		if p.refresh(true) != nil {
+			t.Error("waits between two rounds")
+		}
+		p.setAnswer(one, func(message []byte) []byte {
+			message = slices.Clone(message)
+			time.AfterFunc(700*time.Millisecond, func() {
+				p.nameFetcher.handle([]netip.Addr{one}, names.Answer(listOf(t, a.member("nas.bok", "10.20.30.5", -1, 1)), message))
+			})
+			return nil
+		})
+		p.sleep(100 * time.Millisecond)
+		if d := p.wait(p.refresh(true)); d != 700*time.Millisecond || !p.knows("nas.bok") {
+			t.Errorf("waited %v", d)
+		}
+	})
+}
+
+// TestFetchSleep: the phone sleeps in the middle of an attempt. Its timers stand still then.
+func TestFetchSleep(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := newAuthority(t)
+		p := newPhoneFixture(t, a, nil, one)
+		p.tunnels.Store(&one)
+		p.run()
+		defer p.stop()
+		p.sleep(1500 * time.Millisecond)
+		p.slept.Store(int64(10 * time.Minute))
+		p.setAnswer(one, serve(listOf(t, a.member("nas.bok", "10.20.30.5", -1, 1))))
+		p.takeSent()
+		p.refresh(true)
+		if synctest.Wait(); !p.knows("nas.bok") {
+			t.Errorf("the first lookup after the sleep does not help: %s", p.states())
+		}
+	})
+	// If a timer is the first to notice it, nothing follows about the version of the lighthouse.
+	synctest.Test(t, func(t *testing.T) {
+		p := newPhoneFixture(t, newAuthority(t), nil, one)
+		p.tunnels.Store(&one)
+		p.run()
+		defer p.stop()
+		p.sleep(1500 * time.Millisecond)
+		p.slept.Store(int64(10 * time.Minute))
+		p.tunnels.Store(nil)
+		p.begins(one)
+		p.sleep(time.Minute)
+		p.wantBegins("after the sleep", one, 2, 32)
+	})
+}
+
+// TestFetchNewLighthouse: a reload with a lighthouse that was never asked begins a round.
+func TestFetchNewLighthouse(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := newAuthority(t)
+		p := newPhoneFixture(t, a, nil, one)
+		p.answers[one] = serve(listOf(t))
+		p.answers[two] = serve(listOf(t, a.member("nas.bok", "10.20.30.5", -1, 1)))
+		p.run()
+		defer p.stop()
+		p.sleep(time.Second)
+		p.takeSent()
+		p.configure([]netip.Addr{two})
+		p.wantAsked("new", "10.20.30.2 1s")
+		if !p.knows("nas.bok") {
+			t.Error(p.states())
+		}
+		p.configure([]netip.Addr{two})
+		p.wantAsked("the same")
+	})
+	// No rounds follow if the names are switched off before the first list.
+	synctest.Test(t, func(t *testing.T) {
+		p := newPhoneFixture(t, newAuthority(t), nil, one)
+		p.run()
+		defer p.stop()
+		p.sleep(10 * time.Second)
+		p.takeSent()
+		p.set = &names.Settings{Zone: "bok"}
+		p.configure(p.hosts)
+		p.sleep(time.Hour)
+		p.wantAsked("switched off")
+	})
+}
+
+// TestFetchRebind: the network changes while the phone has no list.
+func TestFetchRebind(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newPhoneFixture(t, newAuthority(t), nil, one)
+		p.run()
+		defer p.stop()
+		p.sleep(3 * time.Second)
+		p.rebind()
+		p.rebind()
+		p.sleep(97 * time.Second)
+		p.wantBegins("in the first pause", one, 0, 8, 16, 46)
+		p.rebind()
+		p.wantAsked("at once", "10.20.30.1 1m40s")
+		p.sleep(9 * time.Second)
+		p.wantBegins("then from the beginning", one, 101, 108) // the first one is a repetition
+	})
+	// With a list, it is renewed only if it is old.
+	synctest.Test(t, func(t *testing.T) {
+		p := newPhoneFixture(t, newAuthority(t), nil, one)
+		p.answers[one] = serve(listOf(t))
+		p.run()
+		defer p.stop()
+		p.sleep(time.Hour)
+		p.takeSent()
+		p.rebind()
+		p.wantAsked("not old")
+		p.sleep(time.Minute)
+		p.rebind()
+		p.wantAsked("old", "10.20.30.1 1h1m0s")
+	})
 }
 
 // TestFetchTwoAddresses: one lighthouse has two addresses in lighthouse.hosts, and Nebula names both
@@ -495,15 +725,12 @@ func TestFetchBadLighthouse(t *testing.T) {
 		if p.states() != "failed 1, silent 0" {
 			t.Error(p.states())
 		}
-		// Neither has ever sent something useful, so any use begins a round after the pause.
-		p.sleep(21 * time.Second)
+		// Neither has ever sent something useful, so the next round begins after the pause.
 		p.takeSent()
-		if p.refresh(false) != nil {
-			t.Error("waits for them")
-		}
-		if sent := p.takeSent(); len(sent) != 2 {
-			t.Errorf("%q", sent)
-		}
+		p.sleep(19 * time.Second)
+		p.wantAsked("in the pause")
+		p.sleep(time.Second)
+		p.wantAsked("after the pause", "10.20.30.1 30s", "10.20.30.2 30s")
 	})
 }
 

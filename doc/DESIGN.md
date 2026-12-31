@@ -2113,11 +2113,11 @@ made with `bok-cert keygen`.
 
 | Function | No node | Starting | Running | Stopping |
 |---|---|---|---|---|
-| `bok_start` | starts | error | error | error |
+| `bok_start`, `bok_start_names` | starts | error | error | error |
 | `bok_stop` | returns at once | the start is undone, returns afterwards | stops | waits for the end |
 | `bok_wait` | returns the last result at once | waits | waits | waits |
 | `bok_reload` | error | error | reloads | error |
-| `bok_rebind` | nothing | nothing | calls `RebindUDPServer` | nothing |
+| `bok_rebind` | nothing | nothing | calls `RebindUDPServer` and `Node.Rebind` (section 15.9) | nothing |
 | `bok_status` | `stopped` | `starting` | `running` | `stopping` |
 
 `bok_version`, `bok_check`, `bok_names` with arguments, `bok_generate_*`, `bok_enroll_*`,
@@ -3660,6 +3660,7 @@ func (n *Node) Names() *names.Table // nil unless Fetch is set and the names are
 func (n *Node) Lists() names.Lists
 func (n *Node) Refresh(missing bool) <-chan struct{}
 func (n *Node) Lighthouses() (all []Lighthouse, changed uint64) // address, state, certificates
+func (n *Node) Rebind()                           // the network has changed, section 15.9
 func (n *Node) Connected() func(names.Entry) bool // section 15.11
 func (n *Node) Finish()                           // section 15.8
 
@@ -4126,11 +4127,27 @@ and again the same after 1 and after 3 seconds without an accepted reply. After 
 attempt ends as `silent`. An accepted reply starts these times again for the next request. After 120
 seconds in total it ends as `failed`.
 
-**A round begins** at the start of the node, and on `Refresh` if the last one began at least 30
-seconds ago and the condition in the table is met. **8 seconds are enough** as long as no reply was
-accepted since the start and no asked lighthouse had a tunnel when the last attempt of the round
-ended. This is a phone without a network. A lighthouse that has a tunnel and is silent has version
-1.0.0. The tunnels are looked at once, by the goroutine of the fetching and without its lock.
+**A round begins** at the start of the node, by a reload if there is a lighthouse that was never
+asked or the names were switched on, without a cause as described below, and by these calls if the
+pause since the beginning of the last round is over:
+
+| Call | Condition |
+|---|---|
+| `Refresh(true)`, for every result with `Retry` | none |
+| `Refresh(false)`, for every other result that is not `Foreign`, and for `bok_rebind` once there are no more rounds without a cause | no reply yet, or the last accepted reply is older than 1 hour |
+
+**An old lighthouse** is one of version 1.0.0. The node takes a lighthouse for old if it was silent
+until the end of an attempt, a request of this attempt was sent while there was a tunnel to it, and
+it has sent no accepted reply since the start. An accepted reply, a new start and a reload in which
+the address was missing end this. If the end of an attempt is noticed more than 2 seconds late, the
+phone has slept, and nothing follows from the silence. The goroutine looks for the tunnel directly
+before it sends, without its lock.
+
+**The pause** is 30 seconds after an accepted reply since the start, and if a request of the last
+round was sent through a tunnel. Otherwise it is 8 seconds: no request has got as far as a
+lighthouse, for example on a phone without a network. Nebula gives up a handshake after 5.5 seconds
+and drops the request that waits for it, so a tunnel at the end of the round would prove nothing.
+The 8 seconds have to be more than the 7 seconds of an attempt.
 
 **Much data makes the pause longer:** 30 seconds for each 16 KiB in the replies of the last round,
 rounded up, at most 5 minutes. All bytes count, also if they gave no usable list. Otherwise a
@@ -4138,28 +4155,29 @@ hostile lighthouse could keep the phone busy with a different list, or a broken 
 and any website can cause rounds with names that do not exist. An unchanged list takes one reply, so
 30 seconds stay.
 
-| Call | Condition |
-|---|---|
-| `Refresh(true)`, for every result with `Retry` | none |
-| `Refresh(false)`, for every other result that is not `Foreign`, and for `bok_rebind` | no reply yet, or the last accepted reply is older than 1 hour |
+**Rounds without a cause.** As long as no reply was accepted since the start and there is a
+lighthouse that is not old, the next round begins by itself: 8 seconds, 30 seconds, 2 minutes and
+then every 10 minutes after the beginning of the one before, but not before the end of the pause. So
+a phone without lookups gets its list, too. `bok_rebind` begins a round as soon as the pause is
+over, and the times start again with 8 seconds.
 
-Times are measured with `CLOCK_BOOTTIME`, as in section 3.6. There is no timer without an attempt in
-progress. After rounds without a change, 30 seconds are enough: a round of about 2 KB in this time
-is less than Nebula's own message to each lighthouse every 10 seconds, and it only happens while
-somebody asks.
+Times are measured with `CLOCK_BOOTTIME`, as in section 3.6. A timer runs only during an attempt and
+before a round without a cause. It stands still while the phone sleeps, so a round also ends the
+attempts whose time is over. After rounds without a change, 30 seconds are enough: a round of about
+2 KB in this time is less than Nebula's own message to each lighthouse every 10 seconds, and it only
+happens while somebody asks.
 
 **Waiting.** `Refresh` returns nil if there is nothing to wait for. Otherwise the channel is closed
 at the first of these:
 
 - a new table was made
-- every lighthouse that counts has ended its attempt. In the first round of a node all of them
-  count, later only those that have sent an accepted reply since the start
+- every lighthouse that is not old has ended its attempt
 - 2 seconds have passed since the round *began*
 
-After the first two, a further call returns a new channel, if a lighthouse that counts is still
+After the first two, a further call returns a new channel, if a lighthouse that is not old is still
 being asked and the 2 seconds have not passed. So all queries together wait at most 2 seconds for
 one round, also if a program repeats them. In a network with lighthouses of 1.0.0 only, nobody waits
-after the first round.
+once they are recognised, normally after the first round.
 
 **Replies** are accepted only if `from` contains the address that was asked. The handler compares
 this with the attempts in progress first, so that other members cannot fill the channel. It then
@@ -4603,8 +4621,10 @@ In isolated networks, with real programs:
   a list, with silent lighthouses, and with names such as `x.BOK.`. `nas` with a certificate `nas`
   or `nas.bok`, and `desk.lab` with a certificate of this name, appear there at once, without a
   wait.
-- Times: with one silent lighthouse that never answered, an unknown name after the first round gets
-  its answer within 0.5 seconds. With one that has answered before, `x.bok` and its repetitions take
+- Rounds: no network at the start and no lookup, one old and one new lighthouse, only old ones,
+  sleep in the middle of an attempt, a new lighthouse in a reload, `bok_rebind` in the pause.
+- Times: with one silent lighthouse that is old, an unknown name after the first round gets its
+  answer within 0.5 seconds. With one that has answered before, `x.bok` and its repetitions take
   at most 2.5 seconds together, and `x` reaches the app without a wait. A new host is known at the
   latest 45 seconds after its tunnel to the lighthouse, if the round before brought at most 16 KiB.
   After a round with a new list, this is up to 75 seconds with 100 nodes, 135 with 350 and 255 with
@@ -4668,7 +4688,8 @@ port 853, all modes of Private DNS, change of the network below, Android 8 and 9
 | Time until the first list, 100 starts of the library with a real lighthouse | The tunnel is up after 0.3 to 1.2 s, median 0.7 to 1.0 s, because replies of the first second after the start are refused (section 3.6). The list follows at most 10 ms later, since Nebula has kept the request |
 | Cost of the wrapped device for ordinary packets | 3 ns for each packet from the phone and 2.5 ns for each one to it, without an allocation. At the 2.4 Gbit/s that the library reaches, one packet takes about 4300 ns |
 | Data of a first list, certificates of 177 bytes | 100 nodes: 17.7 KB, pause 1 minute. 350 nodes: 62 KB, 2 minutes. 700 nodes: 124 KB, 4 minutes. Longer certificates, for example with groups, make it more |
-| Lighthouse that starts 3 to 20 s after the phone, with a lookup every 0.3 s, 18 starts | The list is there as soon as the tunnel is, 4.0 to 21.0 s after the start of the phone. With 30 s between all rounds and a lighthouse after 10 s it took 30.8 s |
+| Time from the start of a lighthouse until the phone has its list, lookups every 0.2 s or more, 15 delays from 0.5 to 25 s after the start of the phone, each 3 times with and without pings to the lighthouse | At most 1.8 s with a delay up to 4.5 s, at most 3.0 s up to 9 s, at most 4.0 s after that. With 30 s between all rounds it took 21 s with a delay of 10 s |
+| The same without lookups | Delay of 3, 5.5, 10, 25 and 60 s: 1, 3, 2, 13 and 98 s, by the times of the rounds without a cause |
 
 Not tested: storage under systemd.
 
