@@ -1127,7 +1127,8 @@ library takes the packets to its port 53 out of the stream, so they never reach 
 - **Without lookups** the list is fetched, too, and the app can show it. If no lighthouse answers
   after the start, the library asks again after 8 seconds, 30 seconds, 2 minutes and then every 10
   minutes, and when the network changes. This ends with the first complete list. With lighthouses of
-  version 1.0.0 only, it goes on every 10 minutes, because a bad network can look the same.
+  version 1.0.0 only, it goes on every 10 minutes, because a bad network can look the same. If much
+  data never becomes a list, the phone asks less and less often, at the end every 6 hours.
 - **After that, no timer runs** while nothing is looked up. The list is renewed when it is used and
   older than an hour.
 
@@ -1177,8 +1178,14 @@ after the phone was blocked. A lighthouse with `enabled: false` hands out nothin
 - After a new list, a phone asks this lighthouse again later the longer the list is: after 1 minute
   with 100 nodes, 2.5 with 350, 4.5 with 700, at most 5. In a large network a new host can therefore
   appear later. Otherwise a hostile lighthouse could keep phones busy.
-- With the smallest `max_datagram` of 576, a list of 700 nodes only arrives if a round trip takes at
-  most about 250 ms.
+- Large networks on bad lines: a transfer that breaks off begins again from the start, and ends
+  after 120 seconds in any case. With much data and no list, the pauses also become longer. In a
+  simulation with 15 runs each, without lookups and `bok_rebind`, the list of 700 nodes took 6
+  minutes in the median and up to 3 hours if 10% of the packets are lost in each direction. With 20%
+  loss, or a round trip of 0.8 s, it did not arrive within 3 days. 350 nodes: up to 31 minutes with
+  10% loss, 1 minute with 0.8 s. Up to 60 nodes there is no problem, at most 1 minute with 20% loss.
+  With the smallest `max_datagram` of 576, 700 nodes only arrive if a round trip takes at most about
+  250 ms.
 - A reload changes neither the DNS servers nor the search domains of the phone, and names of the
   former zone fail until the next start. The app is told that a restart is necessary.
 - The DNS server of a website can answer with an address in the VPN, with Bok as without it.
@@ -1206,7 +1213,13 @@ nodes themselves can keep 1.0.0. For old phones, and for an app that calls the l
 nothing changes. Settings with the section `bok_names` work with 1.0.0, which ignores it.
 
 **Later.** Computers can use the same messages and rules. The messages carry a kind, so that the
-renewal of certificates (section 7.4) can use this way through the tunnel, too.
+renewal of certificates (section 7.4) can use this way through the tunnel, too. Not in 1.1.0, but
+possible without a change of the format:
+
+- 51 to 350 bytes for the first request without a list, as with one. This helps most in networks
+  whose lighthouses still have version 1.0.0
+- random times for the repetitions and the rounds
+- continuing a transfer that broke off instead of beginning again
 
 ## 8. Repository, build and packages
 
@@ -1517,9 +1530,11 @@ Taken on 2026-12-29, unless another date is given:
 Accepted for now:
 
 - sizes of tunnel data packets, and the total traffic volume
-- a phone that fetches a list of names: directly after its start, requests and replies of similar
-  size go back and forth in strict turns, about 14 pairs for 60 nodes and 155 for 700. If the list
-  has not changed, it is one short pair. The sizes themselves are random (DESIGN 15.7)
+- a phone with names can be told from one without. Directly after the handshake it sends one or two
+  datagrams more than the usual two, at each start. For a new list, 12 to 28 datagrams follow in
+  strict turns with 60 nodes, about 310 with 700. A lighthouse of version 1.0.0 gets requests
+  without an answer at fixed times: after 0, 1 and 3 seconds, again after 30, 31 and 33, and then
+  every 10 minutes. The sizes are random (DESIGN 15.7)
 - Nebula's fixed timers: disguised packets still leave at regular intervals
 - matching the two legs of a relay by size and timing
 - the growing intervals of handshake retries to a peer that does not answer

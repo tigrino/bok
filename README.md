@@ -388,6 +388,10 @@ reason:
 - *Two computers have the same name:* sign a new certificate with another name for one of them and
   install it. Only then block its old one. A computer whose certificate is blocked is cut off.
 
+**After a theft,** always block the old certificate, also if the computer has a new one and
+everything seems to work. Otherwise the name can lead to the thief once the new certificate has
+expired.
+
 `bok invite` and `bok enroll` warn before they sign a name that is taken, or an address that belongs
 to another computer. They compare with the certificates in the current directory and in `phones`, and
 on a lighthouse, as root, with its list.
