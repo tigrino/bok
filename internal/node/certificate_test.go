@@ -1,11 +1,13 @@
 package node
 
 import (
+	"bytes"
 	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
+	"encoding/pem"
 	"fmt"
 	"log/slog"
 	"math"
@@ -62,7 +64,7 @@ func newSigner(t *testing.T, curve cert.Curve, version cert.Version) *signer {
 }
 
 // node returns a certificate and its private key.
-func (s *signer) node(name string, groups []string) (cert.Certificate, []byte) {
+func (s *signer) node(name string, groups []string, unsafe ...netip.Prefix) (cert.Certificate, []byte) {
 	s.t.Helper()
 	curve := ecdh.X25519()
 	if s.curve == cert.Curve_P256 {
@@ -70,18 +72,19 @@ func (s *signer) node(name string, groups []string) (cert.Certificate, []byte) {
 	}
 	key := must[*ecdh.PrivateKey](s.t)(curve.GenerateKey(rand.Reader))
 	tbs := cert.TBSCertificate{
-		Version: s.version, Curve: s.curve, Name: name, Groups: groups, Networks: []netip.Prefix{netip.MustParsePrefix("10.20.30.5/24")},
+		Version: s.version, Curve: s.curve, Name: name, Groups: groups, UnsafeNetworks: unsafe, Networks: []netip.Prefix{netip.MustParsePrefix("10.20.30.5/24")},
 		PublicKey: key.PublicKey().Bytes(), NotBefore: s.ca.NotBefore(), NotAfter: s.ca.NotAfter(),
 	}
 	return must[cert.Certificate](s.t)(tbs.Sign(s.ca, s.curve, s.key)), key.Bytes()
 }
 
-// sized returns a certificate with Curve25519 whose datagram has this length.
-func (s *signer) sized(length int) cert.Certificate {
+// sized returns a certificate with Curve25519 whose datagram has this length. It has one group more
+// than those given.
+func (s *signer) sized(length int, groups ...string) cert.Certificate {
 	s.t.Helper()
 	fill := 500
 	for range 5 {
-		c, _ := s.node("nas.bok", []string{strings.Repeat("g", fill)})
+		c, _ := s.node("nas.bok", append([]string{strings.Repeat("g", fill)}, groups...))
 		n := must[int](s.t)(handshake.DatagramLen(c))
 		if n == length {
 			return c
@@ -170,25 +173,71 @@ func TestSizeWarning(t *testing.T) {
 	}
 }
 
+// TestSizeWarningText has a name and networks that need care.
+func TestSizeWarningText(t *testing.T) {
+	c, _ := newSigner(t, cert.Curve_CURVE25519, cert.Version2).node("nas-ä\n", manyGroups(95),
+		netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("198.51.100.0/24"), netip.MustParsePrefix("203.0.113.0/24"))
+	got := handshake.SizeWarning(c)
+	if want := `the certificate "nas-\u00e4\n" is large (groups: 95, networks: 4). `; !strings.HasPrefix(got, want) {
+		t.Error(got)
+	}
+}
+
+// withUnknownCurve changes the number of the curve P256 in the text of a certificate of version 2.
+func withUnknownCurve(t *testing.T, text string) string {
+	t.Helper()
+	block, _ := pem.Decode([]byte(text))
+	// The curve, and the beginning of the public key behind it.
+	before, after := []byte{0x81, 1, 1, 0x82, 65, 4}, []byte{0x81, 1, 9, 0x82, 65, 4}
+	if bytes.Count(block.Bytes, before) != 1 {
+		t.Fatal("the curve was not found")
+	}
+	block.Bytes = bytes.Replace(block.Bytes, before, after, 1)
+	text = string(pem.EncodeToMemory(block))
+	if c, _, err := cert.UnmarshalCertificateFromPEM([]byte(text)); err != nil || cert.CheckKnownCurve(c) == nil {
+		t.Fatalf("not a certificate with an unknown curve: %v", err)
+	}
+	return text
+}
+
+// fillerTo returns text of this length without a certificate that anybody knows. A single gap would
+// end the scanner of Nebula after 128 KiB.
+func fillerTo(length int) string {
+	const begin, end = "-----BEGIN NEBULA CERTIFICATE V9-----\n", "-----END NEBULA CERTIFICATE V9-----\n"
+	block := begin + strings.Repeat("AAAA\n", 10000) + end
+	text := strings.Repeat(block, length/len(block))
+	return text + strings.Repeat("\n", length-len(text))
+}
+
 func TestOwnCertificate(t *testing.T) {
 	one, two := newSigner(t, cert.Curve_CURVE25519, cert.Version1), newSigner(t, cert.Curve_CURVE25519, cert.Version2)
 	small, _ := two.node("nas.bok", nil)
 	large, larger := one.sized(1300), two.sized(1500)
 	first, second := sizeText(1, 1, 1300, oneText), sizeText(1, 1, 1500, twoText)
+	curve, _ := newSigner(t, cert.Curve_P256, cert.Version2).node("nas.bok", manyGroups(200))
+	otherCurve := withUnknownCurve(t, pemOf(t, curve))
+	alike := two.sized(1300, "phones") // as long as large, but with two groups
 	unknown := strings.ReplaceAll(pemOf(t, larger), "CERTIFICATE V2", "CERTIFICATE V9")
 	damaged := strings.Replace(pemOf(t, larger), "\n", "\nAAAA", 1)
 	for name, c := range map[string]struct{ text, want string }{
-		"small":                     {pemOf(t, small), ""},
-		"large":                     {pemOf(t, larger), second},
-		"both versions":             {pemOf(t, large, small), first},
-		"the largest one":           {pemOf(t, large, larger), second},
-		"the largest one is first":  {pemOf(t, larger, large), second},
-		"unknown version":           {unknown + pemOf(t, large), first},
-		"only an unknown version":   {unknown, ""},
-		"damaged":                   {damaged + pemOf(t, large), first},
-		"nothing":                   {"", ""},
-		"something else":            {"x\n", ""},
-		"behind a very long header": {strings.Repeat("#\n", maxCertificateFile/2) + pemOf(t, larger), ""},
+		"small":                    {pemOf(t, small), ""},
+		"large":                    {pemOf(t, larger), second},
+		"both versions":            {pemOf(t, large, small), first},
+		"the largest one":          {pemOf(t, large, larger), second},
+		"the largest one is first": {pemOf(t, larger, large), second},
+		"unknown version":          {unknown + pemOf(t, large), first},
+		"only an unknown version":  {unknown, ""},
+		"damaged":                  {damaged + pemOf(t, large), first},
+		"nothing":                  {"", ""},
+		"something else":           {"x\n", ""},
+		"unknown curve":            {otherCurve + pemOf(t, large), first},
+		"only an unknown curve":    {otherCurve, ""},
+		"equal, version 1 first":   {pemOf(t, large, alike), first},
+		"equal, version 2 first":   {pemOf(t, alike, large), sizeText(2, 1, 1300, oneText)},
+		"other text in front":      {"# nas\n" + pemOf(t, large), first},
+		"behind a long gap":        {pemOf(t, large) + strings.Repeat("\n", 128<<10) + pemOf(t, larger), first}, // Nebula stops there
+		"ends at 1 MiB":            {pemOf(t, small) + fillerTo(1<<20-len(pemOf(t, small, large))) + pemOf(t, large), first},
+		"ends behind 1 MiB":        {pemOf(t, small) + fillerTo(1<<20+10-len(pemOf(t, small, large))) + pemOf(t, large), ""},
 	} {
 		check := func(where, value string) {
 			t.Helper()
@@ -204,7 +253,7 @@ func TestOwnCertificate(t *testing.T) {
 			t.Fatal(err)
 		}
 		check("file", path)
-		if strings.Contains(c.text, "-----BEGIN") && len(c.text) < maxCertificateFile {
+		if strings.Contains(c.text, "-----BEGIN") && len(c.text) <= maxCertificateFile {
 			check("text", c.text)
 		}
 	}

@@ -58,20 +58,77 @@ func TestFailedWrite(t *testing.T) {
 	}
 }
 
-// TestCertificateInPipe: whoever opened the pipe would take its content away from Nebula.
+// TestCertificateInPipe: opening the pipe and closing it again would end the program that writes the
+// certificate for Nebula into it.
 func TestCertificateInPipe(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "node.crt")
 	makePipe(t, path)
 	c := config.NewC(slog.New(slog.DiscardHandler))
 	c.Settings = map[string]any{"pki": map[string]any{"cert": path}}
-	done := make(chan string)
-	go func() { done <- sizeWarning(c) }()
-	select {
-	case got := <-done:
-		if got != "" {
-			t.Error(got)
+	opened := make(chan struct{})
+	go func() { // waits until somebody opens the other end
+		defer close(opened)
+		if f, err := os.OpenFile(path, os.O_WRONLY, 0); err == nil {
+			f.Close()
 		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the check waits for a pipe")
+	}()
+	time.Sleep(200 * time.Millisecond)
+	if got := sizeWarning(c); got != "" {
+		t.Error(got)
 	}
+	select {
+	case <-opened:
+		t.Error("the check opened the pipe")
+	case <-time.After(200 * time.Millisecond):
+		f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-opened
+		f.Close()
+	}
+}
+
+// TestCertificateExchanged: a pipe that takes the place of the file between looking and opening does
+// not stop the check.
+func TestCertificateExchanged(t *testing.T) {
+	directory := t.TempDir()
+	path, pipe, file := filepath.Join(directory, "node.crt"), filepath.Join(directory, "pipe"), filepath.Join(directory, "file")
+	makePipe(t, pipe)
+	for _, name := range []string{path, file} {
+		if err := os.WriteFile(name, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := config.NewC(slog.New(slog.DiscardHandler))
+	c.Settings = map[string]any{"pki": map[string]any{"cert": path}}
+	end, exchanged, checked := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(exchanged)
+		for {
+			select {
+			case <-end:
+				return
+			default:
+			}
+			for _, name := range []string{pipe, file} {
+				next := name + ".next"
+				os.Link(name, next)
+				os.Rename(next, path)
+			}
+		}
+	}()
+	go func() {
+		defer close(checked)
+		for start := time.Now(); time.Since(start) < time.Second; {
+			sizeWarning(c)
+		}
+	}()
+	select {
+	case <-checked:
+	case <-time.After(20 * time.Second):
+		t.Error("the check waits for a pipe")
+	}
+	close(end)
+	<-exchanged
 }

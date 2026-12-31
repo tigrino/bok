@@ -48,12 +48,18 @@ func ownCertificates(c *config.C) []byte {
 	if info, err := os.Stat(value); err != nil || !info.Mode().IsRegular() {
 		return nil
 	}
-	f, err := os.Open(value)
+	f, err := os.OpenFile(value, os.O_RDONLY|openAtOnce, 0)
 	if err != nil {
 		return nil
 	}
 	defer f.Close()
-	text, err := io.ReadAll(io.LimitReader(f, maxCertificateFile))
+	// Somebody can have put a pipe in its place since then.
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+		return nil
+	}
+	// A section, because reading must not move the position of a file that Nebula shares, such as
+	// /dev/stdin on some systems.
+	text, err := io.ReadAll(io.NewSectionReader(f, 0, maxCertificateFile))
 	if err != nil {
 		return nil
 	}
