@@ -5440,9 +5440,9 @@ type Update struct {
 func ReadUpdate(data []byte) (*Update, error)   // step 1 of section 17.3
 func (u *Update) Verify(cas *cert.CAPool) error // steps 4 and 5
 // Open decrypts and checks the content. present is the certificate in use.
-func (u *Update) Open(nodeKey string, present cert.Certificate) (*Opened, error) // steps 6 to 9
+func (u *Update) Open(nodeKey string, present cert.Certificate) (*Opened, error) // steps 7 to 10
 
-// SealUpdate makes steps 7 to 9 with the plaintext before the encryption, and steps 1, 4 and 5 with
+// SealUpdate makes steps 8 to 10 with the plaintext before the encryption, and steps 1, 4 and 5 with
 // the result. It cannot decrypt it.
 func SealUpdate(p *Reply, present cert.Certificate, caKey ed25519.PrivateKey) ([]byte, error)
 ```
@@ -5504,11 +5504,12 @@ the CA key gets beyond step 5.
 | 3 | the time of creation is greater than `seen` (section 17.9), and not before the `NotBefore` of the certificate in use | none, nothing happens |
 | 4 | the signer is one of the CAs in `pki.ca` of the settings in use. An expired one counts, as in section 13.5 | `other_ca` |
 | 5 | the signature | `damaged` |
-| 6 | decryption | `content` |
-| 7 | plaintext: steps 6 and 8 of section 13.5. Node key and time are those of the header, the issuer of the certificate is the signer | `content` |
-| 8 | the certificate is not a CA, `VerifyCertificate` accepts it with the CAs of the package at its own `NotBefore`, and it has the own public node key | `certificate` |
-| 9 | name, networks and unsafe networks are those of the certificate in use. The order of the networks does not count | `certificate` |
-| 10 | the settings have no section `logging`, and `Library.Check` accepts settings, network keys and certificates, with the private node key. This includes the present validity and the block list | `settings`, or `certificate` for the codes `cert`, `cert_expired` and `cert_not_yet_valid` |
+| 6 | the time of creation is at most one day ahead of the own clock | `future` |
+| 7 | decryption | `content` |
+| 8 | plaintext: steps 6 and 8 of section 13.5. Node key and time are those of the header, the issuer of the certificate is the signer | `content` |
+| 9 | the certificate is not a CA, `VerifyCertificate` accepts it with the CAs of the package at its own `NotBefore`, and it has the own public node key | `certificate` |
+| 10 | name, networks and unsafe networks are those of the certificate in use. The order of the networks does not count | `certificate` |
+| 11 | the settings have no section `logging`, and `Library.Check` accepts settings, network keys and certificates, with the private node key. This includes the present validity and the block list | `settings`, or `certificate` for the codes `cert`, `cert_expired` and `cert_not_yet_valid` |
 
 - **Groups may differ,** in both directions. This is how a change of groups reaches a phone. The
   certificate may also be the one in use, and the package can bring other CAs, as a reply can.
@@ -5518,8 +5519,11 @@ the CA key gets beyond step 5.
 - **`NotBefore` in step 3** protects a phone that does not know the last time, after an import from
   files for example. A package is never older than the certificate in it, so one from before the
   certificate in use is certainly an old one.
-- The time of creation is not compared with the clock. Step 10 uses the clock for the validity, as
-  every start does.
+- **Step 6** makes a mistake of the signing computer harmless. A package made with a clock that is
+  far ahead would otherwise use up all times until then, and the phone would need an invitation. The
+  clock of the phone is good enough for this: with an error of more than two minutes it has no
+  connection anyway. It takes the package when the time has come, or a corrected one before. There
+  is no limit in the other direction, because a phone can have been off for months.
 - **`logging` is refused** and not ignored, because the settings go to the app as unchanged text
   (section 12.6). `bok update` refuses it already. A thief of the CA key could otherwise bring the
   addresses of all peers into the log of the app.
@@ -5534,7 +5538,7 @@ should not be used outside of Noise, and that doing it anyway "would require ext
 analysis". This is ours.
 
 - **HPKE does not help against Noise.** A phone decrypts only packages with a valid signature (step
-  5 before step 6). So nobody except the owner of the CA key gets an answer from HPKE about a value
+  5 before step 7). So nobody except the owner of the CA key gets an answer from HPKE about a value
   of his choice.
 - **Noise does not help against HPKE.** An attacker with a recorded package could send its
   encapsulated key as his ephemeral key in a handshake, and hope to learn or to test the result of
@@ -5638,8 +5642,7 @@ Curve25519, name, networks and unsafe networks. A file with one certificate, fro
    `NotBefore` of the present certificate, but at least one second more than that of the last
    package. The last one is the greater of two: the time in the state, and that in the header of the
    file in `-out`, if its signature is valid for a CA of `-ca-crt` and it names the key of this
-   node. **More than one day after the clock is an error.** Otherwise a foreign file or a wrong
-   clock could use up all times, and the updates of this phone would end for good.
+   node. **More than one day after the clock is an error,** because phones refuse such a package.
 8. Open the CA key. Sign the certificate if necessary: version and `NotBefore` as in section 13.7.
    Its end is that of `-duration`, but **always at most that of the CA, also with an explicit
    value.** Unlike in section 13.7 this is no error, because a timer passes the same value in the
@@ -5704,9 +5707,8 @@ fingerprint follows for each certificate that has left the record. With exit cod
 | `the package is too large` | 1 |
 | those of section 13.7 for files, CA, template and certificate | 1 |
 
-After the error about a package in the future: if no phone has taken it, delete package and state. A
-phone that has taken it needs an invitation, or patience until this time has come. This also applies
-to a time of 2^32 and above, which does not fit into the header.
+After the error about a package in the future, set the clock right and delete package and state. No
+phone has taken it (section 17.3).
 
 ### 17.6 Settings
 
@@ -5848,18 +5850,21 @@ offset  size  content
 | 18 | `content` | library | |
 | 19 | `certificate` | library | |
 | 20 | `settings` | library | |
+| 21 | `future` | library | |
 
 A lighthouse shows an unknown number as `code N`.
 
 **Which problem a question names.** There is room for one:
 
-1. To a lighthouse whose last package failed in steps 1 to 5: `other_ca` or `damaged`, with a time
-   of 0. **Nobody else hears of it, and this time is never used for anything.** It is not signed. A
-   hacked lighthouse could otherwise pretend a package from the far future, and the phone would tell
-   all others that it needs nothing more.
-2. Otherwise `off`, with a time of 0.
-3. Otherwise the problem with the greater time: the one of the app, or the last one of steps 6 to
-   10.
+1. To a lighthouse whose last package failed in step 6: `future` with the time of this package. It
+   ends when this lighthouse offers another one.
+2. To one whose last package failed in steps 1 to 5: `other_ca` or `damaged`, with a time of 0.
+   **Nobody else hears of it, and this time is never used for anything.** It is not signed. A hacked
+   lighthouse could otherwise pretend a package from the far future, and the phone would tell all
+   others that it needs nothing more.
+3. Otherwise `off`, with a time of 0.
+4. Otherwise the problem with the greater time: the one of the app, or the last one of steps 7 to
+   11.
 
 A problem ends when `used` has reached its time.
 
@@ -5919,14 +5924,15 @@ a lighthouse was reached, and the administrator that this phone takes no updates
 | *new* was given up, `unreached` or `activation` | time of *old* | time of *new* |
 | `declined` | unchanged | time of the package |
 | `asking`, `storage` | unchanged | unchanged, so it is fetched again after the next start |
-| refused in steps 1 to 5 | unchanged | unchanged |
-| refused in steps 6 to 10 | unchanged | unchanged |
+| refused in steps 1 to 6 | unchanged | unchanged |
+| refused in steps 7 to 11 | unchanged | unchanged |
 
-**Within one run** the library also remembers the greatest time of a package that has passed step 5,
+**Within one run** the library also remembers the greatest time of a package that has passed step 6,
 whether it was given to the app or refused later. It uses the greatest of this one and the `seen` of
-the app. So nothing is fetched twice in one run, and only a CA can raise this value. After a new
-start a refused package is fetched and checked once more, for example when the clock of the phone is
-right again.
+the app. So nothing is fetched twice in one run, and only a CA can raise this value. The exception
+is a package that failed in step 6: it is fetched and checked again with each question, until its
+time has come or the file is corrected. After a new start a refused package is fetched and checked
+once more, for example when the clock of the phone is right again.
 
 **The choice of the user** for each network is a matter of the app:
 
@@ -5941,7 +5947,8 @@ joining says so. That is a proposal. The owner decides.
 
 **A question is always needed** if `bok_check` of the new settings differs from what the user has
 confirmed in: routes, `dns`, the zone, the search domains, or "all traffic". Addresses cannot differ
-(step 9). Everything else is taken over silently, also groups, firewall, block list and fixed names.
+(step 10). Everything else is taken over silently, also groups, firewall, block list and fixed
+names.
 
 **A notice afterwards,** without a question, if `changed` in the event names something: "The
 administrator has changed the lighthouses", or "... the authority of this network". It is a chance
@@ -6138,6 +6145,9 @@ Without a network:
   as in section 15.14. Numbers as `uint32`, also with 32 bits.
 - **A lighthouse with a time of 0xFFFFFFFF and a wrong signature:** the others still deliver, and
   nobody hears of this time.
+- A package 23 and 25 hours ahead of the clock of the phone. The second is refused with `future` and
+  only this lighthouse hears of it, another one still delivers, a corrected package is taken at
+  once, and the refused one when its time has come, also without a new start.
 - Asking: times with a clock of the test, sleep, `bok_rebind`, silent lighthouses. Each row of the
   table of `used` and `seen`, also after a new start.
 - `bok_update_wait` with the end of the node, several threads and a new start, with the race

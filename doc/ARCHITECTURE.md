@@ -1314,6 +1314,7 @@ The function is off by default at both ends.
 | Package changed or invented | Signature with the key of a CA that the phone has. It covers the encrypted content, so a phone parses nothing that this CA has not signed |
 | Older package that is still validly signed | The time of creation is under the signature. A phone takes only a greater one than that of its settings, which can also come from a reply or an invitation |
 | Hacked lighthouse that pretends a package from the far future, so that the phone ignores all others | Times count only after the signature was checked |
+| Package that the signing computer has made with a clock far ahead | A phone refuses it if it is more than one day ahead of its own clock, and takes a corrected one |
 | Package for another phone | It names the node key, and only this one can decrypt it |
 | Signature of a package used for a reply, an invitation or a certificate, or the reverse | A context text of its own |
 | One lighthouse that hands out nothing, or something old | The phone asks all of its lighthouses |
