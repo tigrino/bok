@@ -4181,10 +4181,12 @@ count, also if they gave no usable list. Otherwise a hostile lighthouse could ke
 with a different list, or a broken one, in every round, and any website can cause rounds with names
 that do not exist. An unchanged list takes one reply, so 30 seconds stay.
 
-If an attempt with more than 16 KiB gives no list, this pause doubles with each further one, up to 6
-hours. Otherwise a phone that nobody uses would fetch data every 10 minutes from a lighthouse that
-never sends a complete list, or on a line that is too slow for the list. A complete or unchanged
-list, `bok_rebind` and a new start end this.
+If an attempt with more than 16 KiB gives no list, this pause doubles with each further one, up to 1
+hour. Otherwise a phone that nobody uses would fetch data every 10 minutes from a lighthouse that
+never sends a complete list, or on a line that is too slow for the list. A hostile lighthouse can
+make an idle phone transfer 11 MiB in each direction in a day (simulated), without the doubling 62
+MiB. The limit is not higher because an honest lighthouse in a large network on a bad line looks the
+same. A complete or unchanged list, `bok_rebind` and a new start end the doubling.
 
 **Rounds without a cause** make sure that a phone without lookups gets its list, too. They begin
 

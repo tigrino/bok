@@ -1128,7 +1128,7 @@ library takes the packets to its port 53 out of the stream, so they never reach 
   after the start, the library asks again after 8 seconds, 30 seconds, 2 minutes and then every 10
   minutes, and when the network changes. This ends with the first complete list. With lighthouses of
   version 1.0.0 only, it goes on every 10 minutes, because a bad network can look the same. If much
-  data never becomes a list, the phone asks less and less often, at the end every 6 hours.
+  data never becomes a list, the phone asks less and less often, at the end once an hour.
 - **After that, no timer runs** while nothing is looked up. The list is renewed when it is used and
   older than an hour.
 
@@ -1180,12 +1180,12 @@ after the phone was blocked. A lighthouse with `enabled: false` hands out nothin
   appear later. Otherwise a hostile lighthouse could keep phones busy.
 - Large networks on bad lines: a transfer that breaks off begins again from the start, and ends
   after 120 seconds in any case. With much data and no list, the pauses also become longer. In a
-  simulation with 15 runs each, without lookups and `bok_rebind`, the list of 700 nodes took 6
-  minutes in the median and up to 3 hours if 10% of the packets are lost in each direction. With 20%
-  loss, or a round trip of 0.8 s, it did not arrive within 3 days. 350 nodes: up to 31 minutes with
-  10% loss, 1 minute with 0.8 s. Up to 60 nodes there is no problem, at most 1 minute with 20% loss.
-  With the smallest `max_datagram` of 576, 700 nodes only arrive if a round trip takes at most about
-  250 ms.
+  simulation with 100 runs each, without lookups and `bok_rebind`, the list of 700 nodes took 4
+  minutes in the median and up to 3 hours if 10% of the packets are lost in each direction. Within 3
+  days it arrived in 28 runs with a round trip of 0.8 s, and in 3 runs with 20% loss. 350 nodes: 1
+  minute and up to 1 hour with 10% loss, 1 minute with 0.8 s. 60 nodes with 20% loss: less than 1
+  minute in the median, up to 33 minutes. With the smallest `max_datagram` of 576, 700 nodes only
+  arrive if a round trip takes at most about 250 ms.
 - A reload changes neither the DNS servers nor the search domains of the phone, and names of the
   former zone fail until the next start. The app is told that a restart is necessary.
 - The DNS server of a website can answer with an address in the VPN, with Bok as without it.

@@ -35,7 +35,7 @@ const (
 	longPause  = 5 * time.Minute
 	// uselessPause is the limit if much data never becomes a list. Without this, a phone that nobody
 	// uses could fetch a list every 10 minutes that never arrives.
-	uselessPause = 6 * time.Hour
+	uselessPause = time.Hour
 	// roundWait is how long a lookup waits at most, counted from the beginning of the round.
 	roundWait = 2 * time.Second
 	// listAge is how old the last list may be before the use of a name begins a round.

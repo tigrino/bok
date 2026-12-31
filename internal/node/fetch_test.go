@@ -510,7 +510,7 @@ func TestFetchUselessData(t *testing.T) {
 		// Two parts of 16 KiB: 1 minute, then twice as long each time.
 		p.sleep(24 * time.Hour)
 		want, at := []int{0}, 0
-		for i, pause := 0, 60; ; i, pause = i+1, min(2*pause, 6*3600) {
+		for i, pause := 0, 60; ; i, pause = i+1, min(2*pause, 3600) {
 			// The rounds without a cause are at least so far apart.
 			at += max(pause, []int{8, 30, 120, 600}[min(i, 3)])
 			if at >= 24*3600 {
