@@ -1258,7 +1258,7 @@ shorter. Now the program that signs warns, and so does the node itself.
 
 | Rejected | Reason |
 |---|---|
-| Limit on the number of groups | 230 short ones are harmless, 35 long ones are not |
+| Limit on the number of groups | 230 short ones are harmless, 40 with 20 characters are not |
 | Refusing large certificates | They work wherever fragments arrive |
 | Dividing handshakes in Bok | A new format on the wire, and old nodes could not connect |
 | Program of our own around `bok-cert` | It would have to understand all flags of `sign` to find the certificate, also on stdout, and there would be two programs |

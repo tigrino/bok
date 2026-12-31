@@ -1,7 +1,8 @@
 # Bok implementation design
 
-Author: Albert 'Tigr' Zenkoff Status: Reviewed, except for section 16, which is the design for
-version 1.2.0 Date: 2026-12-31
+Author: Albert 'Tigr' Zenkoff
+Status: Reviewed. Section 16 is the design for version 1.2.0
+Date: 2026-12-31
 
 This document fixes the implementation details that [ARCHITECTURE.md](ARCHITECTURE.md)
 leaves open. ARCHITECTURE.md is the source of truth for behaviour and reasons. "A 5.6"
@@ -1762,7 +1763,7 @@ Additions for the enrolment:
 | 7 | Nebula's tests with the hook | 6.2 |
 | 7 | `bok -test` prints the configuration | 5.3 |
 | 7 | `bok ctl`, control socket, reload of the default | 5.4, 5.5 |
-| 7 | `nebula-cert` unchanged | 6.2 |
+| 7 | `nebula-cert`, unchanged until 1.1.0, with a warning from 1.2.0 on | 6.2, 16.6 |
 | 7 | systemd notification | 5.8 |
 | 7 | `Shutdown` exposed only if present | 3.1 |
 | 8 | layout, toolchain, static binaries | 1.1, 6.2 |
@@ -4809,6 +4810,7 @@ func DisplayGroups(groups []string) (shown []string, cut bool)
 | In the certificate | Shown | `cut` |
 |---|---|---|
 | no groups | `[]` | false |
+| an empty group, which `bok-cert` does not sign, but other programs can | an empty text | false |
 | `phones`, `family` | `phones`, `family` | false |
 | 64 times `ä` | the same | false |
 | 65 times `ä` | 64 times `ä` | true |
@@ -4824,11 +4826,15 @@ func DisplayGroups(groups []string) (shown []string, cut bool)
   look the same after it, as after a cut.
 - **256 and not 100,** because the number that a network can use depends on the length of the names.
   With the shortest possible different names, 232 groups fit into packets of 1232 bytes (section
-  16.9). So nothing is ever left out in a network without the warning of section 16.4.
-- **The result is limited** without a limit of its own: a list has at most 128 KiB of certificates.
-  A character of a group becomes at most 6 bytes of JSON, for example `<`. All groups of a full list
-  then have at most about 713 KiB (calculated), with ordinary names about as much as the
-  certificates.
+  16.9). So no different groups are ever left out in a network without the warning of section 16.5.
+- **The size of the result has no limit of its own.** The list of one lighthouse has at most 128 KiB
+  of certificates. A character of a group becomes at most 6 bytes of JSON, for example `<`, so all
+  groups of a full list have at most about 713 KiB (calculated), with ordinary names about as much
+  as the certificates. A phone asks up to 16 lighthouses and shows each certificate once. If all of
+  them hand out full lists without a common certificate, `bok_names` returns the groups of 2 MiB of
+  certificates, in the worst case about 11 MiB (calculated). This needs about 500 certificates of 4 KB
+  that the own CA has signed, so nobody can cause it from outside, and an additional limit is not
+  worth the effort.
 - **For display only.** Firewall, signing and comparisons use the certificate itself. The result of
   this function must not get there.
 
@@ -4883,11 +4889,25 @@ Warning: no groups, although certificates in phones have some: "family", "phones
 ```
 
 - With `-cert`, the last sentence is `Sign a new certificate with -groups to set them.`
-- The groups are the different ones of all certificates from point 2, after `DisplayGroups`, in
-  quotes by `strconv.QuoteToASCII`, sorted by their bytes and separated by a comma and a space.
-  There are at most five. If there are more, ` and N more` follows, for example `"a", "b", "c", "d",
-  "e" and 3 more`.
-- It is the last warning, directly before the question. The line `Groups:` stays.
+- The groups are those of all certificates from point 2 after `DisplayGroups`. Equal texts then
+  appear once, also if the groups behind them differ. They are sorted by the bytes of these texts,
+  then put in quotes by `strconv.QuoteToASCII` and separated by a comma and a space. There are at
+  most five. If there are more, ` and N more` follows, for example `"a", "b", "c", "d", "e" and 3
+  more`.
+- The line `Groups:` stays.
+- **Order of all warnings,** which is that of 1.1.0 with two additions, marked as new:
+
+  1. those of the check of the template, in the order of `bok_check`: sections of the library
+     (12.7), those of section 5.7, *new:* the size of the certificate (16.5), then those about names
+     (15.13)
+  2. only `bok enroll`: files with certificates that cannot be used
+  3. the list of a lighthouse that cannot be compared, then equal names, then addresses of other
+     hosts (15.13)
+  4. *new:* no groups
+  5. only `bok invite`: unsafe networks of the earlier certificate, then lighthouses with only
+     private addresses (14.3)
+
+  In `bok enroll`, the instructions for the code follow, and then the question.
 - Without the directory `phones` there is no warning. Nodes in the current directory do not count,
   because groups for computers say nothing about phones.
 - Files that cannot be used are treated as before: an error in `bok invite`, a warning in `bok
@@ -4928,14 +4948,15 @@ succeed sometimes.
 **Why this packet.** Every node can be reached through a relay, and nobody knows beforehand who
 begins. The size does not depend on the certificate of the other end.
 
-**Limits**
+**Limits.** They apply to the length of a packet that is really sent. On the direct way it is at
+most S - 32, through a relay at most S. The warning always uses S.
 
-| S | What happens |
+| Packet sent | What happens |
 |---|---|
-| up to 1232 | fits through every line on which IPv6 works, as all packets of Bok with the default `max_datagram`. No warning |
+| up to 1232 | fits through every line on which IPv6 works, as all packets of Bok with the default `max_datagram` |
 | above 1232 | some lines do not take it in one piece |
-| above 1452 | IPv6 divides it into fragments on an ordinary line of 1500 bytes, IPv4 above 1472. If fragments are dropped, the two nodes never connect |
-| above 9001 | does not fit into the buffer of the receiver with default settings, nor into that of a relay. The nodes never connect. With UDP offloads at all nodes they do, but not through a relay |
+| above 1452 | IPv6 divides it into fragments on an ordinary line of 1500 bytes, IPv4 above 1472. If fragments are dropped, the two nodes do not connect |
+| above 9001 | does not fit into the buffer of a receiver with default settings, so the two nodes do not connect. It never fits into the buffer of a relay, but with UDP offloads into that of a receiver |
 
 A certificate of more than 4096 bytes is also missing in the list of names (section 15.3), with an
 entry in the log of the lighthouse. That is far above the first two limits, so the warning does not
@@ -4952,11 +4973,12 @@ N that of networks and unsafe networks together. There is no form for the singul
 ```
 the certificate "NAME" is large (groups: G, networks: N). The first packets of a connection have up to S bytes. Some lines take only 1232, and there this node may not connect. Use fewer or shorter groups, or fewer networks.
 the certificate "NAME" is large (groups: G, networks: N). The first packets of a connection have up to S bytes. Above 1452 they can be sent in pieces, and where these are dropped, this node never connects. Use fewer or shorter groups, or fewer networks.
-the certificate "NAME" is large (groups: G, networks: N). The first packets of a connection have up to S bytes. Nodes with default settings receive at most 9001, so this node cannot connect to them. Use fewer or shorter groups, or fewer networks.
+the certificate "NAME" is large (groups: G, networks: N). The first packets of a connection have up to S bytes. Nodes with default settings receive at most 9001, so this node may not connect to any of them. Use fewer or shorter groups, or fewer networks.
 ```
 
-The first one stands for 1233 to 1452, the second for 1453 to 9001, the third above. It is only a
-warning everywhere: the node starts, the certificate is signed, and exit codes stay.
+The first one stands for S from 1233 to 1452, the second from 1453 to 9001, the third above. It says
+"may not", because up to 9033 the direct way still works. It is only a warning everywhere: the node
+starts, the certificate is signed, and exit codes stay.
 
 | Place | Form |
 |---|---|
@@ -4971,10 +4993,16 @@ the new ones. It is a PEM text if it contains `-----BEGIN`, otherwise a file, as
 
 - If there are several certificates, there is one warning, for the one with the greatest S. On
   equality it is the first.
-- The file is read once more, before Nebula does it. **Only a regular file is read,** at most 1 MiB:
-  from a pipe, such as `/dev/fd/63`, Nebula would get nothing afterwards, and the node would no
-  longer start. Then there is no warning.
-- Every error is ignored here, since Nebula reports it itself.
+- The file is read once more, before Nebula does it. **Only a regular file is opened,** and at most
+  1 MiB read. `Stat` decides it before, and follows links. Opening a pipe such as `/dev/fd/63` and
+  closing it again would already end the program that writes to it, and the node would no longer
+  start. Then there is no warning.
+- A block that cannot be read as a certificate is skipped, also one of an unknown version or curve,
+  and the next one counts, as in Nebula. All other errors lead to no warning, since Nebula reports
+  them itself.
+- In a reload, the warning is about the new certificate, also if Nebula refuses it afterwards and
+  keeps the previous one. As all warnings of section 5.7, it is missing if the section `bok` cannot
+  be used.
 - `MarshalForHandshakes` changes a certificate of version 1 for a moment. So the function works on a
   certificate of its own that was read for this purpose, never on one that Nebula uses.
 
@@ -5037,7 +5065,7 @@ func SizeWarning(c cert.Certificate) string {
 		effect = fmt.Sprintf("Above %d they can be sent in pieces, and where these are dropped, this node never connects.", piecesLen)
 	}
 	if n > receiveLen {
-		effect = fmt.Sprintf("Nodes with default settings receive at most %d, so this node cannot connect to them.", receiveLen)
+		effect = fmt.Sprintf("Nodes with default settings receive at most %d, so this node may not connect to any of them.", receiveLen)
 	}
 	return fmt.Sprintf("the certificate %s is large (groups: %d, networks: %d). The first packets of a connection have up to %d bytes. %s "+
 		"Use fewer or shorter groups, or fewer networks.",
@@ -5067,7 +5095,7 @@ func checkSize(crts []cert.Certificate, errOut io.Writer) error {
 			return fmt.Errorf("error while marshalling certificate: %s", err)
 		}
 		if _, _, err := cert.UnmarshalCertificateFromPEM(b); err != nil {
-			return fmt.Errorf("refusing to write a certificate that nobody can read, it is too large")
+			return fmt.Errorf("refusing to write a certificate that nobody can read, probably because it is too large: %s", err)
 		}
 		if warning := handshake.SizeWarning(c); warning != "" {
 			fmt.Fprintln(errOut, "Warning:", warning)
@@ -5104,11 +5132,11 @@ than 65536 bytes, but neither `bok-cert` nor a node can read them again, and the
 1.2.0 the command ends with exit code 1 and writes neither certificate nor key:
 
 ```
-Error: refusing to write a certificate that nobody can read, it is too large
+Error: refusing to write a certificate that nobody can read, probably because it is too large: bad wire format
 ```
 
-The condition is that it cannot be read back, not a number: certificates of version 1 of this size
-can be read, so they are written, with the warning.
+The end of the line is the error of Nebula. The condition is that it cannot be read back, not a
+number: certificates of version 1 of this size can be read, so they are written, with the warning.
 
 ### 16.7 Packages and documents
 
@@ -5121,6 +5149,7 @@ can be read, so they are written, with the warning.
 | `cmd/bok` | the warning of section 16.3 |
 | `README.md` | about how many groups are possible, and what the warning means |
 | bok(1) | both warnings, the fields of `bok-names -json` |
+| bok-cert(1) | it is no longer only `nebula-cert` under another name: the warning on stderr, and the refusal with exit code 1 and without files |
 | `debian/changelog` | version 1.2.0 |
 
 `bok.h` does not change, except for the sentence about unknown fields if one is missing there.
@@ -5134,15 +5163,17 @@ Without a network:
 - `bok_names` with arguments and with NULL: a fixed name, a certificate without groups, with groups,
   an expired one, an ambiguous one, and a renewal with other groups, which shows only the new ones.
   The same entries in `bok ctl bok-names -json`. The text form is that of 1.1.0.
-- A full list in which each certificate has as many groups of `<` as possible: the result is
-  complete JSON of less than 1 MiB.
+- One full list in which each certificate has as many groups of `<` as possible: the result of
+  `bok_names` is complete JSON, and `hosts` has less than 1 MiB. Two such lists with different
+  certificates: the entries of both are complete. There is no limit for several lists.
 - Groups with secrets, escape sequences and texts from right to left: none of them appears unchanged
   in a result or on a terminal, and a firewall rule with the exact original group still works.
 - S for each row of the first table in section 16.9, with certificates made by `bok-cert sign`. The
   calculation of the tests is written from section 16.4.
-- The three texts at 1232, 1233, 1452, 1453, 9001 and 9002 bytes, in `bok-cert sign`, `bok -test`,
-  the log of a node after start and reload, `bok_check`, `bok invite` and `bok enroll`, also with
-  `-cert`. Exit codes and files are those of 1.1.0. A group of suitable length sets the last bytes.
+- The three texts with S of 1232, 1233, 1452, 1453, 9001 and 9002 bytes, with Curve25519, in
+  `bok-cert sign`, `bok -test`, the log of a node after start and reload, `bok_check`, `bok invite`
+  and `bok enroll`, also with `-cert`. Exit codes and files are those of 1.1.0. A group of suitable
+  length sets the last bytes.
 - The same with one group of 900 characters, and with one group and 60 networks.
 - `bok-cert sign` above 65536 bytes: version 2 ends with 1 and writes no file, version 1 writes
   both. Also with `-out-crt -`, and with `-in-pub`.
@@ -5150,19 +5181,28 @@ Without a network:
   named pipe: the node behaves as with 1.1.0, and with the pipe it starts.
 - A reload with a larger certificate warns, one with a smaller one no longer does.
 - A phone without groups: every condition of section 16.3 alone, with the certificates in `phones`
-  expired, not valid yet, blocked, of another CA, without groups. Five and six different groups. A
-  renewal with an empty `-groups`. `-cert`. Without `phones`.
+  expired, not valid yet, blocked, of another CA, without groups. Five and six different groups,
+  some with letters outside ASCII. A renewal with an empty `-groups`. `-cert`. Without `phones`.
+- The order of section 16.3 with as many warnings as possible at once, for both commands.
 - Without groups in the network and with small certificates, the output of `bok invite`, `bok
-  enroll`, `bok-cert sign` and `bok -test` is that of 1.1.0, byte by byte.
+  enroll`, `bok-cert sign` and `bok -test` is that of 1.1.0, except for times, fingerprints, codes
+  and the version.
 
 In isolated networks:
 
 - The lengths of both messages in the capture are those of section 16.4, for both curves, both
-  versions, direct and relayed. A difference of 1 byte for each index is allowed, not a longer
-  packet.
-- A certificate with S of 1472 bytes connects over IPv4 although fragments are dropped, one with
-  1473 does not. With IPv6 these are 1452 and 1453. With S of 9001 bytes nodes connect, with 9003
-  they do not.
+  versions, direct and relayed. A packet may be up to 4 bytes shorter for each index, usually 0 or
+  1, and never longer.
+- The limits, with Curve25519 and the same content at both ends. The table shows the length of
+  message 2 as it is sent, and in brackets the H for it. A test demands "does not connect" only 3
+  bytes above the limit, because an index can make a packet shorter.
+
+  | Case | Connects: direct | relayed | Does not connect: direct | relayed |
+  |---|---|---|---|---|
+  | IPv4, fragments are dropped | 1472 (H 1278) | 1472 (H 1246) | 1475 (H 1281) | 1475 (H 1249) |
+  | IPv6, fragments are dropped | 1452 (H 1258) | 1452 (H 1226) | 1455 (H 1261) | 1455 (H 1229) |
+  | default settings | 9001 (H 8807) | 9001 (H 8775) | 9004 (H 8810) | 9004 (H 8778) |
+
 - Nodes with 1.0.0 and 1.1.0 and a certificate with 70 groups connect with 1.2.0 in both directions.
 - `make test-nebula` with the new patch.
 
@@ -5200,13 +5240,14 @@ A signature with P256 usually has 70 to 72 bytes and is another one each time, s
 2 between the two ends and between runs. In all runs together there were 400 pairs of values: 376
 equal, 24 with 1 byte less than calculated, none with more.
 
-**Limits**
+**Limits.** The numbers are the calculated length of message 2 as it is sent, so on the direct way
+they are S - 32. One run for each number, except for 9002.
 
 | Question | Result |
 |---|---|
-| Fragments dropped, IPv4 | 1472 bytes connect, 1473 never, direct and relayed |
-| Fragments dropped, IPv6 | 1452 bytes connect, 1453 never, direct and relayed |
-| Receive buffer | 9001 bytes connect, 9003 never, direct and relayed. With 9002, 2 of 9 direct runs connected. In the one whose packets were listed, both had one byte less, because of an index |
+| Fragments dropped, IPv4 | 1472 bytes connect, 1473 do not, direct and relayed |
+| Fragments dropped, IPv6 | 1452 bytes connect, 1453 do not, direct and relayed |
+| Receive buffer | 9001 bytes connect, 9003 do not, direct and relayed. With 9002, 2 of 9 direct runs connected. In the one whose packets were listed, the packet had one byte less, because of an index |
 | `listen.udp_offloads` and `tun.use_offloads` at all nodes | direct, 9100 and 12000 bytes connect. Relayed they never do |
 | Certificate of version 2 with 66173 bytes | is signed with exit code 0, and cannot be read: `bad wire format`. One of version 1 with 96164 bytes can be read |
 | Tests of Nebula for `handshake` and for `sign` with the additions of section 16.6 | pass |
