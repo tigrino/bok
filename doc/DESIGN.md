@@ -5973,11 +5973,13 @@ it rests. "Start" below means: start the node with this version, then call `bok_
 
 - **The waiting time** is 5 minutes awake with a network without `reached`, counted by the app over
   all starts, so that a user who switches the VPN off and on does not begin again. It grows with
-  each change between the versions to 10, 20, 40 and 60 minutes. `reached`, a crash of *new* and a
-  change of the network set it back to 5, the last two without touching the time counted.
-- **A crash** of *new* counts as 2 minutes of its waiting time, also after `reached`, so *old*
-  starts after the third one at the latest. The same applies if `bok_start_names` returns an error,
-  or if the node ends by itself with a reason.
+  each change between the versions to 10, 20, 40 and 60 minutes. `reached` and a change of the
+  network set it back to 5, the latter without touching the time counted.
+- **A crash** counts as 40% of the present waiting time, also after `reached`. The same applies if
+  `bok_start_names` returns an error, or if the node ends by itself with a reason. So the third one
+  always leads to the other version. A fixed time would not: with a long waiting time, the app would
+  switch the VPN off before *old* starts, because it gives up with the sixth crash within 10
+  minutes. This count of its own starts again with each change of the version.
 - **What has nothing to do with the settings does not count:** another VPN app has taken over, the
   key store is not available, the storage is full, the tun device cannot be created. The version
   stays, and the app shows the reason.
@@ -6012,10 +6014,11 @@ it rests. "Start" below means: start the node with this version, then call `bok_
 - The new settings need a lighthouse that answers, so one with this version, or one with 1.1.0 or
   later and names. Otherwise every package is given up.
 
-The table was played as a small program in 24 situations, 2000 times each, with random networks,
-crashes and blockades. Good settings were given up at most once in 2000. Settings that reach no
-lighthouse, or crash within 2 minutes after each start, were always given up, after 24 hours in a
-steady network. A crash that comes later after `reached` is not noticed.
+The table was played as a small program in 30 situations with random networks, crashes and
+blockades, most of them 2000 times. Good settings were given up at most once in 2000. Settings that
+reach no lighthouse, or crash within 2 minutes after each start, never stayed, and the VPN was never
+switched off. While *old* reaches nothing either, both go on alternating. A crash that comes later
+after `reached` is not noticed.
 
 ### 17.11 Library
 
@@ -6160,10 +6163,11 @@ In isolated networks, with a small program in place of the app:
   refused the phone before.
 - One lighthouse with an old package, one with none, one with damaged data, one without `directory`.
 - Each row of the table in section 17.10, also with `SIGKILL` at each step of the app. A crash with
-  *new* 10 seconds, 110 seconds and 3 minutes after each start, a node that ends by itself, a start
-  that fails for another reason, lighthouses that are down during the change and come back, an *old*
-  that has expired, a phone that is reached on the second try, a user who switches the VPN off and
-  on every 3 minutes.
+  *new* 10 seconds, 110 seconds and 3 minutes after each start, a *new* that always crashes while
+  the lighthouses are down as long as *old* runs (the VPN must stay on), a node that ends by itself,
+  a start that fails for another reason, lighthouses that are down during the change and come back,
+  an *old* that has expired, a phone that is reached on the second try, a user who switches the VPN
+  off and on every 3 minutes.
 - A lighthouse that refuses the certificate of the phone but begins handshakes: not `reached`.
 - The tables of section 17.12, completely, also with phones that are off.
 - Lighthouses with 1.0.0, 1.1.0 and 1.2.0, and phones with these versions at a lighthouse with
