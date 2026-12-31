@@ -1638,6 +1638,13 @@ Accepted for now:
   `lighthouse.remote_allow_list` helps, see bok-config(5)
 - a node offers all its addresses to the others, also those of other VPNs, unless
   `lighthouse.local_allow_list` forbids it
+- if another node of the network answers at an address of a peer, the node blocks this address for
+  this peer until Bok is restarted. A reload does not end the block. This is a fault of Nebula
+  1.12.0, whose function that lifts such blocks is never called. It needs two nodes with the same
+  private address in different LANs, for example in two homes. A visitor in the second LAN then
+  does not use the address of the peer any more after returning to the first one. Different address
+  ranges in each LAN avoid it. The chance is low, so Bok does not change this for now. A later
+  version could lift the block after some time or when the network changes
 
 Avoid port 4242 in Bok deployments.
 
