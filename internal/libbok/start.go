@@ -93,6 +93,10 @@ func (l *Library) launch(r *run, a arguments, tun, app *descriptor, logFD int) (
 	}
 	clearNebulaMetrics()
 
+	identity, err := identityOf(n)
+	if err != nil {
+		return err
+	}
 	r.next, r.device = n, n.device
 	r.config = config.NewC(r.logger)
 	r.config.Settings = n.settings
@@ -113,6 +117,7 @@ func (l *Library) launch(r *run, a arguments, tun, app *descriptor, logFD int) (
 		if err := r.hosts.prepare(r, &options, app); err != nil {
 			return err
 		}
+		options.Updates = r.updates.options(l, r)
 	}
 	if r.node, err = node.New(options); err != nil {
 		return err
@@ -126,6 +131,7 @@ func (l *Library) launch(r *run, a arguments, tun, app *descriptor, logFD int) (
 	l.mu.Lock()
 	r.lighthouses = n.lighthouses
 	r.names = n.names
+	r.identity, r.fetchUpdates = identity, n.updates.Fetch
 	l.mu.Unlock()
 	return r.node.Start()
 }

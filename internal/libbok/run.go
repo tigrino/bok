@@ -35,6 +35,7 @@ type run struct {
 	control *nebula.Control
 	device  deviceSettings // for which the app has created the tun device
 	hosts   *nameRun       // nil unless it was started by StartNames
+	updates *updateRun     // the same
 
 	// next is what node reads at the start and in a reload. In a reload it is protected
 	// by reloading.
@@ -52,6 +53,9 @@ type run struct {
 	changed     bool // the tun device no longer fits the configuration
 	lighthouses map[netip.Addr]bool
 	names       *nameSettings
+	identity    identityOfRun
+	// fetchUpdates is the permission in the settings. The user has to allow updates as well.
+	fetchUpdates bool
 
 	ending sync.Once
 	done   chan struct{} // closed when everything is closed and the state is stopped
@@ -66,6 +70,9 @@ func (l *Library) begin(hosts *nameRun) *run {
 		return nil
 	}
 	r := &run{state: starting, hosts: hosts, logger: slog.New(slog.DiscardHandler), done: make(chan struct{})}
+	if hosts != nil {
+		r.updates = newUpdateRun()
+	}
 	l.current, l.reason, l.log, l.lastNames = r, "", nil, nil
 	return r
 }
@@ -121,6 +128,9 @@ func (l *Library) finish(r *run, reason string) {
 			r.log.close()
 		}
 		clearNebulaMetrics()
+		if r.updates != nil {
+			r.updates.end()
+		}
 
 		l.mu.Lock()
 		defer l.mu.Unlock()

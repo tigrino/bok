@@ -6,8 +6,8 @@
  *
  * All functions may be called from any thread. bok_start, bok_start_names, bok_stop, bok_check,
  * bok_reload, bok_names, bok_enroll_request, bok_enroll_open and bok_invite_open take noticeable
- * time, and bok_wait blocks until the node ends, so none of them belongs on a user interface
- * thread. */
+ * time, bok_wait blocks until the node ends, and bok_update_wait until something happens, so none
+ * of them belongs on a user interface thread. */
 #ifndef BOK_H
 #define BOK_H
 
@@ -60,6 +60,17 @@ char *bok_status(void);
  * node that is running or was the last to run, or the code "no_names" if that one was not started
  * with bok_start_names. */
 char *bok_names(const char *config, const char *pki, const char *names);
+
+/* Tells the running node which settings it uses and lets it ask for updates. To be called after
+ * each start, and again when ask or problem has changed. used, seen and problem_with are times as
+ * in "created", or NULL. ask is 1 if the user allows updates, otherwise 0. problem is NULL or
+ * says why the update of the time problem_with is not in use. Returns NULL or an error text. */
+char *bok_update_begin(const char *used, const char *seen, int ask,
+                       const char *problem, const char *problem_with);
+
+/* Waits for the next event of the node and returns it as JSON. Returns NULL when the node ends, and
+ * at once without one. An update contains private keys. */
+char *bok_update_wait(void);
 
 /* A new network key, one line. */
 char *bok_generate_network_key(void);

@@ -137,20 +137,28 @@ func TestNamesDescriptor(t *testing.T) {
 // startLighthouse runs a lighthouse in this process, with other nodes in its file.
 func startLighthouse(t *testing.T, ca *authority, key string, port int, others ...string) *node.Node {
 	t.Helper()
+	n, _ := startLighthouseWith(t, ca, key, port, "", others...)
+	return n
+}
+
+// startLighthouseWith also hands out the updates in a directory. reload returns false if it has failed.
+func startLighthouseWith(t *testing.T, ca *authority, key string, port int, updates string, others ...string) (n *node.Node, reload func() bool) {
+	t.Helper()
 	directory := t.TempDir()
 	list := listOf(t, others...)
 	must(t, os.WriteFile(filepath.Join(directory, node.NamesFile), append([]byte("boknames1\n"), list.Bytes()...), 0o600))
 	id := ca.sign(t, request{name: "lighthouse.bok", network: "10.20.30.1/24"})
 	c := config.NewC(slog.New(slog.DiscardHandler))
-	must(t, c.LoadString(text(map[string]string{
+	settings := text(map[string]string{
 		"listen":     fmt.Sprintf("{host: 127.0.0.1, port: %d}", port),
 		"lighthouse": "{am_lighthouse: true}",
 		"firewall":   "{outbound: [], inbound: []}",
 		"pki":        toJSON(map[string]string{"ca": id.ca, "cert": id.cert, "key": id.key}),
-	})))
+	})
+	must(t, c.LoadString(settings))
 	keys, err := bokconfig.ParseKeys([]byte(key))
 	must(t, err)
-	n, err := node.New(node.Options{
+	n, err = node.New(node.Options{
 		Config: c, Log: slog.New(slog.DiscardHandler), Metrics: metrics.NewRegistry(), Version: "test",
 		Device: func(_ *config.C, _ *slog.Logger, networks []netip.Prefix, _ int) (overlay.Device, error) {
 			return overlay.NewUserDevice(networks)
@@ -158,14 +166,15 @@ func startLighthouse(t *testing.T, ca *authority, key string, port int, others .
 		Load: func(*config.C) (*transport.Settings, error) {
 			return &transport.Settings{Keys: keys, MaxDatagram: 1232}, nil
 		},
-		LoadNames: func(*config.C) (*names.Settings, error) { return names.Default(), nil },
-		StateDir:  directory,
+		LoadNames:   func(*config.C) (*names.Settings, error) { return names.Default(), nil },
+		StateDir:    directory,
+		LoadUpdates: func(*config.C) (*bokconfig.Updates, error) { return &bokconfig.Updates{Directory: updates}, nil },
 	})
 	must(t, err)
 	must(t, n.Create(false))
 	must(t, n.Start())
 	t.Cleanup(func() { n.Control().Stop(); n.Control().Wait() })
-	return n
+	return n, func() bool { return !c.ReloadConfigString(settings).Failed }
 }
 
 // lookup sends a query for an A record through the tun device and returns the answer.

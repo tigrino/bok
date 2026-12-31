@@ -61,37 +61,42 @@ func opened(o *enroll.Opened, err error) string {
 	if check == "" {
 		return noCode()
 	}
+	texts, err := textsOf(o)
+	if err != nil {
+		return failure(codeInternal, "internal error: "+err.Error())
+	}
+	return toJSON(struct {
+		Network string `json:"network"`
+		CACheck string `json:"ca_check"`
+		Known   bool   `json:"known"`
+		Created string `json:"created"`
+		openedTexts
+	}{clean(enroll.DisplayName(o.Signer.Name())), check, o.Known, utc(o.Created), *texts})
+}
+
+// openedTexts are what the app passes to Check and Start.
+type openedTexts struct {
+	Config string   `json:"config"`
+	Keys   string   `json:"keys"`
+	PKI    pkiTexts `json:"pki"`
+}
+
+// textsOf also applies to an update. The secrets do not pass clean, which would destroy them, and neither
+// does the configuration, which the app passes to Check as it is.
+func textsOf(o *enroll.Opened) (*openedTexts, error) {
 	ca, err := pemText(o.CAs...)
 	if err != nil {
-		return failure(codeInternal, "internal error: CA certificate")
+		return nil, errors.New("CA certificate")
 	}
 	crt, err := pemText(o.Cert)
 	if err != nil {
-		return failure(codeInternal, "internal error: certificate")
+		return nil, errors.New("certificate")
 	}
 	var keys strings.Builder
 	for _, key := range o.NetworkKeys {
 		keys.WriteString(codec.EncodeKey(key) + "\n")
 	}
-	// The secrets do not pass clean, which would destroy them, and neither does the
-	// configuration, which the app passes to Check as it is.
-	return toJSON(struct {
-		Network string   `json:"network"`
-		CACheck string   `json:"ca_check"`
-		Known   bool     `json:"known"`
-		Created string   `json:"created"`
-		Config  string   `json:"config"`
-		Keys    string   `json:"keys"`
-		PKI     pkiTexts `json:"pki"`
-	}{
-		Network: clean(enroll.DisplayName(o.Signer.Name())),
-		CACheck: check,
-		Known:   o.Known,
-		Created: utc(o.Created),
-		Config:  o.Config,
-		Keys:    keys.String(),
-		PKI:     pkiTexts{CA: ca, Cert: crt, Key: o.NodeKey},
-	})
+	return &openedTexts{o.Config, keys.String(), pkiTexts{CA: ca, Cert: crt, Key: o.NodeKey}}, nil
 }
 
 func pemText(certificates ...cert.Certificate) (string, error) {

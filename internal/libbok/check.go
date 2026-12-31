@@ -37,6 +37,7 @@ type checked struct {
 	device      deviceSettings
 	lighthouses map[netip.Addr]bool
 	names       *nameSettings
+	updates     *bokconfig.Updates
 
 	dnsSection any // removed from settings, only Check lets Nebula read it
 	dns        *dns
@@ -81,7 +82,7 @@ func checkSettings(text string, pki map[string]string) (*checked, *config.C, err
 		return nil, nil, err
 	}
 	c := config.NewC(slog.New(slog.DiscardHandler))
-	bok, hosts, err := load(c, text)
+	bok, hosts, updates, err := load(c, text)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -89,8 +90,11 @@ func checkSettings(text string, pki map[string]string) (*checked, *config.C, err
 		node.SetOption(c, "pki."+name, text)
 	}
 	c.Settings = bokconfig.HideSecrets(c.Settings)
-	n := &checked{bok: bok, dnsSection: c.Get("dns"), dns: readDNS(c), names: &nameSettings{Settings: hosts}}
+	n := &checked{bok: bok, dnsSection: c.Get("dns"), dns: readDNS(c), names: &nameSettings{Settings: hosts}, updates: updates}
 	n.warnings = removeSections(c)
+	if updates.Directory != "" {
+		n.warnings = append(n.warnings, "bok_updates.directory is ignored in the library")
+	}
 	if err := checkValues(c); err != nil {
 		return nil, nil, err
 	}
@@ -103,8 +107,8 @@ func checkSettings(text string, pki map[string]string) (*checked, *config.C, err
 	return n, c, checkCost(c)
 }
 
-// load reads the text into c and returns the settings of its sections bok and bok_names.
-func load(c *config.C, text string) (*transport.Settings, *names.Settings, error) {
+// load reads the text into c and returns the settings of its sections bok, bok_names and bok_updates.
+func load(c *config.C, text string) (*transport.Settings, *names.Settings, *bokconfig.Updates, error) {
 	loadErr := c.LoadString(text)
 	port := node.ListenPort(c)
 	if loadErr != nil {
@@ -113,16 +117,20 @@ func load(c *config.C, text string) (*transport.Settings, *names.Settings, error
 	}
 	bok, err := bokconfig.ParseSection([]byte(text), port)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	hosts, err := bokconfig.ParseNames([]byte(text))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
+	}
+	updates, err := bokconfig.ParseUpdates([]byte(text))
+	if err != nil {
+		return nil, nil, nil, err
 	}
 	if loadErr != nil {
-		return nil, nil, fmt.Errorf("config: %w", loadErr)
+		return nil, nil, nil, fmt.Errorf("config: %w", loadErr)
 	}
-	return bok, hosts, nil
+	return bok, hosts, updates, nil
 }
 
 // test lets Nebula check the configuration. Its log is discarded, because it contains the

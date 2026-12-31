@@ -21,6 +21,10 @@ func (l *Library) Reload(config, keys, pki string) (result string) {
 	if err == nil {
 		err = n.test(false)
 	}
+	var identity identityOfRun
+	if err == nil {
+		identity, err = identityOf(n)
+	}
 	if err != nil {
 		text := clean(describe(err))
 		r.logger.Error("The new configuration was refused, the previous one stays active", "error", text)
@@ -44,6 +48,7 @@ func (l *Library) Reload(config, keys, pki string) (result string) {
 	r.changed = changed
 	r.lighthouses = n.lighthouses
 	r.names = n.names
+	r.identity, r.fetchUpdates = identity, n.updates.Fetch
 	l.mu.Unlock()
 	if applied.Failed || applied.Err != nil {
 		return "the configuration was only partly applied, see the log"

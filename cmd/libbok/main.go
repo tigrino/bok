@@ -92,6 +92,16 @@ func bok_names(config, pki, names *C.bok_text) *C.char {
 	return result(library.Names(text(config), text(pki), text(names)))
 }
 
+//export bok_update_begin
+func bok_update_begin(used, seen *C.bok_text, ask C.int, problem, problem_with *C.bok_text) *C.char {
+	return result(library.UpdateBegin(text(used), text(seen), ask != 0, text(problem), text(problem_with)))
+}
+
+//export bok_update_wait
+func bok_update_wait() *C.char {
+	return result(library.UpdateWait())
+}
+
 //export bok_generate_network_key
 func bok_generate_network_key() *C.char {
 	return result(library.GenerateNetworkKey())
