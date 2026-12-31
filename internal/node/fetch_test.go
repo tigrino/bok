@@ -665,6 +665,79 @@ func TestFetchRandomSequences(t *testing.T) {
 	}
 }
 
+// TestFetchUnchanged: a stored list that is still valid ends the search, and counts as renewed.
+func TestFetchUnchanged(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := newAuthority(t)
+		l := listOf(t, a.member("nas.bok", "10.20.30.5", -1, 1))
+		p := newPhoneFixture(t, a, names.Lists{one: l}, one)
+		p.answers[one] = serve(l)
+		p.run()
+		defer p.stop()
+		p.sleep(59 * time.Minute)
+		p.refresh(false)
+		p.wantAsked("within an hour", "10.20.30.1 0s")
+		if p.states() != "current 1" || p.toldTimes() != 0 {
+			t.Errorf("%s, told %d times", p.states(), p.toldTimes())
+		}
+	})
+}
+
+// TestFetchLatestList: the age of the lists is that of the latest one, whichever lighthouse sent it.
+func TestFetchLatestList(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newPhoneFixture(t, newAuthority(t), nil, one, two)
+		p.answers[one] = serve(listOf(t))
+		p.run()
+		defer p.stop()
+		p.sleep(50 * time.Minute)
+		p.setAnswer(one, nil)
+		p.setAnswer(two, serve(listOf(t)))
+		p.refresh(true)
+		p.sleep(15 * time.Minute)
+		p.takeSent()
+		p.refresh(false)
+		p.wantAsked("65 minutes after the first list, 15 after the second")
+		p.sleep(46 * time.Minute)
+		p.refresh(false)
+		p.wantAsked("61 minutes after the second", "10.20.30.1 1h51m0s", "10.20.30.2 1h51m0s")
+	})
+}
+
+// TestFetchAnsweredIsNeverOld: a lighthouse that has answered does not have version 1.0.0, however long
+// it is silent later. So lookups still wait for it.
+func TestFetchAnsweredIsNeverOld(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newPhoneFixture(t, newAuthority(t), nil, one)
+		p.tunnels.Store(&one)
+		p.answers[one] = serve(listOf(t))
+		p.run()
+		defer p.stop()
+		p.setAnswer(one, nil)
+		for i := range 5 {
+			p.sleep(30 * time.Second)
+			if d := p.wait(p.refresh(true)); d != 2*time.Second {
+				t.Errorf("round %d: waited %v", i+1, d)
+			}
+		}
+	})
+}
+
+// TestFetchFirstFree: a lighthouse that has to be left out for a while does not delay the search for the
+// list of another one.
+func TestFetchFirstFree(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newPhoneFixture(t, newAuthority(t), nil, one, two)
+		p.run()
+		defer p.stop()
+		p.nameFetcher.mu.Lock()
+		p.asked[0].answered, p.asked[0].received = true, 4*pauseBytes // left out for 2 minutes
+		p.nameFetcher.mu.Unlock()
+		p.sleep(100 * time.Second)
+		p.wantBegins("the other one", two, 0, 30, 60)
+	})
+}
+
 // TestFetchAnsweredRests: the search for a lighthouse that was added does not bother one that has
 // answered already.
 func TestFetchAnsweredRests(t *testing.T) {
@@ -734,6 +807,21 @@ func TestFetchSleep(t *testing.T) {
 		p.begins(one)
 		p.sleep(time.Minute)
 		p.wantBegins("after the sleep", one, 2, 32)
+	})
+	// Not after several times either.
+	synctest.Test(t, func(t *testing.T) {
+		p := newPhoneFixture(t, newAuthority(t), nil, one)
+		p.tunnels.Store(&one)
+		p.run()
+		defer p.stop()
+		for range 3 {
+			p.sleep(1500 * time.Millisecond)
+			p.slept.Add(int64(10 * time.Minute))
+			p.sleep(time.Second) // a timer notices it, and the next round begins
+		}
+		if p.states() != "asking 0" || p.refresh(true) == nil {
+			t.Errorf("%s, or a lookup does not wait for the lighthouse any more", p.states())
+		}
 	})
 }
 
