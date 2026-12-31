@@ -94,3 +94,7 @@ func (f *UpdateFetch) Reply(message []byte) FetchState { return f.reply(message)
 // Received returns what has arrived so far, and after FetchDone the whole package. It must not be
 // changed.
 func (f *UpdateFetch) Received() []byte { return f.received }
+
+// IsTooLong reports whether the exchange has failed because the package would have more than MaxUpdate
+// bytes.
+func (f *UpdateFetch) IsTooLong() bool { return f.tooLong }

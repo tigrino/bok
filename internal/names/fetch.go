@@ -38,6 +38,7 @@ type exchange struct {
 	room       []byte // for the longest request
 	request    []byte // the beginning of room
 	finished   bool
+	tooLong    bool // the content would have more than limit bytes
 	beginnings int
 	hash       [sha256.Size]byte // of what is being received, valid after the first beginning
 	received   []byte
@@ -147,6 +148,7 @@ func (f *exchange) read(message []byte) FetchState {
 	}
 	// The numbers are compared before one of them becomes an int, which can have 32 bits.
 	if length > f.limit {
+		f.tooLong = true
 		return FetchFailed
 	}
 	if f.beginnings == 0 || hash != f.hash {

@@ -13,15 +13,17 @@ import (
 
 	"github.com/rcrowley/go-metrics"
 	"github.com/slackhq/nebula"
+	"github.com/slackhq/nebula/cert"
 	"github.com/slackhq/nebula/config"
 	"github.com/slackhq/nebula/logging"
 	"github.com/slackhq/nebula/overlay"
 	"github.com/slackhq/nebula/udp"
+	bokconfig "github.com/tigrino/bok/internal/config"
 	"github.com/tigrino/bok/internal/names"
 	"github.com/tigrino/bok/internal/transport"
 )
 
-// Options describe a node. Only Device, Prepare and LoadNames may be nil.
+// Options describe a node. Only the first four and Load are needed.
 type Options struct {
 	Config  *config.C // loaded, belongs to the node from now on
 	Log     *slog.Logger
@@ -55,6 +57,12 @@ type Options struct {
 	Search func() []string
 	// OnLists is called when there is a new list. It must not block. May be nil.
 	OnLists func()
+
+	// LoadUpdates returns the settings of the section bok_updates. It is called after LoadNames. nil
+	// means that the node hands out no updates, also if it is a lighthouse.
+	LoadUpdates func(c *config.C) (*bokconfig.Updates, error)
+	// Updates makes the node ask its lighthouses for updates of its settings. nil unless it is a phone.
+	Updates *UpdateOptions
 }
 
 // Node is a node of the VPN. Its methods must not be called concurrently, except for
@@ -72,6 +80,10 @@ type Node struct {
 	fetcher  *nameFetcher                   // nil unless the node is a phone, set by Start
 	broken   sync.Once                      // reports a message that could not be handled
 
+	updates       atomic.Pointer[bokconfig.Updates] // nil without LoadUpdates
+	updateService *updateService                    // nil unless the node is a lighthouse
+	updater       *updater                          // nil without Options.Updates, set by Start
+
 	maxDatagram atomic.Int64
 }
 
@@ -87,6 +99,9 @@ func New(o Options) (*Node, error) {
 	}
 	n := &Node{options: o}
 	if err := n.loadNames(c); err != nil {
+		return nil, err
+	}
+	if err := n.loadUpdates(c); err != nil {
 		return nil, err
 	}
 	if err := CheckValues(c); err != nil {
@@ -108,6 +123,7 @@ func New(o Options) (*Node, error) {
 	c.RegisterReloadCallback(n.reload)
 	n.logWarnings(settings)
 	n.logNamesWarnings()
+	n.logUpdatesWarnings(c)
 	n.logSettings("Disguise is active")
 	return n, nil
 }
@@ -158,6 +174,13 @@ func (n *Node) Create(test bool) error {
 		// Behind the callbacks of Nebula, so that it sees the new CAs and block list.
 		n.options.Config.RegisterReloadCallback(n.reloadNames)
 	}
+	if n.options.LoadUpdates != nil {
+		control.Commands().Register(n.updatesCommand())
+		if n.options.Config.GetBool("lighthouse.am_lighthouse", false) {
+			n.updateService = n.newUpdateService()
+		}
+		n.options.Config.RegisterReloadCallback(n.reloadUpdates)
+	}
 	return nil
 }
 
@@ -171,9 +194,46 @@ func (n *Node) reloadNames(c *config.C, _ *config.Reload) {
 	}
 }
 
+// reloadUpdates reads the packages again at the end of a reload. A file that cannot be used makes the
+// reload fail, so that the administrator notices it. Everything else of the reload stays in force.
+func (n *Node) reloadUpdates(c *config.C, r *config.Reload) {
+	if n.updateService != nil && !n.updateService.load(n.updates.Load().Directory) {
+		r.Failed()
+	}
+	if n.updater != nil {
+		n.updater.configure(AskedLighthouses(c, n.networks))
+	}
+}
+
 // handle gets the messages of Bok from other nodes. It runs in the goroutine that reads the
-// socket. Service and fetching do not depend on each other.
-func (n *Node) handle(from []netip.Addr, message []byte) (reply []byte) {
+// socket. The services and what a phone fetches do not depend on each other.
+func (n *Node) handle(peer *cert.CachedCertificate, from []netip.Addr, message []byte) (reply []byte) {
+	if _, ok := names.ReadQuestion(message); ok || names.IsUpdateAnswer(message) {
+		return n.handleUpdate(peer, from, message)
+	}
+	return n.handleNames(from, message)
+}
+
+func (n *Node) handleUpdate(peer *cert.CachedCertificate, from []netip.Addr, message []byte) (reply []byte) {
+	defer func() {
+		if p := recover(); p != nil {
+			reply = nil
+			n.broken.Do(func() { n.log.Error("A message about updates cannot be handled", "error", fmt.Sprint(p)) })
+		}
+	}()
+	if names.IsUpdateAnswer(message) {
+		if n.updater != nil {
+			n.updater.handle(from, message)
+		}
+		return nil
+	}
+	if n.updateService == nil {
+		return nil
+	}
+	return n.updateService.answer(peer, message)
+}
+
+func (n *Node) handleNames(from []netip.Addr, message []byte) (reply []byte) {
 	defer func() {
 		if p := recover(); p != nil {
 			reply = nil
@@ -199,10 +259,17 @@ func (n *Node) Start() error {
 		n.service.load()
 		n.service.update()
 	})
+	if n.updateService != nil {
+		n.updateService.load(n.updates.Load().Directory)
+	}
+	if n.options.Updates != nil {
+		n.updater = n.newUpdater()
+		n.updater.configure(AskedLighthouses(n.options.Config, n.networks))
+	}
 	if n.options.Fetch {
 		n.startFetching()
 	}
-	if n.service != nil || n.fetcher != nil {
+	if n.service != nil || n.fetcher != nil || n.updateService != nil || n.updater != nil {
 		n.control.SetBokHandler(n.handle)
 	}
 	if err := n.control.Start(); err != nil {
@@ -215,6 +282,9 @@ func (n *Node) Start() error {
 	}
 	if n.fetcher != nil {
 		go n.fetcher.run(n.control.Context())
+	}
+	if n.updater != nil {
+		go n.updater.run(n.control.Context())
 	}
 	return nil
 }
@@ -267,5 +337,11 @@ func (n *Node) reload(c *config.C, r *config.Reload) {
 		r.Failed()
 	} else {
 		n.logNamesWarnings()
+	}
+	if err := n.loadUpdates(c); err != nil {
+		n.log.Error("The bok_updates section cannot be used, the previous settings stay active", "error", err)
+		r.Failed()
+	} else {
+		n.logUpdatesWarnings(c)
 	}
 }

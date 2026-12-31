@@ -1250,7 +1250,7 @@ for future versions, so the experiment must be repeated when Nebula is upgraded.
 ```diff
 --- /dev/null
 +++ b/bok.go
-@@ -0,0 +1,55 @@
+@@ -0,0 +1,56 @@
 +package nebula
 +
 +import (
@@ -1268,11 +1268,12 @@ for future versions, so the experiment must be repeated when Nebula is upgraded.
 +
 +func isBok(h *header.H) bool { return h.Type == header.Control && h.Subtype == subtypeBok }
 +
-+// BokHandler gets these messages. from are the VPN addresses in the certificate of the peer.
-+// message is valid only during the call. A reply that is not empty goes back through the same
-+// tunnel. The handler runs in the goroutine that reads the socket, so it must not block. It must
-+// not call SendBok either: Stop holds the lock of Control while it waits for this goroutine.
-+type BokHandler func(from []netip.Addr, message []byte) (reply []byte)
++// BokHandler gets these messages. peer is the certificate of the other node in exactly this tunnel,
++// and must not be changed. from are the VPN addresses in it. message is valid only during the call.
++// A reply that is not empty goes back through the same tunnel. The handler runs in the goroutine that
++// reads the socket, so it must not block. It must not call SendBok either: Stop holds the lock of
++// Control while it waits for this goroutine.
++type BokHandler func(peer *cert.CachedCertificate, from []netip.Addr, message []byte) (reply []byte)
 +
 +// SetBokHandler replaces the handler. Without one, messages are dropped.
 +func (c *Control) SetBokHandler(h BokHandler) {
@@ -1300,7 +1301,7 @@ for future versions, so the experiment must be repeated when Nebula is upgraded.
 +	if h == nil || *h == nil {
 +		return
 +	}
-+	reply := (*h)(slices.Clone(hostinfo.vpnAddrs), message)
++	reply := (*h)(hostinfo.GetCert(), slices.Clone(hostinfo.vpnAddrs), message)
 +	if len(reply) == 0 || len(reply)+header.MaxOverhead > len(rxc.scratch) {
 +		return
 +	}
@@ -2017,8 +2018,8 @@ This is the content of `cmd/libbok/bok.h`:
  *
  * All functions may be called from any thread. bok_start, bok_start_names, bok_stop, bok_check,
  * bok_reload, bok_names, bok_enroll_request, bok_enroll_open and bok_invite_open take noticeable
- * time, and bok_wait blocks until the node ends, so none of them belongs on a user interface
- * thread. */
+ * time, bok_wait blocks until the node ends, and bok_update_wait until something happens, so none
+ * of them belongs on a user interface thread. */
 #ifndef BOK_H
 #define BOK_H
 
@@ -2071,6 +2072,17 @@ char *bok_status(void);
  * node that is running or was the last to run, or the code "no_names" if that one was not started
  * with bok_start_names. */
 char *bok_names(const char *config, const char *pki, const char *names);
+
+/* Tells the running node which settings it uses and lets it ask for updates. To be called after
+ * each start, and again when ask or problem has changed. used, seen and problem_with are times as
+ * in "created", or NULL. ask is 1 if the user allows updates, otherwise 0. problem is NULL or
+ * says why the update of the time problem_with is not in use. Returns NULL or an error text. */
+char *bok_update_begin(const char *used, const char *seen, int ask,
+                       const char *problem, const char *problem_with);
+
+/* Waits for the next event of the node and returns it as JSON. Returns NULL when the node ends, and
+ * at once without one. An update contains private keys. */
+char *bok_update_wait(void);
 
 /* A new network key, one line. */
 char *bok_generate_network_key(void);
@@ -2130,11 +2142,12 @@ All JSON results are objects in one line. Lists are never `null`.
 **bok_version**
 
 ```json
-{"bok": "0.2.0", "nebula": "1.12.0", "interface": 1, "enroll": 1, "invite": 1, "names": 1}
+{"bok": "0.2.0", "nebula": "1.12.0", "interface": 1, "enroll": 1, "invite": 1, "names": 1, "update": 1}
 ```
 
 `enroll` is the version of the formats in section 13. If it is missing, the library has no
-enrolment. `invite` says the same about section 14, and `names` about section 15.
+enrolment. `invite` says the same about section 14, `names` about section 15 and `update` about
+section 17.
 
 **bok_check**, valid configuration:
 
@@ -4095,15 +4108,15 @@ The patch adds the new file `bok.go` to the package `nebula` and changes two oth
 // bok.go
 const subtypeBok header.MessageSubType = 0xb0 // with the type header.Control
 
-type BokHandler func(from []netip.Addr, message []byte) (reply []byte)
+type BokHandler func(peer *cert.CachedCertificate, from []netip.Addr, message []byte) (reply []byte)
 
 func (c *Control) SetBokHandler(h BokHandler)
 func (c *Control) SendBok(to netip.Addr, message []byte)
 func (c *Control) CAPool() *cert.CAPool
 ```
 
-- `from` are all VPN addresses in the certificate of the peer, whose tunnel has been authenticated
-  and decrypted. `message` is valid only during the call. A reply that is not empty goes back
+- `peer` is the certificate of the peer, for updates since version 1.3.0 (section 17.8). `from` are all
+  VPN addresses in it. The tunnel has been authenticated and the message decrypted. `message` is valid only during the call. A reply that is not empty goes back
   through the same tunnel, also through a relay. A message without a handler is dropped.
 - The handler runs in the goroutine that reads the socket. It must not block, and **must not call
   `SendBok`**: that takes the lock of `Control`, which `Stop` holds while it waits for this
@@ -6095,7 +6108,7 @@ char *bok_update_begin(const char *used, const char *seen, int ask,
                        const char *problem, const char *problem_with);
 
 /* Waits for the next event of the node and returns it as JSON. Returns NULL when the node ends, and
- * at once without one. */
+ * at once without one. An update contains private keys. */
 char *bok_update_wait(void);
 ```
 

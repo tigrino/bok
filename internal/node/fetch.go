@@ -93,6 +93,7 @@ type nameFetcher struct {
 	makeTable  func(names.Lists) *names.Table
 	requestLen func() int
 	onLists    func() // may be nil
+	onAnswer   func() // a lighthouse has answered, may be nil
 
 	table   atomic.Pointer[names.Table] // nil while the names are switched off
 	changed atomic.Uint64               // new lists since the start
@@ -560,6 +561,9 @@ func (f *nameFetcher) receive(r reply) {
 	if state == names.FetchIgnored {
 		return
 	}
+	if state != names.FetchFailed && f.onAnswer != nil {
+		f.onAnswer()
+	}
 	replaced := state == names.FetchDone && f.replaceList(a, list)
 	f.record(a, state, len(r.message))
 	// Whoever asks now sees the new state as well.
@@ -624,6 +628,10 @@ func (f *nameFetcher) storeList(a *attempt, list *names.List) bool {
 // Nebula for the way through a relay, and the envelope of a sealed datagram.
 const relayOverhead = 64 + 52
 
+func (n *Node) requestLen() int {
+	return min(names.RequestLen, int(n.maxDatagram.Load())-relayOverhead)
+}
+
 // startFetching prepares the fetching for the node. The goroutine has to follow.
 func (n *Node) startFetching() {
 	f := newNameFetcher(n.log, n.options.Lists)
@@ -632,7 +640,7 @@ func (n *Node) startFetching() {
 	f.send = n.control.SendBok
 	f.hasTunnel = func(addr netip.Addr) bool { return n.control.GetHostInfoByVpnAddr(addr, false) != nil }
 	f.settings = n.names.Load
-	f.requestLen = func() int { return min(names.RequestLen, int(n.maxDatagram.Load())-relayOverhead) }
+	f.requestLen = n.requestLen
 	f.onLists = n.options.OnLists
 	f.makeTable = func(lists names.Lists) *names.Table {
 		var search []string
@@ -640,6 +648,9 @@ func (n *Node) startFetching() {
 			search = n.options.Search()
 		}
 		return names.NewTable(n.names.Load(), n.networks, search, n.control.CAPool(), lists)
+	}
+	if n.updater != nil {
+		f.onAnswer = n.updater.noteAnswer
 	}
 	f.configure(AskedLighthouses(n.options.Config, n.networks))
 	n.fetcher = f
@@ -675,6 +686,9 @@ func (n *Node) Refresh(missing bool) <-chan struct{} {
 func (n *Node) Rebind() {
 	if n.fetcher != nil {
 		n.fetcher.rebind()
+	}
+	if n.updater != nil {
+		n.updater.rebind()
 	}
 }
 

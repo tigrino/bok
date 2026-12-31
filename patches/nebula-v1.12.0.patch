@@ -1,6 +1,6 @@
 --- /dev/null
 +++ b/bok.go
-@@ -0,0 +1,55 @@
+@@ -0,0 +1,56 @@
 +package nebula
 +
 +import (
@@ -18,11 +18,12 @@
 +
 +func isBok(h *header.H) bool { return h.Type == header.Control && h.Subtype == subtypeBok }
 +
-+// BokHandler gets these messages. from are the VPN addresses in the certificate of the peer.
-+// message is valid only during the call. A reply that is not empty goes back through the same
-+// tunnel. The handler runs in the goroutine that reads the socket, so it must not block. It must
-+// not call SendBok either: Stop holds the lock of Control while it waits for this goroutine.
-+type BokHandler func(from []netip.Addr, message []byte) (reply []byte)
++// BokHandler gets these messages. peer is the certificate of the other node in exactly this tunnel,
++// and must not be changed. from are the VPN addresses in it. message is valid only during the call.
++// A reply that is not empty goes back through the same tunnel. The handler runs in the goroutine that
++// reads the socket, so it must not block. It must not call SendBok either: Stop holds the lock of
++// Control while it waits for this goroutine.
++type BokHandler func(peer *cert.CachedCertificate, from []netip.Addr, message []byte) (reply []byte)
 +
 +// SetBokHandler replaces the handler. Without one, messages are dropped.
 +func (c *Control) SetBokHandler(h BokHandler) {
@@ -50,7 +51,7 @@
 +	if h == nil || *h == nil {
 +		return
 +	}
-+	reply := (*h)(slices.Clone(hostinfo.vpnAddrs), message)
++	reply := (*h)(hostinfo.GetCert(), slices.Clone(hostinfo.vpnAddrs), message)
 +	if len(reply) == 0 || len(reply)+header.MaxOverhead > len(rxc.scratch) {
 +		return
 +	}

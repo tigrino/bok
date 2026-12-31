@@ -396,7 +396,7 @@ func TestNamesPanic(t *testing.T) {
 	f.settings = func() *names.Settings { panic("intended") }
 	n := &Node{log: f.nameService.log, service: f.nameService}
 	for range 2 {
-		if n.handle(nil, make([]byte, 100)) != nil {
+		if n.handle(nil, nil, make([]byte, 100)) != nil {
 			t.Error("answered")
 		}
 	}
@@ -531,7 +531,7 @@ func TestNamesInTunnel(t *testing.T) {
 	}
 
 	replies := make(chan []byte, 100)
-	phone.Control().SetBokHandler(func(from []netip.Addr, message []byte) []byte {
+	phone.Control().SetBokHandler(func(_ *cert.CachedCertificate, from []netip.Addr, message []byte) []byte {
 		if len(from) == 1 && from[0] == netip.MustParseAddr("10.20.30.1") {
 			replies <- bytes.Clone(message)
 		}
@@ -695,7 +695,7 @@ func TestLighthouseAndPhone(t *testing.T) {
 	m.Node = m.fixture.start()
 	request := make([]byte, 1100)
 	request[0], request[1] = 1, 1
-	if reply := m.handle([]netip.Addr{two}, request); !names.IsReply(reply) {
+	if reply := m.handle(nil, []netip.Addr{two}, request); !names.IsReply(reply) {
 		t.Errorf("%x", reply)
 	}
 

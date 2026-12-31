@@ -170,6 +170,9 @@ func runNode(path string, test bool) int {
 		LoadNames: func(*config.C) (*names.Settings, error) {
 			return bokconfig.LoadNames(path)
 		},
+		LoadUpdates: func(*config.C) (*bokconfig.Updates, error) {
+			return bokconfig.LoadUpdates(path)
+		},
 		StateDir: stateDirectory(),
 	})
 	if err != nil {
