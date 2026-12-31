@@ -1245,9 +1245,10 @@ and `bok invite` and `bok enroll` warn if a phone gets none although others have
 
 **Large certificates.** Each handshake contains the whole certificate, and every group makes it
 longer. From about 70 groups with 10 characters, the first packets have more than 1232 bytes, and
-from about 90 they are divided into fragments. Where a network drops those, two nodes never connect,
-without a word about the reason. This is the same in plain Nebula, where the packets are 52 bytes
-shorter. Now the program that signs warns, and so does the node itself.
+from about 90 they are divided into fragments. With the curve P256 it is about 65 and 85. Where a
+network drops those, two nodes never connect, without a word about the reason. This is the same in
+plain Nebula, where the packets are 52 bytes shorter. Now the program that signs warns, and so does
+the node itself.
 
 - **The size counts, not the number of groups.** Few long names or many networks have the same
   effect. The size can be calculated exactly from the certificate. The formula was compared with 400

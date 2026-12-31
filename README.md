@@ -10,7 +10,7 @@ find nothing to recognise.
 The name comes from Bok globules, small and dense dark nebulae that block the light
 behind them.
 
-> **Status:** the present version is 1.1.0. It is tested thoroughly in lab networks. Version 1.0.0,
+> **Status:** the present version is 1.2.0. It is tested thoroughly in lab networks. Version 1.0.0,
 > which sends the same packets between computers, has passed a first short test on the Internet,
 > directly and through a relay. How Bok does over weeks and against real filters is not known yet, so
 > keep another way to your computers at first.
@@ -156,9 +156,10 @@ ends, create a new one and change to it as described in
 **Number of groups.** With `-groups`, a certificate contains groups to which firewall rules can
 refer. It is part of the first packets of each connection. With too many groups or networks,
 these become too long for some lines, and the node cannot connect there. About 70 groups with
-names of ten characters fit without a warning. Above that, `bok-cert sign` warns, and so do
-`bok -test` and the log of the node. The certificate is written nevertheless, and works
-wherever longer packets get through. If you see the warning, use fewer or shorter groups.
+names of ten characters fit without a warning, with the curve P256 about 65. Above that,
+`bok-cert sign` warns, and so do `bok -test` and the log of the node. The certificate is
+written nevertheless, and works wherever longer packets get through. If you see the warning,
+use fewer or shorter groups.
 
 `bok-cert` is Nebula's certificate tool, and the certificates are normal Nebula
 certificates. Every node gets `ca.crt`, its own certificate and key, and the file
@@ -333,9 +334,10 @@ message. The code is the same for all phones, and this command shows it at any t
 bok network-code ca.crt
 ```
 
-If the program warns that the phone gets no groups although other phones have some, answer no and
-repeat the command with `-groups`. Otherwise the phone connects, but computers that let only certain
-groups in do not answer it. `bok invite` warns in the same way.
+If the program warns that the phone gets no groups although other phones have some, press Enter
+without a code, and repeat the command with `-groups`. Otherwise the phone connects, but
+computers that let only certain groups in do not answer it. `bok invite` warns in the same way.
+There, answer no.
 
 Before you type the code, read the name, addresses and groups that the program shows. They are
 exactly what it signs. The phone will trust every CA in the list, not only the one that signs.
