@@ -191,9 +191,10 @@ func (s *Store) isAccepted(e *stored) bool {
 	return e.accepts
 }
 
-// replaces reports whether e is a newer certificate for the same host as old.
+// replaces reports whether e is a newer certificate for the same host as old. If it ends earlier, both
+// are needed: the host can go back to the old one.
 func (e *stored) replaces(old *stored) bool {
-	return isNewer(e.signed, old.signed) && lower(e.crt.Name()) == lower(old.crt.Name()) &&
+	return isNewer(e.signed, old.signed) && !e.crt.NotAfter().Before(old.crt.NotAfter()) && lower(e.crt.Name()) == lower(old.crt.Name()) &&
 		!slices.ContainsFunc(old.crt.Networks(), func(n netip.Prefix) bool { return !hasAddr(e.crt, n.Addr()) })
 }
 

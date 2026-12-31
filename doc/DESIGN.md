@@ -3774,7 +3774,8 @@ own `NotBefore`. The clock does not matter.
 1. It does nothing for a certificate that is in the store already or is a CA. One with more than
    4096 bytes is not added and returned in `removed`.
 2. A certificate *replaces* an older one with the same name, compared without regard to the case of
-   ASCII letters, if it contains all addresses of the older one. If an accepted one in the store
+   ASCII letters, if it contains all addresses of the older one and does not end earlier. If it ends
+   earlier, both stay: the node can go back to the older one. If an accepted one in the store
    replaces the new one, the new one is not added. If the new one is accepted, those that it
    replaces are removed.
 3. If the store exceeds `MaxStore`, those that are not accepted are removed first, then those with

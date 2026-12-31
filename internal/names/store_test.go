@@ -346,3 +346,34 @@ func TestStoreRests(t *testing.T) {
 		t.Error("no limit")
 	}
 }
+
+// TestStoreShortRenewal: a node gets a certificate for a day and then goes back to its earlier one.
+func TestStoreShortRenewal(t *testing.T) {
+	ca := newCA(t)
+	pool := ca.pool()
+	long, short := ca.sign("nas", "10.20.30.5/24", -10, 300), ca.sign("nas", "10.20.30.5/24", -1, 1)
+	for name, order := range map[string][]cert.Certificate{"short last": {long, short}, "long again": {long, short, long}, "short first": {short, long}} {
+		s := &Store{}
+		for _, c := range order {
+			s.Add(c, pool)
+		}
+		for days, want := range map[int]cert.Certificate{0: short, 2: long, 40: long} {
+			now := start.Add(time.Duration(days) * day)
+			l, _ := s.List(pool, now)
+			table := NewTable(Default(), phone, nil, pool, Lists{phone[0].Addr(): l})
+			hosts := table.Hosts(now)
+			if r := table.Lookup("nas.bok", now); r.Kind != Known || len(hosts) != 1 || hosts[0].Fingerprint != fingerprintOf(t, want) || hosts[0].Problem != "" {
+				t.Errorf("%s, after %d days: %+v, %+v", name, days, r, hosts)
+			}
+		}
+	}
+	// Certificates for a day do not pile up.
+	s := &Store{}
+	s.Add(long, pool)
+	for i := range 20 {
+		s.Add(ca.sign("nas", "10.20.30.5/24", float64(i)-20, float64(i)-19), pool)
+	}
+	if len(s.entries) != 2 {
+		t.Errorf("%d certificates", len(s.entries))
+	}
+}
