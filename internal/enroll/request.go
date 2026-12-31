@@ -30,11 +30,11 @@ func NewRequest(name, nodeKey string) (r *Request, state string, err error) {
 	if nodeKey == "" {
 		rand.Read(node)
 	} else {
-		var curve cert.Curve
-		node, _, curve, err = cert.UnmarshalPrivateKeyFromPEM([]byte(nodeKey))
-		if err != nil || curve != cert.Curve_CURVE25519 {
-			return nil, "", fail(codeKey, "node key: not a private key for Curve25519")
+		private, err := parseNodeKey(nodeKey)
+		if err != nil {
+			return nil, "", err
 		}
+		node = private.Bytes()
 	}
 	// A new one for each request, so that a reply can only be read with its state.
 	encryption := make([]byte, 32)
@@ -45,6 +45,17 @@ func NewRequest(name, nodeKey string) (r *Request, state string, err error) {
 		return nil, "", err
 	}
 	return s.request, s.text(), nil
+}
+
+// parseNodeKey reads a private key as PEM text.
+func parseNodeKey(text string) (*ecdh.PrivateKey, error) {
+	key, _, curve, err := cert.UnmarshalPrivateKeyFromPEM([]byte(text))
+	if err == nil && curve == cert.Curve_CURVE25519 {
+		if private, err := ecdh.X25519().NewPrivateKey(key); err == nil {
+			return private, nil
+		}
+	}
+	return nil, fail(codeKey, "node key: not a private key for Curve25519")
 }
 
 // ParseRequest reads the text form of a request and checks it.
