@@ -1639,12 +1639,15 @@ Accepted for now:
 - a node offers all its addresses to the others, also those of other VPNs, unless
   `lighthouse.local_allow_list` forbids it
 - if another node of the network answers at an address of a peer, the node blocks this address for
-  this peer until Bok is restarted. A reload does not end the block. This is a fault of Nebula
-  1.12.0, whose function that lifts such blocks is never called. It needs two nodes with the same
-  private address in different LANs, for example in two homes. A visitor in the second LAN then
-  does not use the address of the peer any more after returning to the first one. Different address
-  ranges in each LAN avoid it. The chance is low, so Bok does not change this for now. A later
-  version could lift the block after some time or when the network changes
+  this peer. The block ends when the node has connected with the peer in another way, for example
+  through a relay, and gets its addresses again from a lighthouse. Until then, only a restart of Bok
+  helps, a reload does not. This comes from Nebula 1.12.0, whose function `ResetBlockedRemotes` is
+  never called. It needs two nodes with the same private address in different LANs, for example in
+  two homes. After a visit in the second LAN, the peer cannot be reached in the first one while the
+  internet connection is down. A lighthouse in the LAN stays unreachable with internet, too, because
+  its address does not come from other lighthouses. Different address ranges in each LAN avoid this.
+  The chance is low, so Bok does not change it for now. A later version could lift the block after
+  some time or when the network changes
 
 Avoid port 4242 in Bok deployments.
 
