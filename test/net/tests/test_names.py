@@ -752,8 +752,11 @@ def judge_exchange(t, ask, data):
     answer("ignored fields, another hash", names.request(9, names.ZEROS, 200, rest=os.urandom(154)), 0, data[:150])
     good = names.request(0, digest, 300)
     for what, raw in (("49 bytes", good[:49]), ("10 bytes", good[:10]), ("2 bytes", good[:2]), ("1 byte", good[:1]), ("empty", b""), ("an answer", names.reply(b"12345678", 0, digest, length, bytes(100))),
-                      *((f"version {v}", bytes([v]) + good[1:]) for v in (0, 2, 255)), *((f"kind {k}", good[:1] + bytes([k]) + good[2:]) for k in (0, 2, 3, 255))):
+                      *((f"version {v}", bytes([v]) + good[1:]) for v in (0, 2, 255)), *((f"kind {k}", good[:1] + bytes([k]) + good[2:]) for k in (0, 2, 4, 255))):
         answer(what, raw, 0, None)
+    # Kind 3 is a question for updates, since 1.3.0. Without one, the lighthouse says "nothing there", see updates.answers.
+    raw = ask(good[:1] + b"\3" + good[2:])
+    t.check(raw is None or raw == names.reply(good[2:10], 0, names.ZEROS, 0, kind=4), f"kind 3: {raw and raw[:60]!r}")
     return count
 
 

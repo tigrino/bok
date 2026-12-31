@@ -877,7 +877,10 @@ def existing_certificate(t):
     t.need(desk.run(q.text, "-name", "phone", "-check", q.code, out="a.reply").returncode == 0, "the first enrolment")
     crt = desk.read("a.reply.crt")
     desk.write("mine.crt", crt)
-    desk.write("two.crt", crt * 2)
+    # The record of bok update, the newest one first, and a file with certificates of two phones.
+    renewed = desk.ca.issue("phone", q.node, networks=["10.20.30.7/24"], groups=["renewed"]).pem
+    desk.write("record.crt", renewed + crt)
+    desk.write("two.crt", crt + desk.ca.issue("tablet", os.urandom(32), networks=["10.20.30.8/24"]).pem)
     again = secret_phone(t, node=phone.node, existing=True)
     r = desk.run(again.request.text, "-cert", "mine.crt", "-check", again.request.code, out="b.reply", networks=None)
     t.need(r.returncode == 0, f"-cert: {r.err}")
@@ -885,12 +888,16 @@ def existing_certificate(t):
     t.check(not desk.exists("b.reply.crt") and "Certificate:" not in r.out, "no new certificate is written or mentioned")
     t.check("Existing certificate, no new one is signed" in r.err, "the summary says so")
 
+    r = desk.run(again.request.text, "-cert", "record.crt", "-check", again.request.code, out="c.reply", networks=None)
+    if t.check(r.returncode == 0, f"-cert with a record of bok update: {r.err!r}"):
+        t.equal(again.open(desk.read("c.reply")).cert.pem, renewed, "the first certificate of the record")
+
     def bad(what, error, *flags, request=again.request, networks=None, cert="mine.crt"):
         desk.refused(what, error, request.text, "-cert", cert, "-check", request.code, *flags, networks=networks)
     for flags in (("-name", "x"), ("-groups", "x"), ("-duration", "1h")):
         bad(f"-cert with {flags[0]}", f"-cert and {flags[0]} exclude each other", *flags)
     bad("-cert with -networks", "-cert and -networks exclude each other", networks="10.20.30.7/24")
-    bad("two certificates", ".*more than one certificate", cert="two.crt")
+    bad("certificates of two phones", ".*more than one certificate", cert="two.crt")
     bad("another node key", "certificate: does not belong to the node key of this request", request=secret_phone(t).request)
     other = Authority()
     desk.write("other.crt", other.issue("phone", q.node, networks=["10.20.30.7/24"]).pem)

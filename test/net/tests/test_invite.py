@@ -30,7 +30,7 @@ from test_enroll import CHECK, CONFIG, INVALID_NAMES, KEY, PASSPHRASE, Desk, Net
 LIB = os.path.dirname(os.path.abspath(enroll.__file__))
 SIGN = "Type yes to sign: "
 STOPPED = "stopped, nothing was signed"
-SEEN = "If somebody else could have seen the codes, block this certificate and change the network key."
+SEEN = "If somebody else could have seen the codes, first block this certificate on all lighthouses, then change the network key."
 SCAN = "Scan this with the app. Enter ends it."
 SMALL = "The window is too small."
 HALF_BLOCKS = "\u2580\u2584\u2588"

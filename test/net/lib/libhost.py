@@ -27,6 +27,7 @@ FUNCTIONS = {
     "bok_generate_network_key": (True, ""), "bok_generate_node_keys": (True, ""),
     "bok_enroll_request": (True, "TT"), "bok_enroll_open": (True, "TTT"), "bok_invite_open": (True, "TITT"),
     "bok_start_names": (True, "TTTTIII"), "bok_names": (True, "TTT"),
+    "bok_update_begin": (True, "TTITT"), "bok_update_wait": (True, ""),
 }
 
 
@@ -47,8 +48,8 @@ class Host:
         self.lib = ctypes.CDLL(self.path)
         for name, (text, args) in FUNCTIONS.items():
             f = getattr(self.lib, name, None)
-            if f is None and name.startswith(("bok_enroll_", "bok_invite_", "bok_start_names", "bok_names")):
-                continue  # a library without enrolment, invitations or names, sections 12.3 and 15.11
+            if f is None and name.startswith(("bok_enroll_", "bok_invite_", "bok_start_names", "bok_names", "bok_update_")):
+                continue  # a library without enrolment, invitations, names or updates, sections 12.3, 15.11 and 17.11
             f.restype = ctypes.c_void_p if text else None
             f.argtypes = [ctypes.c_char_p if a == "T" else ctypes.c_int for a in args]
         self.lib.bok_free.restype, self.lib.bok_free.argtypes = None, [ctypes.c_void_p]

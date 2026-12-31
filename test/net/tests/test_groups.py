@@ -76,7 +76,8 @@ def check(t):
     t.equal(shown(c), (["phones"], False), "names switched off")
     t.equal(list(c), ["name", "not_before", "not_after", "fingerprint", "groups", "groups_cut"], "fields of certificate and their order")
     v = host.json("bok_version")
-    t.equal((v["interface"], sorted(v)), (1, ["bok", "enroll", "interface", "invite", "names", "nebula"]), "bok_version stays as it is")
+    # update came with 1.3.0, see updates.version.
+    t.equal((v["interface"], sorted(set(v) - {"update"})), (1, ["bok", "enroll", "interface", "invite", "names", "nebula"]), "bok_version stays as it is")
 
 
 # --- entries of bok_names ---
@@ -387,7 +388,9 @@ def order(t):
 
 def neutral(text):
     """An output without times, fingerprints, codes, keys and versions."""
-    for pattern, sign in ((r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d)?(Z| UTC|\.\d+\S*)?", "TIME"), (r"[0-9a-f]{64}", "FINGERPRINT"), (r"\b[0-9A-Z]{4}(-[0-9A-Z]{4}){3}\b", "CODE"), (r"bok(rep|inv)1:\S+", "TEXT"), (r"\d+ characters", "LENGTH")):
+    for pattern, sign in ((r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d)?(Z| UTC|\.\d+\S*)?", "TIME"), (r"[0-9a-f]{64}", "FINGERPRINT"), (r"\b[0-9A-Z]{4}(-[0-9A-Z]{4}){3}\b", "CODE"), (r"bok(rep|inv)1:\S+", "TEXT"), (r"\d+ characters", "LENGTH"),
+                          # Another advice since 1.3.0.
+                          (r"If somebody else could have seen the codes, [^.]*\.", "ADVICE")):
         text = re.sub(pattern, sign, text)
     return text
 

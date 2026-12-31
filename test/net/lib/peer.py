@@ -25,8 +25,8 @@ NAMES = 0xB0  # subtype of a control message, section 15.6
 _GCM = None
 
 
-def gcm(key, counter, data, additional=b"", opened=False):
-    """AES-256-GCM as Noise uses it. Returns None if the tag is wrong."""
+def gcm(key, counter, data, additional=b"", opened=False, start=bytes(4)):
+    """AES-256-GCM as Noise uses it, with start and counter as nonce. Returns None if the tag is wrong."""
     global _GCM
     c = wire._C
     if not _GCM:
@@ -38,7 +38,7 @@ def gcm(key, counter, data, additional=b"", opened=False):
     ctx = c.EVP_CIPHER_CTX_new()
     try:
         out, n = ctypes.create_string_buffer(len(data) + 32), ctypes.c_int(0)
-        c.EVP_CipherInit_ex(ctx, _GCM, None, key, struct.pack("!IQ", 0, counter), int(not opened))
+        c.EVP_CipherInit_ex(ctx, _GCM, None, key, start + struct.pack("!Q", counter), int(not opened))
         if tag:
             c.EVP_CIPHER_CTX_ctrl(ctx, wire._SET_TAG, 16, ctypes.c_char_p(tag))
         if additional:
@@ -113,7 +113,9 @@ def _read_payload(raw, public):
         at = len(inner) - 66  # tag, length and the 64 bytes of the signature, which can contain any bytes
         c = enroll.der(0x30, inner[:at] + enroll.der(0x82, public) + inner[at:])
         return enroll.parse_cert(2, c), fields.get(2, 0), fields.get(3, 0)
-    return enroll.parse_cert(1, c), fields.get(2, 0), fields.get(3, 0)
+    c = enroll.parse_cert(1, c)
+    c.public = public   # it is missing in the handshake
+    return c, fields.get(2, 0), fields.get(3, 0)
 
 
 @dataclass
@@ -139,6 +141,7 @@ class Peer:
     names    is called with (tunnel, message) for each message of the kind of section 15.6 and
              returns the replies
     packet   the same for IP packets, returns IP packets
+    key      one key or several. The first one is for sending
     offset   wrong clock in seconds
     silent   answers nothing at all, as if the computer was off
     loss     share of the datagrams that get lost, in each direction
@@ -151,6 +154,7 @@ class Peer:
         self.networks = [ipaddress.ip_interface(n) for n in cert.networks]
         self.vpn = str(self.networks[0].ip)
         self.events = []        # (time, text) of tunnels that began
+        self.accepts = None     # a function that decides about the certificate of the other side
 
         def opened():
             s = socket.socket(socket.AF_INET6 if family == 6 else socket.AF_INET, socket.SOCK_DGRAM)
@@ -161,6 +165,14 @@ class Peer:
         self.port = self.socket.getsockname()[1]
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start()
+
+    @property
+    def key(self):
+        return self.keys[0] if self.keys else None
+
+    @key.setter
+    def key(self, value):
+        self.keys = value if isinstance(value, list) else [value] if value else []
 
     def close(self):
         """Disappears without a word."""
@@ -195,7 +207,7 @@ class Peer:
             if self.silent or random.random() < self.loss:
                 continue
             if self.key:
-                d = wire.decode(data, [self.key])
+                d = wire.decode(data, self.keys)
                 if not d or d.form == "decoy":
                     continue
                 data = d.plain
@@ -260,6 +272,8 @@ class Peer:
                 noise.h, noise.ck, noise.key, noise.n = keep
                 return
             cert, _, remote = _read_payload(plain, static)
+            if self.accepts and not self.accepts(cert):
+                return
             one, two = noise.derive(b"")
             self.tunnels[index] = Tunnel(cert, at, index, remote, one, two)
 

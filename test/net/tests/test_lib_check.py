@@ -30,9 +30,9 @@ def fields(t, value, expected, what):
 def version(t):
     """bok_version: exact fields, the versions of the program, one line"""
     v = Host(t).json("bok_version")
-    # The field names is missing until the library has all functions of section 15.11.
-    fields(t, v, {"bok": str, "nebula": str, "interface": int, "enroll": int, "invite": int, **({"names": int} if "names" in v else {})}, "bok_version")
-    t.equal(v.get("names", 1), 1, "version of the names")
+    # The field names is missing until the library has all functions of section 15.11, and update until it has those of 17.11.
+    fields(t, v, {"bok": str, "nebula": str, "interface": int, "enroll": int, "invite": int, **{k: int for k in ("names", "update") if k in v}}, "bok_version")
+    t.equal((v.get("names", 1), v.get("update", 1)), (1, 1), "versions of the names and of the updates")
     t.equal((v["enroll"], v["invite"]), (1, 1), "versions of the formats of enrolment and invitations")
     t.equal(v["interface"], 1, "version of the interface")
     t.check(re.fullmatch(r"1\.\d+\.\d+\S*", v["nebula"]), f"version of Nebula: {v['nebula']}")
@@ -49,9 +49,9 @@ def check_valid(t):
         t.need("error" not in r, f"{what} is valid: {r}")
         return r
     r = ok("the base", c)
-    # names and fingerprint belong to the names of hosts, see names.check.
+    # names and fingerprint belong to the names of hosts, see names.check, updates is new in 1.3.0, see updates.field_of_check.
     more = "names" in r
-    fields(t, r, {"certificate": dict, "networks": list, "unsafe_routes": list, "mtu": int, "dns": NULL, "warnings": list, **({"names": dict} if more else {})}, "bok_check")
+    fields(t, r, {"certificate": dict, "networks": list, "unsafe_routes": list, "mtu": int, "dns": NULL, "warnings": list, **({"names": dict} if more else {}), **({"updates": bool} if "updates" in r else {})}, "bok_check")
     p = json.loads(t.run(t.bok_cert, "print", "-json", "-path", t.path("phone.crt")).out)
     details = (p[0] if isinstance(p, list) else p)["details"]
     t.equal(r["certificate"]["name"], "phone", "name")

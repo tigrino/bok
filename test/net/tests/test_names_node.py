@@ -1051,6 +1051,9 @@ def request_sizes(t):
             t.need(t.wait(lambda: p.states() == ["current"] * len(p.beacons), 25, "all lists", 0.05), "all lists have arrived")
             p.stop()
             time.sleep(0.05)
+            # On a busy computer the recording comes later than the requests.
+            arrived = {parse_message(raw).size for b in p.beacons for _, raw in b.requests}
+            t.wait(lambda: arrived <= {len(x.plain) - 32 for _, x in lab.decode(lab.capture.select(src=[p.node.addr], since=since))}, 5, "the recording", 0.1)
             for d, x in lab.decode(lab.capture.select(src=[p.node.addr], since=since)):
                 if x.plain[:1] != b"\x16" or x.plain[1] != 0xB0:
                     continue
@@ -1071,7 +1074,8 @@ def request_sizes(t):
             judge_requests(t, p, largest, stored is not None)
             [b.requests.clear() for b in p.beacons]
         # Header and tag of Nebula around the request. A repetition has the same length inside, only the padding differs.
-        t.check({n for _, n, _ in datagrams} == {*first, *further}, "the recorded datagrams contain requests of these lengths and no others")
+        recorded, arrived = {n for _, n, _ in datagrams}, {*first, *further}
+        t.check(recorded == arrived, f"the recorded datagrams contain requests of these lengths and no others: only recorded {sorted(recorded - arrived)}, only arrived {sorted(arrived - recorded)}")
         return first, further, [len(d) for d, _, again in datagrams if not again]
     for bound, largest in ((1232, 1100), (576, 460)):
         what = f"max_datagram {bound}"

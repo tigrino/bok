@@ -269,7 +269,8 @@ def main():
     nebula = os.path.abspath(args.nebula) if args.nebula else build_nebula(out)
     env = {"libbok": os.path.abspath(args.libbok), "root": ROOT, "bok": args.bok, "bok_cert": args.bok_cert, "nebula": nebula, "pki": make_pki(args.bok_cert, out),
            "previous": build_previous(out) if any(t.previous for t in tests) else None,
-           "release_110": build_previous(out, "v1.1.0", "release-1.1.0") if any(t.previous for t in tests) else None}
+           "release_110": build_previous(out, "v1.1.0", "release-1.1.0") if any(t.previous for t in tests) else None,
+           "release_120": build_previous(out, "v1.2.0", "release-1.2.0") if any(t.previous for t in tests) else None}
     work = f"{out}/work"
     shutil.rmtree(work, ignore_errors=True)
 

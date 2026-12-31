@@ -6,6 +6,7 @@ something can also create it wrongly, for tests of the other side. Curve arithme
 Python and not constant in time, which does not matter for keys that exist only in a test.
 """
 import base64
+import functools
 import hashlib
 import hmac
 import ipaddress
@@ -101,13 +102,14 @@ def _secret(seed):
     return int.from_bytes(h[:32], "little") & ~7 & ~(1 << 255) | 1 << 254, h[32:]
 
 
+@functools.lru_cache
 def ed25519_public(seed):
     return _encode(_mul(_secret(seed)[0], BASE))
 
 
 def ed25519_sign(seed, message, context=None):
     a, prefix = _secret(seed)
-    public = _encode(_mul(a, BASE))
+    public = ed25519_public(bytes(seed))
     r = _hash(context, prefix, message) % L
     point = _encode(_mul(r, BASE))
     return point + ((r + _hash(context, point, public, message) * a) % L).to_bytes(32, "little")
