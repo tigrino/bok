@@ -1234,21 +1234,51 @@ def new_host(t):
     t.check(p.ask("nas.bok").addrs == ["10.20.30.5"], "known names are answered")
 
 
-@test(secs=8, library=True)
+@test(secs=12, library=True)
 def waiting_queries(t):
-    """Lookups directly after the start wait for the first list, at most 32 of them"""
+    """Lookups directly after the start wait for the first list, at most 32 of them and at most 2 seconds after the beginning of the round"""
     p = prepare(t)
-    p.beacons[0].data = pack_list([make("n0.bok", 100), make("n1.bok", 101)])  # one part
-    p.beacons[0].delay = 0.5
-    p.start()
-    s = p.udp()
-    for i in range(40):
-        p.send(query(f"n{i % 2}.bok", number=i), s=s)
-    begun, early, late = time.monotonic(), [], []
-    while raw := p.receive(2.5, s):
-        (early if time.monotonic() - begun < 0.35 else late).append(parse(raw))
-    t.equal((len(early), {m.code for m in early}), (8, {SERVFAIL}), "the queries for which there was no place")
-    t.equal((len(late), {tuple(m.addrs) for m in late}), (32, {("10.20.30.100",), ("10.20.30.101",)}), "the others get their address when the list arrives")
+    b = p.beacons[0]
+    # One certificate fits into the reply to the shortest first request of 300 bytes. With two of them, a short request needs a
+    # second one, and with a late tunnel the list then comes after the 2 seconds.
+    b.data = pack_list([make("n.bok", 100)])
+    t.need(len(b.data) <= 300 - names.HEAD, "precondition: a list of one part")
+
+    def attempt(delay):
+        """Starts the phone and sends 40 queries at once. Returns the times of the last query and of the list, seconds since the
+        start, and the answers with their times."""
+        b.delay = delay
+        b.requests.clear()
+        # The phone refuses every packet from the second of its start, so a start at the end of one brings the tunnel sooner.
+        time.sleep((0.85 - time.time()) % 1)
+        p.start()
+        s = p.udp()
+        for i in range(40):
+            p.send(query("n.bok", number=i), s=s)
+        sent, got = time.time() - p.started, []
+        while raw := p.receive(2.5, s):
+            got.append((time.time() - p.started, parse(raw)))
+        s.close()
+        p.stop()
+        t.equal(sorted(m.number for _, m in got), list(range(40)), "each query has one answer")
+        return sent, b.requests[0][0] - p.started + delay if b.requests else 99, got
+    for turn in range(1, 6):
+        sent, arrives, got = attempt(0.5)
+        if sent < arrives - 0.2 and arrives < 1.7:
+            break
+        # On a busy computer the queries or the tunnel can be too late. Then this start says nothing.
+    t.need(sent < arrives - 0.2 and arrives < 1.7, f"precondition: the queries are sent {sent:.1f} s and the list {arrives:.1f} s after the start, in one of 5 starts")
+    failed, found = [at for at, m in got if m.code == SERVFAIL], [at for at, m in got if m.addrs == ["10.20.30.100"]]
+    t.note(starts=turn, list=round(arrives, 2), refused=round(max(failed, default=0), 2), found=round(max(found, default=0), 2))
+    t.equal((len(failed), len(found)), (8, 32), "8 queries for which there was no place, and 32 that get the address")
+    t.check(max(failed, default=99) < arrives, "the 8 do not wait")
+    t.check(min(found, default=0) > arrives - 0.05 and max(found, default=99) < arrives + 0.5, "the others get their answer when the list arrives")
+    # A list that comes too late: nobody waits longer than 2 seconds.
+    _, arrives, got = attempt(2.6)
+    failed = sorted(at for at, m in got if m.code == SERVFAIL)
+    t.note(late_list=round(arrives, 2), given_up=round(max(failed, default=0), 2))
+    t.equal(len(failed), 40, "queries without an answer in time")
+    t.check(failed and failed[7] < 1.5 < failed[8] and failed[-1] < 2.4, f"8 at once, the others after 2 seconds: {failed and [round(failed[i], 1) for i in (0, 7, 8, -1)]}")
 
 
 @test(secs=14, library=True)
