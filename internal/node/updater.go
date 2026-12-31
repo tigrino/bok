@@ -26,7 +26,8 @@ const (
 	minUpdatePause = 60 * time.Minute
 	maxUpdatePause = 75 * time.Minute
 	// earlyUpdates is how long a phone asks every minute if nobody answers, because a slow handshake must
-	// not look like broken settings. After that, it asks every latePause.
+	// not look like broken settings. After that, it asks every latePause, or less if there is an answer about
+	// names, see plan.
 	earlyUpdates = 10 * time.Minute
 	latePause    = 10 * time.Minute
 	// updateLook is how often a phone that is awake compares the clock. The timers of Go stand still
@@ -92,14 +93,15 @@ type updater struct {
 	refused  uint8         // problem with the last package that was signed correctly, or 0
 	with     uint32        // its time
 	reached  bool          // a lighthouse has answered in this run, whatever the question was
-	answered time.Duration // the last answer to a question for an update
+	fed      bool          // a lighthouse has answered a question for an update in this run
+	answered time.Duration // the last such answer
 
 	// searching is true until a lighthouse has answered a question for an update. Only such an answer puts the
-	// next question off by an hour. Everything else could be lost: a question that was sent before there was a
-	// network, or an answer about names.
+	// next question off by an hour at once. Everything else could be lost: a question that was sent before
+	// there was a network, or an answer about names. The exception are lighthouses that know no updates, see
+	// plan.
 	searching bool
 	first     time.Duration // when the search began
-	early     int           // how many questions were sent in it
 	next      time.Duration // when to ask again
 }
 
@@ -188,7 +190,7 @@ func (u *updater) begin(state UpdateState) {
 
 // search asks now, and again and again until a lighthouse answers. It needs mu.
 func (u *updater) search() {
-	u.searching, u.first, u.early = true, u.uptime(), 0
+	u.searching, u.first = true, u.uptime()
 	u.askAgain()
 }
 
@@ -217,24 +219,29 @@ func (u *updater) rebind() {
 	case !u.began:
 	case u.searching:
 		u.askAgain()
-	case u.state.Allowed && (isStuck || now-u.answered > freshAnswer):
+	case u.knowsNone(), u.state.Allowed && (isStuck || now-u.answered > freshAnswer):
 		u.search()
 	}
 }
 
-// noteAnswer notes that a lighthouse has answered a question for an update, or a request for the list of
-// names. The latter shows that there is a tunnel now, so it is a good moment to ask.
-func (u *updater) noteAnswer(isUpdate bool) {
+// noteNames notes that a lighthouse has answered a request for the list of names. The first time, this shows
+// that there is a tunnel now, so it is a good moment to ask. The search begins anew, because its time without
+// a network says nothing about the lighthouse.
+func (u *updater) noteNames() {
+	u.mu.Lock()
+	if !u.reached && u.searching {
+		u.search()
+	}
+	u.mu.Unlock()
+	u.noteReached()
+}
+
+// noteReached reports the first answer of a lighthouse. It must not change the search: the lock was free
+// since the answer was handled, and a new search may have begun meanwhile.
+func (u *updater) noteReached() {
 	u.mu.Lock()
 	before := u.reached
 	u.reached = true
-	switch {
-	case isUpdate && u.searching:
-		u.searching = false
-		u.plan(u.uptime())
-	case !isUpdate && !before && u.began && u.searching:
-		u.askAgain()
-	}
 	u.mu.Unlock()
 	if !before {
 		u.log.Info("A lighthouse has answered")
@@ -244,8 +251,17 @@ func (u *updater) noteAnswer(isUpdate bool) {
 	}
 }
 
+// knowsNone reports whether the lighthouses seem to know no updates, as those of version 1.2.0 and older:
+// they have answered about names, but never about updates. It needs mu.
+func (u *updater) knowsNone() bool { return u.reached && !u.fed }
+
 // plan sets the time of the next questions. It needs mu.
 func (u *updater) plan(now time.Duration) {
+	// Without this, a phone would ask lighthouses that know no updates every 10 minutes for ever. Without
+	// permission, it only wanted to know whether one answers.
+	if u.searching && now-u.first >= earlyUpdates && (u.knowsNone() || u.reached && !u.state.Allowed) {
+		u.searching = false
+	}
 	if !u.searching {
 		var random [4]byte
 		io.ReadFull(u.random, random[:]) // the random numbers of the system never fail
@@ -253,9 +269,12 @@ func (u *updater) plan(now time.Duration) {
 		u.next = now + minUpdatePause + time.Duration(binary.BigEndian.Uint32(random[:])%(spread+1))*time.Second
 		return
 	}
+	// The time decides, not the number of questions. One that is asked early, or falls together with one on
+	// its way, must not take the place of the next.
+	i := slices.IndexFunc(firstQuestions, func(d time.Duration) bool { return u.first+d > now })
 	switch {
-	case u.early < len(firstQuestions):
-		u.next = max(now, u.first+firstQuestions[u.early])
+	case i >= 0:
+		u.next = u.first + firstQuestions[i]
 	case now-u.first < earlyUpdates:
 		u.next = now + updateLook
 	default:
@@ -328,8 +347,8 @@ func (u *updater) due() (questions []request, next time.Duration) {
 		}
 	}
 	if u.mayAsk() && now >= u.next {
-		if !u.searching {
-			u.searching, u.first, u.early = true, now, 0
+		if !u.searching && !u.knowsNone() {
+			u.searching, u.first = true, now
 		}
 		for _, a := range u.asked {
 			if a.fetch == nil && now >= a.rests {
@@ -337,7 +356,6 @@ func (u *updater) due() (questions []request, next time.Duration) {
 				a.began, a.since, a.sent, a.bytes, a.header = now, now, 0, 0, nil
 			}
 		}
-		u.early++
 		u.plan(now)
 	}
 
@@ -421,10 +439,14 @@ func (u *updater) receive(r reply) {
 	now := u.uptime()
 	a.since, a.sent = now, 0
 	a.bytes += len(r.message)
-	u.answered = now
+	u.fed, u.answered = true, now
+	if u.searching {
+		u.searching = false
+		u.plan(now)
+	}
 	data, allowed := fetch.Received(), u.state.Allowed
 	u.mu.Unlock()
-	u.noteAnswer(true)
+	u.noteReached()
 
 	if !allowed {
 		u.finish(a, 0)

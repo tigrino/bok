@@ -6005,9 +6005,9 @@ not change it, and must not call `MarshalForHandshakes` (section 16.5).
 
 **When.** The node asks each lighthouse of `AskedLighthouses` (section 15.9) in a *search*. It asks
 at once, after 10 and 30 seconds, then every minute (90, 150 seconds and so on), and from 10 minutes
-on every 10 minutes. **Only the answer of a lighthouse to a question for updates ends the search.**
-A slow handshake would otherwise look like broken settings (section 17.10), and a question that was
-sent before there was a network would be lost. A search begins
+on every 10 minutes. **Only the answer of a lighthouse to a question for updates ends the search**,
+with the exception below. A slow handshake would otherwise look like broken settings (section
+17.10), and a question that was sent before there was a network would be lost. A search begins
 
 - when the app calls `bok_update_begin` for the first time after a start
 - when a later call changes `ask` from 0 to 1, because the user expects that something happens then.
@@ -6018,10 +6018,19 @@ sent before there was a network would be lost. A search begins
   is waiting
 - with a new lighthouse after a reload
 
-During a search, `bok_rebind` and the first answer of a lighthouse about names lead to a question at
-once: there is a way to it now. Questions that have waited for more than one second are given up for
-that. A transfer that breaks off is begun again after 10 minutes, but only once in a row, because a
-hacked lighthouse could do it each time.
+During a search, `bok_rebind` leads to a question at once. The first answer of a lighthouse about
+names in this run begins the search anew: there is a way to it now, and the time before says nothing
+about it. Questions that have waited for more than one second are given up for both. The times above
+count from the beginning of the search, so a question in between takes the place of none. A transfer
+that breaks off is begun again after 10 minutes, but only once in a row, because a hacked lighthouse
+could do it each time.
+
+**Lighthouses that know no updates** (version 1.2.0 and older) answer about names, but never about
+updates. A phone would ask them every 10 minutes for ever. So if in this run there was an answer
+about names and none about updates, the search ends with the first question after 10 minutes, and
+from then on there is one question every 60 to 75 minutes, without a search. An answer about updates
+ends this state until the next start. The events above begin a new search as always. If nobody has
+answered anything, the search goes on.
 
 After the search, a goroutine looks once a minute at `CLOCK_BOOTTIME`, which also counts the time
 asleep. Go's timers stand still while the phone sleeps, so it looks after one minute of being awake
@@ -6039,8 +6048,10 @@ only falls silent has no such consequence, because that is what a bad network lo
 new" during an exchange ends it without a consequence: the package was removed.
 
 **Without permission,** that is with `ask` 0 or without `fetch: true`, there is only the search
-after the start. The node fetches nothing, and names the problem `off`. So the app learns that a
-lighthouse was reached, and the administrator that this phone takes no updates.
+after the start or with a new lighthouse. The node fetches nothing, and names the problem `off`. So
+the app learns that a lighthouse was reached, and the administrator that this phone takes no
+updates. This search ends with the first question after 10 minutes at the latest if a lighthouse has
+answered anything in this run. After an answer about names only, `bok_rebind` begins a new one.
 
 **The two times.** The app stores them for good and passes them after each start.
 
