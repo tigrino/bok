@@ -5505,8 +5505,8 @@ update 1` followed by the header. So the content cannot be moved under another h
 **Plaintext.** That of section 13.5 without the signature. Its first 32 bytes are the public node
 key instead of the hash of a request. Node key and time must be those of the header. The repetition
 costs 36 bytes and leaves the parser as it is. The configuration can be empty: "the settings stay as
-they are". This is reserved for computers, and the library refuses it. There is no field for later
-additions. Another content is another version.
+they are". This is reserved for computers, and the library refuses it as `settings`. There is no
+field for later additions. Another content is another version.
 
 **Signature.** Ed25519ctx with the key of the CA over everything in front of it, with the context
 `bok update 1`. By section 13.5 it can never be valid as that of a certificate, and by its context
@@ -5527,8 +5527,10 @@ compressed, as in section 13.2.
 
 **Test vectors,** calculated with an independent program in Python, whose X25519, Ed25519, HKDF and
 ChaCha20-Poly1305 are written from the specifications. Keys, CA and certificate are those of section
-13.10, also the ephemeral key of HPKE. The second package has a time one second later, the second CA
-below behind the first one, a second network key `a0a1...bf`, and is signed by the first CA.
+13.10, also the ephemeral key of HPKE. The network tests contain a second implementation, which
+makes the same first package byte for byte. The second package has a time one second later, the
+second CA below behind the first one, a second network key `a0a1...bf`, and is signed by the first
+CA.
 
 ```
 plaintext of the first package
@@ -5750,9 +5752,10 @@ Curve25519, name, networks and unsafe networks. A file with one certificate, fro
     written to a new file whose name ends in `.tmp`, flushed, and renamed. Its mode is set through
     the open file, because somebody could have put a link in its place. Directly before renaming the
     record, read it again: if it is not the one of step 2, somebody else has changed it, and the
-    program ends with an error. Modes: record and package 0644, state 0600. The package is
-    encrypted, and the service of a lighthouse has to read it.
-11. Print the result.
+    program ends with an error. Modes: record and package 0644, whatever the umask is, state 0600.
+    The package is encrypted, and the service of a lighthouse has to read it.
+11. Print the result. The line about the certificate appears before the package is written, also if
+    that fails afterwards: a new certificate is in the record by then. The exit code decides.
 
 **Nothing to do.** The program cannot read its own package, because that is encrypted for the node.
 So it keeps a file beside it, `FILE.state`, with one line: `bokupdate1`, the time of creation, and
@@ -5778,13 +5781,14 @@ Package:     updates/phone1.update, 1231 bytes, created 2026-12-31 21:05 UTC
 ```
 
 The first line begins with `Present certificate:` if no new one was signed. `Removed:` with a
-fingerprint follows for each certificate that has left the record. With exit code 3 there is only
-`Nothing to do: updates/phone1.update, certificate valid until 2027-12-31 21:00 UTC`.
+fingerprint follows for each certificate that has left the record. Dates always have this form, also
+in warnings and errors. With exit code 3 there is only `Nothing to do: updates/phone1.update,
+certificate valid until 2027-12-31 21:00 UTC`.
 
 | Warning, on stderr as `Warning: TEXT` | Case |
 |---|---|
 | those of section 13.7 about the template and the size (section 16.5) | not the one of section 16.3, since the groups are always given |
-| `the certificate ends with the CA "NAME" on DATE, before the validity that was asked for` | also with exit code 3 |
+| `the certificate ends with the CA "NAME" on DATE, before the validity that was asked for` | also with exit code 3, as the only one of this table |
 | `the new certificate ends before the present one, on DATE instead of DATE` | not if the CA is the reason |
 | `bok_updates.fetch is false, this is the last package that the node takes` | |
 
@@ -5803,7 +5807,7 @@ fingerprint follows for each certificate that has left the record. With exit cod
 | `template: bok_updates.fetch is missing, the node would never ask again. Set it to true, or to false to end its updates` | 1 |
 | `template: logging must not be set` | 1 |
 | `clock: behind the present certificate. If the clock was wrong before, remove the first certificate from CERT and block it` | 1 |
-| `clock: the last package was made at TIME, more than a day in the future` | 1 |
+| `clock: the last package was made at TIME, more than a day in the future`. Also if the clock was set back by more than a day, unless the error above comes first | 1 |
 | `CA key: needs a passphrase`, `CA key: wrong passphrase or damaged file` | 1 |
 | `the package is too large` | 1 |
 | those of section 13.7 for files, CA, template and certificate | 1 |
@@ -5863,9 +5867,10 @@ by node key.
 - The problem of a file is one of these texts, or that of the operating system: `damaged`, `not
   signed by a CA of this network`, `made more than a day in the future`, `not a regular file`,
   `larger than 64 KiB`, `another file for the same node is newer`, `another file for the same node
-  has the same time`, `more than 4096 files`, `all files together have more than 16 MiB`. If the
-  directory itself cannot be read, its path stands in place of the file. The log contains the first
-  16 of them and the number of the others.
+  has the same time`, `more than 4096 files`, `all files together have more than 16 MiB`. A symbolic
+  link is `not a regular file`. If the directory itself is missing or cannot be read, its path
+  stands in place of the file, no package is handed out, and the reload counts as failed. The log
+  contains the first 16 of them and the number of the others.
 - The administrator copies a file to a name with another ending, renames it, and then reloads.
 - The service runs as the user `bok` and needs only to read. `bok.service` needs no change.
 
@@ -5912,8 +5917,8 @@ complete again after a restart. `since` says how old it is.
 - Without `directory`, `directory` is null and `offered` is null everywhere. On a node that is no
   lighthouse, `since` is null as well, and both lists are empty.
 
-As text, without the fingerprints. A node without a known name has a hyphen and its `key` at the
-end:
+As text, without `fingerprint`, and with `key` only for a node without a known name, which has a
+hyphen in its place. Fields that are null are left out:
 
 ```
 packages: 1 in /etc/bok/updates, questions since 2026-12-31T04:00:00Z
@@ -5953,7 +5958,8 @@ offset  size  content
   header of the package. Further ones have 600 to M. If M is less, the rule of section 15.7 applies.
 - **Fetching** follows section 15.7 with 65536 as the limit for the length. After the first part the
   node makes steps 1 to 4 of section 17.3 and ends the exchange if one fails. At the end the hash
-  must be right. Then the other steps follow.
+  must be right. Then the other steps follow. The total length of each answer counts for this answer
+  alone, so another one in a later part is noticed by the hash or by a part of the wrong length.
 - Measured between two nodes on one computer, with random lengths: 1300 bytes take 3 questions, 2200
   take 4, 8400 take 11 or 12 and 65536 take 83 to 85. At 250 ms each, the last one needs 21 seconds.
 
@@ -6003,9 +6009,9 @@ not change it, and must not call `MarshalForHandshakes` (section 16.5).
 - when a later call changes `ask` from 0 to 1, because the user expects that something happens then.
   Every other later call, also with the problem `asking`, changes only the next question
 - after `bok_rebind`, if there was no answer yet or the last one is more than 10 minutes old
-- until the first answer of this run: 10 and 30 seconds after the start, then every minute, and from
-  10 minutes after the start on every 10 minutes. Otherwise a slow handshake would look like broken
-  settings (section 17.10)
+- until the first answer of this run: 10, 30, 90, 150 seconds after the start and so on every
+  minute, and from 10 minutes after the start on every 10 minutes. An answer to a request for names
+  ends this as well. Otherwise a slow handshake would look like broken settings (section 17.10)
 - after that, when 60 to 75 minutes have passed since the last questions, a new random number each
   time
 
@@ -6049,8 +6055,8 @@ app learns that a lighthouse was reached, and the administrator that this phone 
 
 **A `used` or `seen` more than one day ahead of the clock** counts as unknown in the library, so as
 0. The clock at the time of each question and check counts, because that of the phone can be wrong
-at the start, and is right once there is a connection. Such a time comes from a reply or an
-invitation that was made with a wrong clock, and would otherwise end the updates for good.
+   at the start, and is right once there is a connection. Such a time comes from a reply or an
+   invitation that was made with a wrong clock, and would otherwise end the updates for good.
 
 **Within one run** the library also remembers the greatest time of a package that has passed step 5,
 whether it was given to the app or refused later. It uses the greatest of this one and the `seen` of
@@ -6171,11 +6177,12 @@ char *bok_update_wait(void);
 | `reached` | none | section 17.10. Once in each run, and always before the first `update`. If it happened before `bok_update_begin`, it comes at once then |
 | `update` | `created`, `changed`, `config`, `keys`, `pki` | a package has passed section 17.3. The last three are as in the result of `bok_enroll_open`, with the private node key, and go unchanged into the functions of the library. `changed` is a list with `ca` if the set of CAs differs, and `lighthouses` if `lighthouse.hosts` or their entries in `static_host_map` do. An IPv4 address and its form in IPv6 are different ones there, as for Nebula |
 
-- Both functions fail or return at once in every state but `running`, except that `bok_update_wait`
-  also waits during the start. It belongs into a thread of its own, like `bok_wait`. Before the
-  first `bok_update_begin` it only waits. Each event goes to one call. An `update` that nobody has
-  fetched yet is replaced by a newer one. Each package comes only once in a run, so the app keeps it
-  in memory for the case that the user allows it later.
+- Both functions fail or return at once in every state but `running`, and with a node that was
+  started by `bok_start`. Only `bok_update_wait` also waits during the start. It belongs into a
+  thread of its own, like `bok_wait`. Before the first `bok_update_begin` it only waits. Each event
+  goes to one call. An `update` that nobody has fetched yet is replaced by a newer one. Each package
+  comes only once in a run, so the app keeps it in memory for the case that the user allows it
+  later.
 - The app stores the last problem with its time and passes it after each start, until `used` has
   reached this time. The lighthouses would otherwise forget the reason with the next start.
 - Within a run, a later call never lowers `seen`.
@@ -6191,11 +6198,12 @@ char *bok_update_wait(void);
   restored data would take an older package from a hacked lighthouse.
 
 Log: info `An update is available` (`created`, `lighthouse`), warn `An update was refused`
-(`created`, `lighthouse`, `problem`), info `A lighthouse has answered`. On a lighthouse: info
-`Updates are handed out` (`packages`, `directory`), warn `A file with an update cannot be used`
-(`file`, `error`) and `More files with updates cannot be used` (`count`). On both: error `A message
-about updates cannot be handled`, on a phone also `Updates are no longer fetched`, after a panic.
-Never a content.
+(`created`, `lighthouse`, `problem`), info `A lighthouse has answered`, with every node that was
+started by `bok_start_names`, also without the section `bok_updates`. On a lighthouse: info `Updates
+are handed out` (`packages`, `directory`), warn `A file with an update cannot be used` (`file`,
+`error`) and `More files with updates cannot be used` (`count`). On both: error `A message about
+updates cannot be handled`, on a phone also `Updates are no longer fetched`, after a panic. Never a
+content.
 
 ### 17.12 Network key, CA, lost phone
 
