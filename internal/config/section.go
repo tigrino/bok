@@ -205,7 +205,7 @@ func (s *section) errorAt(line int, option, format string, args ...any) error {
 }
 
 var (
-	bokOptions  = []string{"key_file", "public_addrs", "max_datagram", "padding_max", "junk"}
+	bokOptions  = []string{"key_file", "public_addrs", "max_datagram", "padding_max", "junk", "watch_network"}
 	junkOptions = []string{"count_min", "count_max", "size_min", "size_max"}
 )
 

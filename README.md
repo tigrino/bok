@@ -232,6 +232,9 @@ sudo systemctl enable --now bok
 Bok refuses to start if the `bok` section is missing or wrong. There is no mode without
 the disguise.
 
+A notebook that changes to another network reconnects within about a second (since version 1.4.0,
+only on Linux). To switch this off, set `watch_network: false` in the section `bok`.
+
 Two settings are needed in special cases. Both are described in bok-config(5):
 
 - **Other VPNs on the same computer.** A node offers all its addresses to the others, also those

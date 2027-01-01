@@ -74,7 +74,7 @@ func TestDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(s.Keys) != 1 || len(s.PublicAddrs) != 0 || s.MaxDatagram != 1232 || s.PaddingMax != 512 ||
+	if len(s.Keys) != 1 || len(s.PublicAddrs) != 0 || s.MaxDatagram != 1232 || s.PaddingMax != 512 || !s.WatchNetwork ||
 		s.Junk != (transport.Junk{CountMin: 2, CountMax: 5, SizeMin: 64, SizeMax: 512}) {
 		t.Errorf("wrong defaults: %+v", s)
 	}
@@ -94,6 +94,7 @@ bok:
   max_datagram: 1400
   padding_max: 0
   junk: {count_min: 0, count_max: 16, size_min: 52, size_max: 1400}
+  watch_network: false
 `, 23817)
 	if err != nil {
 		t.Fatal(err)
@@ -108,7 +109,7 @@ bok:
 	if !slices.Equal(s.PublicAddrs, want) {
 		t.Errorf("public addresses %v, want %v", s.PublicAddrs, want)
 	}
-	if s.MaxDatagram != 1400 || s.PaddingMax != 0 ||
+	if s.MaxDatagram != 1400 || s.PaddingMax != 0 || s.WatchNetwork ||
 		s.Junk != (transport.Junk{CountMin: 0, CountMax: 16, SizeMin: 52, SizeMax: 1400}) {
 		t.Errorf("wrong settings: %+v", s)
 	}
@@ -180,6 +181,11 @@ func TestOptionErrors(t *testing.T) {
 		{head + "  max_datagram: [1232]\n", "3: bok.max_datagram: must be an integer"},
 		{head + "  max_datagram: 9999999999999999999\n", "3: bok.max_datagram: must be between 576 and 1452"},
 		{head + "  padding_max: x\n", "3: bok.padding_max: must be an integer"},
+		{head + "  watch_network:\n", "3: bok.watch_network: must be true or false"},
+		{head + "  watch_network: 'false'\n", "3: bok.watch_network: must be true or false"},
+		{head + "  watch_network: 0\n", "3: bok.watch_network: must be true or false"},
+		{head + "  watch_network: [true]\n", "3: bok.watch_network: must be true or false"},
+		{head + "  junk: 5\n  watch_network: x\n", "3: bok.junk: must be a mapping"},
 
 		{head + "  junk:\n", "3: bok.junk: must be a mapping"},
 		{head + "  junk: 5\n", "3: bok.junk: must be a mapping"},

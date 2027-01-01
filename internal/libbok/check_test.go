@@ -209,6 +209,24 @@ local_api: {control: {enabled: true, socket: /nonexistent/control}}
 dns: {enabled: true, nameservers: [x]}
 `
 
+// TestWatchNetwork: the option is checked, but the library never watches the network itself.
+func TestWatchNetwork(t *testing.T) {
+	id := newIdentity(t)
+	for value, want := range map[string]string{"true": "", "false": "", "1": "config:1: bok.watch_network: must be true or false"} {
+		got := parse[checkResult](t, newLibrary(hooks{}).Check("bok: {watch_network: "+value+"}\n"+with("bok", ""), newNetworkKey(), id.pki()))
+		if got.Error != want || want == "" && !slices.Equal(got.Warnings, []string{noLighthouse}) {
+			t.Errorf("%s: %q, warnings %q", value, got.Error, got.Warnings)
+		}
+	}
+	n, err := check(arguments{with("bok", "{watch_network: true}"), newNetworkKey(), id.pki()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n.bok.WatchNetwork {
+		t.Error("the library would watch the network")
+	}
+}
+
 func TestIgnoredSections(t *testing.T) {
 	n := newTestNode(t, hooks{})
 	id := n.id

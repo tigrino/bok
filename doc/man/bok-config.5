@@ -34,6 +34,7 @@ bok:
   max_datagram: 1232
   padding_max: 512
   junk: {count_min: 2, count_max: 5, size_min: 64, size_max: 512}
+  watch_network: true
 .Ed
 .Pp
 Only
@@ -83,6 +84,18 @@ and
 limit the size of all decoys, including those that keep a connection through NAT open, from
 52 to the value of
 .Va max_datagram .
+.It Va watch_network
+Whether the node notices by itself that this computer has changed to another network.
+It then tests its connections and replaces those that no longer work, which takes about one
+second instead of 20.
+This works only on Linux.
+Changes that do not affect the way to other nodes, such as those by containers or other VPNs,
+have no effect, and a lighthouse never does it.
+In the app for phones the option has no effect, because Android reports the change.
+.Pp
+The option exists since version 1.4.0.
+Older versions refuse to start with it, so do not add it to the configuration of a node before
+its upgrade.
 .El
 .Pp
 Bok refuses to start if the section is missing, contains an unknown option or an invalid

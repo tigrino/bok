@@ -21,6 +21,9 @@ type Settings struct {
 	MaxDatagram int
 	PaddingMax  int
 	Junk        Junk
+
+	// WatchNetwork is for package node: whether the node notices changes of the network itself.
+	WatchNetwork bool
 }
 
 // state is what sending and receiving need from the settings. It is never changed.

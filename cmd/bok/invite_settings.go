@@ -94,7 +94,8 @@ func settingsFrom(c *config.C, path string, public []netip.AddrPort, hosts *name
 	s := &phoneSettings{StaticHostMap: make(map[string]flowList), Bok: make(map[string]any)}
 	section, _ := c.Settings["bok"].(map[string]any) // LoadSection has checked it
 	for name, value := range section {
-		if name != "key_file" && name != "public_addrs" {
+		// Phones with version 1.3.0 refuse watch_network, and it has no effect there.
+		if name != "key_file" && name != "public_addrs" && name != "watch_network" {
 			s.Bok[name] = value
 		}
 	}

@@ -84,8 +84,10 @@ type Node struct {
 	updateService *updateService                    // nil unless the node is a lighthouse
 	updater       *updater                          // nil without Options.Updates, set by Start
 	renewer       *renewer                          // set by Create
+	watcher       *networkWatcher                   // the same, nil if the node does not watch the network itself
 
-	maxDatagram atomic.Int64
+	maxDatagram  atomic.Int64
+	watchNetwork bool // as New has read it
 }
 
 // New checks the configuration and prepares a node. It opens nothing.
@@ -120,6 +122,7 @@ func New(o Options) (*Node, error) {
 	})
 	n.accepted = c.Settings
 	n.maxDatagram.Store(int64(settings.MaxDatagram))
+	n.watchNetwork = settings.WatchNetwork
 	// Nebula registers its callbacks later, so they see the result of this one.
 	c.RegisterReloadCallback(n.reload)
 	n.logWarnings(settings)
@@ -168,6 +171,9 @@ func (n *Node) Create(test bool) error {
 	control.Commands().Register(n.statusCommand())
 	n.control = control
 	n.renewer = newRenewer(n.log, control, n.transport)
+	if n.watcher = n.newNetworkWatcher(control); n.watcher != nil {
+		n.watcher.set(n.watchNetwork)
+	}
 	if n.options.LoadNames != nil {
 		control.Commands().Register(n.namesCommand())
 		if n.options.Config.GetBool("lighthouse.am_lighthouse", false) {
@@ -288,6 +294,9 @@ func (n *Node) Start() error {
 	if n.updater != nil {
 		go n.updater.run(n.control.Context())
 	}
+	if n.watcher != nil {
+		n.watcher.start(n.control.Context())
+	}
 	return nil
 }
 
@@ -331,6 +340,9 @@ func (n *Node) reload(c *config.C, r *config.Reload) {
 	} else {
 		n.transport.Apply(settings)
 		n.maxDatagram.Store(int64(settings.MaxDatagram))
+		if n.watcher != nil {
+			n.watcher.set(settings.WatchNetwork)
+		}
 		n.logSettings("Disguise settings reloaded")
 		n.logWarnings(settings)
 	}

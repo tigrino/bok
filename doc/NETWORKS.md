@@ -211,15 +211,17 @@ reach servers at home also without the Internet, it gets their private addresses
 - Nothing is sent to the private address while nobody uses the server.
 
 **Moving with an open connection.** Bok changes the way by itself. Since version 1.4.0, a connection
-that no longer works pauses for about one second on phones, as soon as Android reports the new network.
-Only the phone needs this version. With older versions, and on computers, the pause is about 20
-seconds.
+that no longer works pauses for about one second, on phones as soon as Android reports the new
+network, and on computers with Linux. Only the device that moves needs this version. With older
+versions, and on other systems, the pause is about 20 seconds.
 
 - Coming home with a connection through a relay, there is no pause, and it changes to the LAN at
   once. Older versions stay at the relay for about 1000 packets.
 - A connection that still works is not interrupted.
 - A connection that nobody uses at that moment changes when it is used again.
 - After a longer time without any network, a new connection can take up to 7 seconds.
+- Computers with Linux notice changes themselves. `watch_network: false` in the section `bok` turns
+  this off, see bok-config(5). Lighthouses never do it.
 
 **Phones without the Internet.** On a Wi-Fi without the Internet, Android uses mobile data as its
 default network if it is switched on, and the app follows. It then reaches no server at home. With

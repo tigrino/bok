@@ -474,6 +474,7 @@ bok:
   max_datagram: 1232
   padding_max: 512
   junk: {count_min: 2, count_max: 5, size_min: 64, size_max: 512}
+  watch_network: true               # only Linux, section 7.9
 ```
 
 | Option | Valid |
@@ -484,6 +485,7 @@ bok:
 | `padding_max` | 0-1024 |
 | `junk` counts | 0-16, minimum not above maximum |
 | `junk` sizes | 52 to `max_datagram`, minimum not above maximum |
+| `watch_network` | `true` or `false`, since version 1.4.0 |
 
 The padding and junk defaults are starting points to be tuned from captures. The program
 reads keys only from a file, so they cannot appear in printed configurations. The library
@@ -1452,6 +1454,17 @@ peer has something to send.
 looks like every other. An observer who sees both networks can see that the device has moved, as
 before.
 
+### 7.9 Changes of the network on Linux
+
+Since version 1.4.0, decided by the owner on 2027-01-01. Rules and tests are in
+[DESIGN.md](DESIGN.md) section 19.
+
+On Linux the program notices a change itself and then does the same as on a phone, unless
+`bok.watch_network` is `false`. It asks the system from which own address it would send to the other
+nodes, and acts only if this has changed. So servers stay quiet when containers, bridges or other
+VPNs come and go. Lighthouses do nothing of this kind. If changes cannot be watched, the node says so
+once and works as before.
+
 ## 8. Repository, build and packages
 
 ```
@@ -1694,7 +1707,7 @@ The permanent test suite must contain at least:
    network keys (section 7.7). Computers follow, required, not designed yet (section 7.4).
 9. **Names of hosts** on phones, version 1.1.0 (section 7.5).
 10. **Groups and large certificates**, version 1.2.0 (section 7.6).
-11. **Changes of the network**, version 1.4.0 (section 7.8).
+11. **Changes of the network**, version 1.4.0 (sections 7.8 and 7.9).
 
 Nebula's in-memory test network parses packet headers in transit, so it can only run
 with a hook that returns the sockets unchanged.
@@ -1768,6 +1781,8 @@ Taken on 2026-12-29, unless another date is given:
     notification.
 31. **Version 1.4.0 reconnects at once after a change of the network** (section 7.8). Approved by the
     owner on 2027-01-01.
+32. **Computers with Linux notice such a change themselves** (section 7.9), switched on by default,
+    with a switch in the configuration. Decided by the owner on 2027-01-01.
 
 ## 12. Remaining exposure
 

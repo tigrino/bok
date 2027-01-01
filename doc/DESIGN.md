@@ -28,7 +28,7 @@ cmd/libbok/bok.h           the C interface, written by hand (section 12.1)
 cmd/libbok/exports.map     the visible functions (section 6.3)
 cmd/libbok/main.go         the exported functions
 internal/node/             start, reload, stop, status, warnings, refused values, and changes of
-                           the network (section 18)
+                           the network (sections 18 and 19)
 internal/libbok/           the library without its C interface (section 12)
 internal/enroll/           formats, codes and checks of enrolment and updates (13, 14, 17)
 internal/codec/            wire formats and keys
@@ -53,7 +53,7 @@ internal/resolver/         DNS queries of a phone (section 15.10)
 Third-party packages: `codec` uses `golang.org/x/crypto/chacha20poly1305`, `enroll` uses the same
 and `golang.org/x/crypto/cryptobyte`. `config`, `libbok` and `cmd/bok` use `go.yaml.in/yaml/v3`.
 `transport`, `node`, `libbok` and `cmd/bok` use `github.com/rcrowley/go-metrics`. `transport`,
-`libbok` and `cmd/bok` use `golang.org/x/sys`. Only `cmd/bok` uses
+`node`, `libbok` and `cmd/bok` use `golang.org/x/sys`. Only `cmd/bok` uses
 `github.com/skip2/go-qrcode` and `golang.org/x/term`. All are already part of Nebula's build, at
 the versions in `go.mod`. The tests of `node` also use `github.com/flynn/noise`. With `bok enroll`,
 `go-qrcode` and `x/term` become direct requirements there, and `go.sum` does not change.
@@ -144,6 +144,7 @@ type Settings struct {
 	MaxDatagram  int
 	PaddingMax   int
 	Junk         Junk
+	WatchNetwork bool // for package node, section 19
 }
 
 type Clock interface {
@@ -864,6 +865,7 @@ section as in the rest of the file.
 | `junk` | mapping | | options below |
 | `junk.count_min`, `junk.count_max` | `!!int` | 2, 5 | 0 to 16, minimum not above maximum |
 | `junk.size_min`, `junk.size_max` | `!!int` | 64, 512 | 52 to `max_datagram`, minimum not above maximum |
+| `watch_network` | `!!bool` | `true` | since version 1.4.0, section 19 |
 
 The type is the resolved tag of the node (`ShortTag`). A float such as `1232.0`, a quoted
 number and a null value are wrong types. This applies to an option without a value as
@@ -922,6 +924,7 @@ the section it belongs to, `bok` or `junk`.
 | `FILE:LINE: bok.NAME: unknown option` | |
 | `FILE:LINE: bok.NAME: must be a string` | also `an integer`, `a list`, `a mapping` |
 | `FILE:LINE: bok.NAME: must be between A and B` | |
+| `FILE:LINE: bok.watch_network: must be true or false` | |
 | `FILE:LINE: bok.key_file: missing` | |
 | `FILE:LINE: bok.key_file: must be an absolute path` | |
 | `FILE:LINE: bok.public_addrs: entry N is not an address or address:port` | N starts at 1 |
@@ -1976,6 +1979,7 @@ Library, by the points of the request from the app:
 | 7.5 | names of hosts | 15 |
 | 7.6 | groups for display, large certificates | 16 |
 | 7.8 | changes of the network | 18 |
+| 7.9 | changes of the network on Linux | 19 |
 
 Enrolment, by the points of the request from the app:
 
@@ -2427,6 +2431,7 @@ is not checked, except for `dns`:
 | `routines`, `tun.routines`, `listen.routines` | `NAME is ignored, the library uses one routine`, if above 1 |
 | `dns` | none, it is part of the result of `bok_check` |
 | `bok.key_file` | `bok.key_file is ignored, the keys are passed separately`, if present. Its value is not checked |
+| `bok.watch_network` | none. Its value is checked. The app calls `bok_rebind` instead |
 
 Errors in addition to those of the program, all with the code `config`:
 
@@ -3483,7 +3488,7 @@ default from `/etc/bok/config.yml`, and prints YAML to stdout with these and onl
 
 | Option | Value |
 |---|---|
-| `bok` | that of the node without `key_file` and `public_addrs`, otherwise an empty mapping |
+| `bok` | that of the node without `key_file`, `public_addrs` and `watch_network`, otherwise an empty mapping |
 | `lighthouse.hosts` | that of the node. If it is a lighthouse itself, also its own VPN addresses |
 | `static_host_map` | the entries for lighthouses and relays. If the node is a lighthouse or relay with `bok.public_addrs`, also one for each of its own VPN addresses with these, and with `listen.port` for those without a port |
 | `static_map.network` | if set, and one of these entries contains a host name |
@@ -6677,3 +6682,107 @@ allocation. Not tried: a real phone, loss of packets, answers that take longer t
 | Giving the old tunnel the new address with a test packet instead of closing it | the peer follows only direct packets, so this does not help with a relay |
 | Shorter `timers.connection_alive_interval` | more packets all the time, on every node, and still seconds |
 | Comparing the own address on the phone | two Wi-Fi networks can give it the same one, and the app knows the change anyway |
+
+## 19. Changes of the network on Linux
+
+Since version 1.4.0, the program notices changes itself and then does what the app does with
+`bok_rebind` (section 18), switched on by default. Nebula 1.12.0 notices changes only on macOS.
+Nothing else depends on this section. It consists of `internal/node/netwatch*.go`, the option
+`bok.watch_network` and a few lines in `node.go`.
+
+### 19.1 The option
+
+`bok.watch_network` is `true` or `false`, default `true`. Another type is the error `must be true
+or false`. A reload applies it. With `false` the program behaves as 1.3.0. Versions up to 1.3.0
+refuse an unknown option in the section and do not start, so it may be set only on nodes with
+1.4.0. `bok invite -settings` therefore does not copy it.
+
+| Who | Behaviour |
+|---|---|
+| program on Linux | watches |
+| a lighthouse | does not, whatever the option says. It waits for the others, which have its address in their configuration |
+| program on other systems | does not. On macOS, Nebula sets up its socket again, as before |
+| library | checks the option, without an effect. The app calls `bok_rebind` |
+
+### 19.2 What counts as a change
+
+A message of the system is only an occasion to look. The node reads the messages of the kernel
+(netlink) about addresses, routes and rules for IPv4 and IPv6. When there was none for 0.5 s, or
+after 2 s, it asks the kernel for each node with a direct tunnel from which own address it would
+send there. It does this by connecting a UDP socket, which sends nothing. With `listen.so_mark` the
+socket gets the same mark. The network has changed if
+
+- the own address for at least one of these nodes is another one than before, or
+- there was no way to it at the last look, and there is one now, or
+- the own address was removed since the last look, even if it is back. Two networks can give a
+  computer the same address.
+
+Then the node does what `bok_rebind` does, for all its tunnels. As long as there is no way at all,
+it only waits. The interface and the next router are not compared. They change without an effect
+more often than the address stays the same in another network, and for that there is the third
+case.
+
+So containers, bridges, other VPNs, additional addresses, routes to other places, Bok's own
+interface and a DHCP renewal with the same address lead to nothing. Should a server really get
+another way, for example through a second line, this leads to handshakes only for tunnels that are
+silent, and for relayed ones in use.
+
+New tunnels are noted every 10 seconds, and every second as long as there is none. If the way to
+only such a new one changes, this is not noticed. If all ways change, as on a notebook, the way to
+a lighthouse is enough.
+
+### 19.3 Work, errors, messages
+
+While it watches, the node has one netlink socket and two goroutines. On a router whose routes
+change all the time, there is one look in two seconds. A look costs four system calls for each
+address. If the buffer overflows, the node looks as well, and logs it once.
+
+Without netlink, for example forbidden by a sandbox, the node logs one warning and works as 1.3.0.
+`bok.service` allows it already.
+
+**Sleep.** There is nothing special for it. The programs that manage the network set up the
+connection again afterwards, which leads to messages. If the network is the same, the tunnels still
+work or Nebula repairs them as before. Not tried with a real notebook.
+
+With `subsystem=bok`:
+
+| Level | Message | Fields |
+|---|---|---|
+| info | `The network of this computer has changed` | |
+| warn | `Changes of the network are not noticed` | `error`. At the start, or in the reload that switches it on |
+| warn | `Changes of the network are not noticed any more` | `error`. Once |
+| warn | `The system sends more messages about the network than can be read, some are lost` | once |
+
+### 19.4 Required tests
+
+- Without a network, with a clock of the test: containers, the same address again, another one, the
+  same one after it was removed, no network, a stream of messages, switching on and off, a failure
+  at the start and later, lost messages. Damaged messages must not panic.
+- The option with each type, in the library, in `bok invite -settings` and in a reload.
+- In isolated networks: a notebook leaves and comes home, with and without seconds without a
+  network, and changes between cable and Wi-Fi. First reply at most 5 seconds after the network can
+  be used.
+- Servers with tunnels in use, on which bridges, addresses, routes and rules come and go: no
+  handshake and no message. `watch_network: false`. Netlink forbidden.
+
+### 19.5 Experiments
+
+Done on Linux amd64 with the program in the same networks as in section 18.8, one ping every 0.2 s.
+The notebook loses its address and gets another one 0.3 s later. 6 runs for each row and version:
+
+| Change | `bok` 1.3.0 | New |
+|---|---|---|
+| Leaves the LAN, only a direct way outside | 17.3 to 23.9 s | 2.1 to 2.3 s |
+| Leaves, only a relay | 16.2 to 22.5 s | 1.6 s |
+| Comes home from the public address | 16.7 to 21.6 s | 1.5 to 1.7 s |
+| Comes home from a relay | no pause, stays at the relay | no pause, LAN |
+
+On a computer with a tunnel in use, 20 bridges with interfaces, addresses for IPv4 and IPv6, routes
+and rules came and went, together with additional addresses on its real interface and renewals of
+its own address and route, in 3 runs: no message, no handshake, no lost ping. The independent tests
+do the same on a lighthouse and two other nodes, also as a fast stream, with the same result in 3
+runs.
+
+With the restrictions of `bok.service` for system calls and address families, the watching works.
+Without `AF_NETLINK` the warning appears once and the node runs. Not tried: a real notebook, sleep,
+NetworkManager, a router with a full routing table.

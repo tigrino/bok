@@ -542,6 +542,8 @@ func TestInviteSettings(t *testing.T) {
 		"names like numbers": {node + hosts + "lighthouse: {hosts: [10.20.30.1]}\nbok_names: {zone: BOK, hosts: {1e3: 192.0.2.1, 0x10: 192.0.2.2, 2026-12-30: 192.0.2.3, 5.bok: 192.0.2.4, a.b.bok: 192.0.2.5, Bok: 192.0.2.6, bok.bok: 192.0.2.7}}\n",
 			"lighthouse:\n  hosts: [10.20.30.1]\nstatic_host_map:\n  10.20.30.1: [\"198.51.100.1:7\"]\n" + end +
 				"bok_names:\n  hosts:\n    \"0x10\": 192.0.2.2\n    \"1e3\": 192.0.2.1\n    5.bok: 192.0.2.4\n    \"2026-12-30\": 192.0.2.3\n    a.b.bok: 192.0.2.5\n    bok: 192.0.2.6\n    bok.bok: 192.0.2.7\n  zone: bok\n" + junk, ""},
+		"option for computers": {strings.Replace(node, "junk:", "watch_network: false, junk:", 1) + hosts + "lighthouse: {hosts: [10.20.30.1]}\n",
+			"lighthouse:\n  hosts: [10.20.30.1]\nstatic_host_map:\n  10.20.30.1: [\"198.51.100.1:7\"]\n" + end + junk, ""},
 		"names are off": {node + hosts + "lighthouse: {hosts: [10.20.30.1]}\nbok_names: {enabled: true}\n",
 			"lighthouse:\n  hosts: [10.20.30.1]\nstatic_host_map:\n  10.20.30.1: [\"198.51.100.1:7\"]\n" + end + junk, ""},
 		"wrong names":    {node + hosts + "lighthouse: {hosts: [10.20.30.1]}\nbok_names: {zone: local}\n", "", "bok: DIR/config.yml:5: bok_names.zone: reserved\n"},

@@ -96,6 +96,9 @@ func (s *section) settings(listenPort int) (*transport.Settings, error) {
 	if j.SizeMin, j.SizeMax, err = junk.limits("size", 64, 512, codec.Overhead, t.MaxDatagram); err != nil {
 		return nil, err
 	}
+	if t.WatchNetwork, err = s.boolean("watch_network", true); err != nil {
+		return nil, err
+	}
 	return &t, nil
 }
 
@@ -176,6 +179,19 @@ func (s *section) integer(name string, preset, lowest, highest int) (int, error)
 	// Decode fails if the number does not fit into an int.
 	if n.Decode(&v) != nil || v < lowest || v > highest {
 		return 0, s.errorAt(n.Line, name, "must be between %d and %d", lowest, highest)
+	}
+	return v, nil
+}
+
+func (s *section) boolean(name string, preset bool) (bool, error) {
+	n, ok := s.options[name]
+	if !ok {
+		return preset, nil
+	}
+	n = target(n)
+	var v bool
+	if n.Kind != yaml.ScalarNode || n.ShortTag() != "!!bool" || n.Decode(&v) != nil {
+		return false, s.errorAt(n.Line, name, "must be true or false")
 	}
 	return v, nil
 }

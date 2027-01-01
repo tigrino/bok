@@ -119,6 +119,7 @@ func load(c *config.C, text string) (*transport.Settings, *names.Settings, *bokc
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	bok.WatchNetwork = false // the app calls Rebind
 	hosts, err := bokconfig.ParseNames([]byte(text))
 	if err != nil {
 		return nil, nil, nil, err
