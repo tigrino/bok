@@ -49,6 +49,8 @@ Some tests need Bok 1.0.0, 1.1.0 and 1.2.0. They are built once from the tags `v
 `previous`, `release-1.1.0` and `release-1.2.0` in `build/test-net`. Without the tags these tests are skipped.
 
 Most tests of the groups `groups` and `size` fail with 1.1.0, because they are about functions of 1.2.0.
+Most tests of `rebind` and `watch` fail with 1.3.0, with pauses of 9 to 23 seconds, because they are about functions
+of 1.4.0. Those about ways that still work, servers, start, stop and reload pass there.
 
 The exit code is 0 only if every test passed. A skipped test counts as a failure unless
 `--allow-skip` is given. The files of failed tests stay in `build/test-net/work/TEST/`:
@@ -81,6 +83,8 @@ for data races. A race in which only Nebula's code takes part is shown, but is n
 | `size` | large certificates: the size of the first packets, calculated a second time in `net/lib/size.py` and compared with the capture, the warning in every place, what `bok-cert sign` refuses, and which sizes connect if fragments are dropped or with the default receive buffer |
 | `topology` | lighthouses on the Internet and one at home behind a NAT router: who finds whom, the second process as lighthouse for the LAN, lists of different length, and what works without the Internet. The network with its routers is in `net/lib/home.py` |
 | `updates` | automatic updates: `bok update`, the directory, answers and report of a lighthouse, the questions, checks and functions of the library, and everything together with two lighthouses and several phones. Each against the suite's own implementation in `net/lib/updates.py`, which prints its vectors when it is started |
+| `rebind` | `bok_rebind` after a change of the network: a phone leaves a LAN and comes home, with a relay, with port forwards, with older peers, several calls, calls without a network, and calls during start, stop and reload |
+| `watch` | the program notices changes by itself: a notebook leaves, comes home and changes the interface, `bok.watch_network`, and servers on which much changes that leads to no peer |
 | `docs` | the instructions in the main README and `doc/examples`, read from there and followed |
 | `perf` | speed, only with `--perf` |
 | `self` | shows that the checks can fail |
@@ -101,6 +105,15 @@ The tests judge measured values by these limits, which the project has confirmed
 | Memory of a node with the largest accepted values | 200 MiB |
 | Library, 15 more starts and stops | 4 threads, 15 MiB |
 | Library, end of a node, and a call while the log is blocked | 2 s |
+| Change of the network with `bok_rebind`, up to the first reply | 3 s |
+| The same noticed by the program, from the moment at which the network can be used | 5 s |
+| Time without a reply after that, observed for 65 s | 1 s |
+| Lost pings if the old way still works | 1 |
+| Change of the network without help | 24 s, as 1.3.0 |
+| Ten calls of `bok_rebind` within a second, for each peer in use | 3 handshakes, 40 packets |
+| The same for a peer without data for 60 s | none |
+| Duration of `bok_rebind` | 0.5 s |
+| More than 1000 events on a server | no handshake, 1 s of CPU time, 20 lines in the log |
 | Loss of throughput, direct | 5% (A 2.2) |
 | Loss of throughput, through a relay | 30% |
 | Loss of throughput with names, compared with 1.0.0 | 2% (D 15.14) |
@@ -254,6 +267,16 @@ A is `doc/ARCHITECTURE.md`, D is `doc/DESIGN.md`.
 | Functions of the library for updates (D 17.11) | `updates.version`, `updates.field_of_check`, `updates.calls`, `updates.replaced_event`, `updates.update_stops` |
 | Change of the network key and of the CA, lost phone (D 17.12) | `updates.network_key`, `updates.new_ca`, `updates.too_early`, `updates.lost_phone` |
 | Updates with everything together, older versions, nothing else changes (D 17.13) | `updates.together_automatic`, `updates.older_versions`, `updates.as_before` |
+| `bok_rebind`: the old way is dead, and the pause does not come back (1.4.0) | `rebind.leave_direct`, `rebind.leave_relayed`, `rebind.leave_found`, `rebind.return_direct`, `rebind.return_found`, `rebind.back_and_forth` |
+| `bok_rebind`: peers, lighthouses and relays with older versions (1.4.0) | `rebind.leave_older` |
+| `bok_rebind`: the old way still works (1.4.0) | `rebind.unchanged`, `rebind.still_works` |
+| `bok_rebind`: many calls, peers that are not in use (1.4.0) | `rebind.ten_calls_unchanged`, `rebind.ten_calls_moved`, `rebind.ten_calls_recover` |
+| `bok_rebind` without a network, and twice for one change (1.4.0) | `rebind.no_network`, `rebind.no_second_call`, `rebind.network_back_4`, `rebind.network_back_8`, `rebind.network_back_30`, `rebind.pair_without_network`, `rebind.pair_too_early` |
+| `bok_rebind` during start, stop and reload (1.4.0) | `rebind.start_and_stop`, `rebind.reload` |
+| The program notices a change of the network (1.4.0) | `watch.leave`, `watch.leave_after_a_gap`, `watch.come_home`, `watch.come_home_after_a_gap`, `watch.cable_to_wifi`, `watch.wifi_to_cable` |
+| `bok.watch_network` (1.4.0) | `watch.option`, `watch.option_library`, `watch.switched_off` |
+| Changes that lead to no peer cause nothing (1.4.0) | `watch.servers_daily_work`, `watch.servers_storm` |
+| The system does not let the program watch (1.4.0) | `watch.cannot_watch` |
 | No C compiler for program and package (D 6.2) | `build.no_compiler` |
 | Throughput and latency (A 2.2) | `perf.direct`, `perf.offloads`, `perf.relayed` |
 | Throughput with names compared with 1.0.0 (D 15.14) | `perf.names_lighthouse`, `perf.names_library` |
@@ -287,6 +310,8 @@ A is `doc/ARCHITECTURE.md`, D is `doc/DESIGN.md`.
   nodes that ask one lighthouse, a panic in a step, numbers with 32 bits, a night of sleep on a real phone, and the
   service under systemd. The time after which a lighthouse with a damaged package is asked again is only tested
   for the first hour.
+- Changes of the network: real Wi-Fi and mobile networks, IPv6 outside, more than two tunnels in use at a change, a
+  LAN elsewhere with the same addresses as at home, and a reload that changes `bok.watch_network`.
 - Android, the real NDK, 32-bit libraries, and the use through JNI.
 - That the library itself makes the tun descriptor non-blocking. Nebula does it too on Linux.
 - A log line after the end of a node. The tests look for one, but cannot provoke it.

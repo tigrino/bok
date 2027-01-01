@@ -196,9 +196,10 @@ class Home(Lab):
 
     away_net   first three bytes of the LAN elsewhere
     home, away options of the two routers, see Router
+    more       further nodes: name -> (last byte of the VPN address, LAN, address)
     """
 
-    def __init__(self, t, nodes=("A", "B", "H", "H1", "H2", "R1", "R2"), away_net="192.168.88", home=None, away=None):
+    def __init__(self, t, nodes=("A", "B", "H", "H1", "H2", "R1", "R2"), away_net="192.168.88", home=None, away=None, more=None):
         self.t, self.key, self.family, self.net, self.mtu = t, wire.Key(), 4, "doc", 1500
         t.lab = self
         self.nodes, self.namespaces, self.sinks, self.neighbours, self.macs, self.where = {}, [], [], {}, {}, {}
@@ -214,8 +215,8 @@ class Home(Lab):
         places = {"A": (10, WAN, "192.0.2.10"), "B": (20, WAN, "192.0.2.20"), "H": (30, HOME, "192.168.77.10"),
                   "H1": (11, HOME, "192.168.77.11"), "H2": (12, HOME, "192.168.77.12"),
                   "R1": (51, WAN, "192.0.2.51"), "R2": (52, AWAY, f"{away_net}.21"), "M": (60, AWAY, f"{away_net}.60"),
-                  "H3": (13, HOME, "192.168.77.13"), "P": (70, HOME, "192.168.77.70")}
-        for n in nodes:
+                  "H3": (13, HOME, "192.168.77.13"), "P": (70, HOME, "192.168.77.70"), **(more or {})}
+        for n in (*nodes, *(more or {})):
             number, bridge, addr = places[n]
             self.place(n, bridge, addr)
             self.nodes[n] = node = (HomePhone if n == "P" else HomeNode)(self, n, number, addr)
@@ -241,6 +242,24 @@ class Home(Lab):
         gateway = SILENT if bridge == WAN else address.rsplit(".", 1)[0] + ".1"
         self.ip(name, [f"route add default via {gateway}"])
         self.namespaces.append(name)
+
+    def move(self, name, bridge, address, pause=0):
+        """A computer leaves its LAN and enters the other one. Its programs and sockets stay. pause is the time
+        between cable, address and default route. Returns the time at which the new network can be used."""
+        sh(f"ip link set v{name} master {bridge}")
+        steps = [["addr flush dev e0", "link set e0 up", "neigh flush dev e0"], [f"addr add {address}/24 dev e0"],
+                 [f"route replace default via {address.rsplit('.', 1)[0]}.1 dev e0"]]
+        for step in steps if pause else [sum(steps, [])]:
+            self.ip(name, step)
+            if step is not steps[-1]:
+                time.sleep(pause)
+        self.where[name], self.nodes[name].addr = bridge, address
+        return time.time()
+
+    def unplug(self, name):
+        """A computer loses its network, with address and routes, until it moves."""
+        self.ip(name, ["addr flush dev e0", "link set e0 down"])
+        return time.time()
 
     def issue(self, name, vpn):
         (private, public), now = key_pair(), int(time.time())
