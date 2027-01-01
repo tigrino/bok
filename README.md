@@ -10,12 +10,6 @@ find nothing to recognise.
 The name comes from Bok globules, small and dense dark nebulae that block the light
 behind them.
 
-> **Status:** the present version is 1.3.0. It is tested thoroughly in lab networks. Version 1.0.0,
-> which sends the same packets between computers, has passed a first short test on the Internet,
-> directly and through a relay. How Bok does over weeks is not known yet, and there are
-> [filters](doc/NETWORKS.md#networks-that-filter-udp) that no disguise helps against, so keep another
-> way to your computers at first.
-
 ## Why
 
 Nebula connects computers directly with each other, wherever they are, and encrypts
@@ -64,6 +58,9 @@ it, because Nebula's own keys are not affected.
   packets and the timing remain visible.
 - It does not help in networks that block all UDP or admit only known protocols. A
   carrier that runs over TCP and TLS may follow later.
+- It does not hide where the packets go. Some filters cut every connection to certain data
+  centres, whatever it contains. [doc/NETWORKS.md](doc/NETWORKS.md#networks-that-filter-udp)
+  describes a way around them.
 - Bok and plain Nebula nodes cannot talk to each other. All nodes of a network must run
   Bok.
 - All nodes need clocks that agree within two minutes. After a node has started, a peer
@@ -267,8 +264,8 @@ offline and protect it with a passphrase (`bok-cert ca -encrypt`).
 ### Adding a phone
 
 Install the [app](https://github.com/tigrino/bok-android-client/releases) on the phone, which
-needs Android 8.0 or newer. An app that supports it also finds the computers of the network by name,
-see [Names of hosts](#names-of-hosts). Their VPN addresses always work.
+needs Android 8.0 or newer. It also finds the computers of the network by name, see
+[Names of hosts](#names-of-hosts). Their VPN addresses always work.
 
 There are two ways. An invitation is quick, a request is safer, because the private key never
 leaves the phone. Both work on Linux only, in the directory with `ca.crt`, `ca.key` and `keys`,
@@ -361,8 +358,8 @@ architecture document describes what to do then, and how to change the CA.
 ### Names of hosts
 
 A phone reaches a computer of the network by its name, for example `nas.bok`. This needs version
-1.1.0 of Bok on a lighthouse and an app with a library of this version. The other nodes can keep
-version 1.0.0. Computers do not use the names. Enter them in `/etc/hosts` there.
+1.1.0 or newer of Bok on a lighthouse and of the app. The other nodes can keep version 1.0.0.
+Computers do not use the names. Enter them in `/etc/hosts` there.
 
 **How it works.** The phone gets the list of names from the lighthouses through the VPN and keeps it,
 so names also work when no lighthouse answers. It checks each entry itself, because the names come
@@ -460,7 +457,7 @@ together with the usual settings. All options are described in bok-config(5).
 
 A phone needs a new certificate before the old one ends, new settings when something in the network
 changes, and now and then a new network key. With updates, all of this arrives without an action
-on the phone. This needs version 1.3.0 of Bok on the lighthouses and an app that supports it. It is
+on the phone. This needs version 1.3.0 or newer of Bok on the lighthouses and of the app. It is
 off unless you switch it on in two places.
 
 **How it works.** `bok update` makes a package for one phone, with its certificate, the CAs, the
@@ -607,7 +604,8 @@ packages, exact formats with test vectors, errors, messages, commands and counte
   files, packet captures, local paths, personal notes, or real host names, network names,
   addresses and other details of a deployment. Review `git diff --cached` before each
   commit. `.gitignore` is a safety net, not a check. Examples use 192.0.2.0/24,
-  198.51.100.0/24, 203.0.113.0/24, 2001:db8::/32 and `example.com`.
+  198.51.100.0/24, 203.0.113.0/24, 2001:db8::/32 and `example.com`, and 10.20.30.0/24 inside
+  the VPN.
 - Changes to Nebula go into `patches/`, stay as small as possible and are listed
   in section 7 of the architecture document. `vendor/` is
   generated and not committed.

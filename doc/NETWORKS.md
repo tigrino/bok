@@ -8,12 +8,12 @@ The examples use a network 10.20.30.0/24 with two lighthouses on the Internet, 1
 203.0.113.10 and 10.20.30.2 at 198.51.100.20, and a home LAN 192.168.17.0/24. The configurations
 show only the relevant part.
 
-Except for "Networks that filter UDP", which comes from real lines, the behaviour was tested with
-real nodes in isolated networks with simulated routers. The times and amounts of data come from
-there and are only a guide. The amounts count what the device sends. The tests in the group
-`topology` check for each version who finds whom, the lighthouse for a LAN, fixed addresses, the
-LAN without the Internet, and the names, see [test/README.md](../test/README.md). The rest was
-measured once with version 1.1.0 or 1.2.0.
+The behaviour was tested with real nodes in isolated networks with simulated routers, not with
+real routers and lines. The times and amounts of data come from there and are only a guide. The
+amounts count what the device sends. The tests in the group `topology` check for each version who
+finds whom, the lighthouse for a LAN, fixed addresses, the LAN without the Internet, and the
+names, see [test/README.md](../test/README.md). The rest was measured once with version 1.1.0 or
+1.2.0. "Networks that filter UDP" was not tested there.
 
 ## The rule
 
@@ -46,8 +46,9 @@ usually a computer with a fixed public address.
   reached names its relays in `relay.relays`. The relay has `relay.am_relay: true`, both nodes
   must reach it, and it cannot use a relay itself. The lighthouses are often relays as well. A
   relay can read nothing.
-- **A connection that began through a relay can stay there,** even if a direct way exists. This
-  costs only a little time and the data volume of the relay.
+- **A connection that began through a relay can stay there,** even if a direct way exists. Nebula
+  tries the direct way again only after 1000 packets. This costs a little time and the data volume
+  of the relay.
 - **Symmetric NAT** gives each destination another port, for example in some mobile and company
   networks. Hole punching often fails there, so relays are necessary.
 
@@ -61,6 +62,10 @@ administrator wants to reach the other lighthouse from the first one, it needs a
 If a lighthouse fails, existing connections stay. Connections through a relay on the same computer
 pause for about 20 seconds and are then built up again through another relay, if the node has
 named one.
+
+**Restart one lighthouse at a time.** It forgets the addresses of all nodes when it restarts. Most
+nodes report again soon, but a sleeping phone can take some minutes. In the meantime the others find
+it through the second lighthouse, so wait a while before you restart that one.
 
 ## Addresses of the nodes
 
@@ -220,7 +225,8 @@ can differ. Telling Android to stay in the Wi-Fi should help as well.
 invite -settings` takes only the lighthouses and relays into the template. Add other entries by
 hand. **It copies the list of lighthouses of the node on which it runs.** Run it on a node that
 lists only the public ones, or remove the lighthouse of the LAN from the template. Later changes
-need a new invitation or reply for the same device.
+need an [update](../README.md#updating-phones-automatically), a new invitation or a reply for the same
+device.
 
 ## The same private addresses in different places
 
@@ -239,10 +245,10 @@ If you can choose, use a different range in each LAN.
 
 ## Networks that filter UDP
 
-Bok hides what the packets are, but not that they are there, nor where they go. Two cases have been
-seen on real lines with version 1.3.0. Bok cannot recognise them by itself.
+Bok hides what the packets are, but not that they are there, nor where they go. There are two kinds
+of filters that Bok cannot recognise by itself.
 
-**A data centre admits a foreign address only after the node there has sent something to it.** The
+**A filter admits a foreign address only after the node behind it has sent something to it.** The
 node behind this filter reaches others, but the first packets of a node at home do not arrive, and
 the connection stays at the relay. That works. For the direct way, add this on the node **behind
 the filter** and reload:
@@ -254,18 +260,15 @@ counters:
 ```
 
 It then asks the lighthouse for the address of its peer after 10 packets and sends a test there
-after 10 more. In the observed case the connection was direct after 20 packets, without a loss, and
-still after an hour without traffic. A connection with a packet now and then can stay at the relay.
+after 10 more. A connection with a packet now and then can stay at the relay.
 
 **A filter cuts each connection to certain networks after a few packets.** In Russia, a flow to
 foreign data centres on a list of the filter ends after 25 packets, for
-[TCP and UDP](https://github.com/net4people/bbs/issues/490). On one line, each UDP flow to one
-hosting provider was cut after exactly 25 packets, also with plain text, while Bok to another
-provider worked. The signs:
+[TCP and UDP](https://github.com/net4people/bbs/issues/490), whatever it contains. The signs:
 
 - the tunnel comes up, works for some seconds and does not return, while a ping without the VPN
   works
-- `bok ctl print-tunnel` can still show a direct address, because packets in the other direction arrive
+- `bok ctl print-tunnel` can still show a direct address for a while
 
 The remedy is a way around these networks:
 
@@ -273,7 +276,8 @@ The remedy is a way around these networks:
   ones, because the list can change. Test a provider before: send 100 UDP packets with one second
   between them from one source port, and count with `tcpdump` how many arrive.
 - On the node behind the filter, name only these lighthouses and relays.
-- Exclude the networks that are cut. The node then reaches its peers there through a relay:
+- Exclude the networks that are cut. The node then reaches its peers there through a relay. Without
+  this, each new connection tries the direct way first, and can be cut again:
 
 ```yaml
 lighthouse:

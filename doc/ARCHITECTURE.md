@@ -199,14 +199,9 @@ Evidence, with its limits:
   a large mobile operator, where real TLS works [5]. This is a single report, and
   other participants dispute the diagnosis.
   Flows to networks of foreign data centres are reported to freeze after 25 packets,
-  for TCP and UDP, whatever they contain [12]. We measured the same on a wired home line
-  on 2027-01-01: three UDP flows to one hosting provider, two with random bytes and one
-  with English text, each ended after exactly 25 packets, behind the third router of the
-  line. A Bok tunnel to this provider was cut within seconds, one to another provider
-  lasted. So the destination decides here, and no disguise of the packets helps. Whether
-  a protocol that the filter knows would pass was not tested. By the same report TCP is
-  limited too, with exceptions such as SSH and some names of websites, so a TCP/TLS
-  carrier alone is no remedy.
+  for TCP and UDP, whatever they contain [12]. There the destination decides, and no
+  disguise of the packets helps. By the same report, SSH and some names of websites are
+  exceptions, so a TCP/TLS carrier alone is no remedy.
 - **Iran.** In one study's tests during the June 2025 shutdown, only DNS, HTTP and
   HTTPS on their usual ports passed [6].
 
@@ -1609,14 +1604,14 @@ in plain Nebula. bok-config(5) describes the setting against it.
 
 **Not tested:** operation over days, filters whose behaviour is known, NAT64 gateways, IPv6 on
 the Internet, a suspended computer, operation on Windows, macOS and BSD, the
-speed on ARM hardware, more than five nodes, and whether the padding and junk defaults are good
-choices. The library is tested here on Linux only.
+speed on ARM hardware, more than five nodes, and whether the padding and junk defaults are
+good choices. The library is tested here on Linux only.
 
 **Reported by the developers of the app**, not repeated here: the library builds for all four ABIs of
 Android, and two builds in different directories are identical. In the emulator, the app joins a
-network with a request and with an invitation from a file, and renews an expired one. On a tablet with
-Android 16, the library passed its tests, and a phone enrolled with a request reached a lighthouse.
-No results yet: the QR codes of `bok invite` with a real camera, and a long sleep.
+network with a request and with an invitation from a file, and renews an expired one. On a tablet, the
+app 1.3.0 passed all tests that run inside the app, joined a network and took over an update.
+No results yet: a whole night of real sleep, mobile data, and a device with a 32-bit system.
 
 ### Required tests
 
@@ -1664,8 +1659,7 @@ The permanent test suite must contain at least:
    traffic is next. The results decide when a TCP/TLS carrier is needed.
 6. **Library** for the Android app, done: shared code, interface, build, tests on Linux. The app
    itself is developed elsewhere.
-7. **Enrolment** and **invitations**, done, and used by the app in the emulator. The scan with a
-   real camera is next.
+7. **Enrolment** and **invitations**, done, and used by the app.
 8. **Automatic renewal** of certificates. For phones in version 1.3.0, together with settings and
    network keys (section 7.7). Computers follow, required, not designed yet (section 7.4).
 9. **Names of hosts** on phones, version 1.1.0 (section 7.5).
