@@ -1,5 +1,9 @@
 # Bok
 
+> **Experimental branch, not released and not for use.** It contains a faster reconnect after a
+> change of the network that is not finished. Not all of its side effects are known. Use the branch
+> `main` or a release. See [doc/EXPERIMENT.md](doc/EXPERIMENT.md).
+
 <img src="doc/icon.svg" alt="Icon of Bok: a bright mesh in a dark cloud" width="128" align="right">
 
 Bok is a mesh VPN that does not look like one. It is

@@ -10,6 +10,7 @@ removes a file or section.
 | `README.md` | What Bok is, how it works, building, installation, configuration, rules for contributions |
 | `doc/ARCHITECTURE.md` | Goals, threat model, Nebula analysis, design, tests, phases, decisions |
 | `doc/DESIGN.md` | Implementation: packages, signatures, exact formats, test vectors, errors, messages, commands, counters, definition of done |
+| `doc/EXPERIMENT.md`, `doc/experiment/` | **Read first: this branch is experimental.** State, known defects, review |
 | `doc/NETWORKS.md` | How nodes find each other: lighthouses, relays, NAT, devices on the move, a LAN without the Internet, filters |
 | `cmd/bok/` | The `bok` program |
 | `cmd/libbok/` | The library for apps: C interface and header |

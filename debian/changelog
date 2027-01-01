@@ -1,3 +1,10 @@
+bok (1.3.0+experimental1) UNRELEASED; urgency=medium
+
+  * Experimental, not released, not for use. Reconnects at once after a change
+    of the network, on phones and on Linux. See doc/EXPERIMENT.md.
+
+ -- Albert 'Tigr' Zenkoff <albert@tigr.net>  Fri, 01 Jan 2027 18:30:00 +0100
+
 bok (1.3.0) unstable; urgency=medium
 
   * Phones get new certificates, settings and network keys automatically. The
