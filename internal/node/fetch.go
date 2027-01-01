@@ -682,13 +682,17 @@ func (n *Node) Refresh(missing bool) <-chan struct{} {
 	return n.fetcher.refresh(missing)
 }
 
-// Rebind tells a phone that the network has changed.
+// Rebind tells the node that the network has changed, after Control().RebindUDPServer. It may be called
+// concurrently with everything, and also if nothing has changed.
 func (n *Node) Rebind() {
 	if n.fetcher != nil {
 		n.fetcher.rebind()
 	}
 	if n.updater != nil {
 		n.updater.rebind()
+	}
+	if n.renewer != nil && n.renewer.rebind() {
+		go n.renewer.run(n.control.Context())
 	}
 }
 

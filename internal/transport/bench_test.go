@@ -62,7 +62,8 @@ func TestMaskedPacketsDoNotAllocate(t *testing.T) {
 		t.Skip("with the race detector, sync.Pool drops entries at random")
 	}
 	key, other := testKey(t, 0), testKey(t, 1)
-	_, socket, _ := newIdle(t, other, key)
+	tr, socket, _ := newIdle(t, other, key)
+	tr.Watch([]uint32{0x01020304})
 	_, _, sender := newIdle(t, key)
 	for name, packet := range map[string][]byte{"direct": dataPacket(1300), "relayed": relayed(dataPacket(1300))} {
 		b := bytes.Clone(packet)

@@ -27,7 +27,8 @@ cmd/bok/notify_linux.go    systemd notification, notify_other.go is empty
 cmd/libbok/bok.h           the C interface, written by hand (section 12.1)
 cmd/libbok/exports.map     the visible functions (section 6.3)
 cmd/libbok/main.go         the exported functions
-internal/node/             start, reload, stop, status, warnings, refused values
+internal/node/             start, reload, stop, status, warnings, refused values, and changes of
+                           the network (section 18)
 internal/libbok/           the library without its C interface (section 12)
 internal/enroll/           formats, codes and checks of enrolment and updates (13, 14, 17)
 internal/codec/            wire formats and keys
@@ -40,7 +41,7 @@ internal/resolver/         DNS queries of a phone (section 15.10)
 | Package | Imports from this project | Imports from Nebula |
 |---|---|---|
 | `codec` | none | none |
-| `transport` | `codec` | `udp`, `config`, `logging`, `ratelimit` |
+| `transport` | `codec` | `udp`, `config`, `header`, `logging`, `ratelimit` |
 | `config` | `codec`, `names`, `transport` (only the type `Settings`) | none |
 | `names` | none | `cert` |
 | `node` | `config`, `enroll`, `names`, `transport` | `nebula`, `cert`, `udp`, `config`, `commands`, `handshake`, `logging`, `overlay` |
@@ -52,10 +53,10 @@ internal/resolver/         DNS queries of a phone (section 15.10)
 Third-party packages: `codec` uses `golang.org/x/crypto/chacha20poly1305`, `enroll` uses the same
 and `golang.org/x/crypto/cryptobyte`. `config`, `libbok` and `cmd/bok` use `go.yaml.in/yaml/v3`.
 `transport`, `node`, `libbok` and `cmd/bok` use `github.com/rcrowley/go-metrics`. `transport`,
-`libbok` and `cmd/bok` use `golang.org/x/sys`. Only `cmd/bok` uses `github.com/skip2/go-qrcode` and
-`golang.org/x/term`. All are already part of Nebula's build, at the versions in `go.mod`. The tests
-of `node` also use `github.com/flynn/noise`. With `bok enroll`, `go-qrcode` and `x/term` become
-direct requirements there, and `go.sum` does not change.
+`libbok` and `cmd/bok` use `golang.org/x/sys`. Only `cmd/bok` uses
+`github.com/skip2/go-qrcode` and `golang.org/x/term`. All are already part of Nebula's build, at
+the versions in `go.mod`. The tests of `node` also use `github.com/flynn/noise`. With `bok enroll`,
+`go-qrcode` and `x/term` become direct requirements there, and `go.sum` does not change.
 
 Work on the program was split into three parts: `codec`, `transport`, and the program, which
 consists of `config` and `cmd/bok`. The signatures in sections 1.2 to 1.6, 13.1 and 14.1 are
@@ -171,6 +172,8 @@ func New(s *Settings, d Deps) *Transport
 func (t *Transport) Wrap(u udp.Conn) udp.Conn // for udp.WrapListener
 func (t *Transport) Apply(s *Settings)
 func (t *Transport) Status() Status
+func (t *Transport) Watch(indexes []uint32)   // this and the next one: section 18.1, not concurrently
+func (t *Transport) Heard(index uint32) bool
 
 func Routable(a netip.Addr) bool
 
@@ -652,6 +655,9 @@ For each datagram:
 9. Nonce: if it is in the replay cache, count `bok.drop.replayed`. Otherwise add it.
 10. Count `bok.rx.opened` and the key. If the destination is routable, add the note, call
     Nebula, and remove the note (section 3.7). Otherwise only call Nebula.
+
+Since version 1.4.0, steps 2 and 10 also note the tunnel before they call Nebula, if it is watched
+(section 18.1).
 
 Every datagram increases exactly one of the `bok.rx.*` and `bok.drop.*` counters.
 
@@ -1256,7 +1262,7 @@ for future versions, so the experiment must be repeated when Nebula is upgraded.
 ```diff
 --- /dev/null
 +++ b/bok.go
-@@ -0,0 +1,56 @@
+@@ -0,0 +1,97 @@
 +package nebula
 +
 +import (
@@ -1300,6 +1306,47 @@ for future versions, so the experiment must be repeated when Nebula is upgraded.
 +// CAPool returns the CAs and the block list that are in force now. It must not be changed.
 +func (c *Control) CAPool() *cert.CAPool {
 +	return c.f.pki.GetCAPool()
++}
++
++// TestTunnelsInUse sends a test packet through each tunnel with traffic since Nebula's last check of it, which
++// was at most timers.connection_alive_interval ago. A peer that gets it answers, and sends to the address of
++// this node from then on.
++func (c *Control) TestTunnelsInUse() {
++	c.stateLock.Lock()
++	defer c.stateLock.Unlock()
++	if c.state != StateStarted {
++		return
++	}
++	var used []*HostInfo
++	c.f.hostMap.ForEachVpnAddr(func(h *HostInfo) {
++		if h.state.Load()&(stateIn|stateOut) != 0 && !slices.Contains(used, h) {
++			used = append(used, h)
++		}
++	})
++	for _, h := range used {
++		c.f.SendMessageToHostInfo(header.Test, header.TestRequest, h, nil, make([]byte, 12), make([]byte, mtu))
++	}
++}
++
++// CloseTunnelThrough closes a tunnel whose own way no longer works, at both ends. The message goes the way
++// of another tunnel to the same peer, direct or through its relays. Both are named by their local index.
++// Without this, one of the two nodes can make the old tunnel primary again, see shouldSwapPrimary.
++func (c *Control) CloseTunnelThrough(index, other uint32) {
++	c.stateLock.Lock()
++	defer c.stateLock.Unlock()
++	old, h := c.f.hostMap.QueryIndex(index), c.f.hostMap.QueryIndex(other)
++	if c.state != StateStarted || old == nil || h == nil || old == h || old.vpnAddrs[0] != h.vpnAddrs[0] {
++		return
++	}
++	remote := h.GetRemote()
++	if !remote.IsValid() {
++		old.remote.Store(nil)
++		for _, relay := range h.relayState.CopyRelayIps() {
++			old.relayState.InsertRelayTo(relay)
++		}
++	}
++	c.f.sendTo(header.CloseTunnel, 0, old.ConnectionState, old, remote, nil, make([]byte, 12), make([]byte, mtu))
++	c.f.closeTunnel(old)
 +}
 +
 +func (f *Interface) handleBok(hostinfo *HostInfo, message []byte, rxc *rxContext) {
@@ -1533,7 +1580,8 @@ for future versions, so the experiment must be repeated when Nebula is upgraded.
  			if _, err := os.Stat(*sf.outKeyPath); err == nil {
 ```
 
-Section 16.6 describes `handshake/bok.go` and the two files in `cmd/nebula-cert`.
+`TestTunnelsInUse` and `CloseTunnelThrough` in `bok.go` belong to section 18. Section 16.6 describes
+`handshake/bok.go` and the two files in `cmd/nebula-cert`.
 
 When Nebula is upgraded, also check that `Shutdown` is still the only method that Nebula
 looks for on a socket by type assertion, that tunnel data is still not read after it
@@ -1927,6 +1975,7 @@ Library, by the points of the request from the app:
 | 7.3 | invitations | 14 |
 | 7.5 | names of hosts | 15 |
 | 7.6 | groups for display, large certificates | 16 |
+| 7.8 | changes of the network | 18 |
 
 Enrolment, by the points of the request from the app:
 
@@ -2063,7 +2112,8 @@ char *bok_wait(void);
 /* Stops the node. Returns when everything is closed. Harmless at any time. */
 void bok_stop(void);
 
-/* To be called after a change of the network. Harmless without a node. */
+/* To be called after a change of the network. Connections that no longer work are replaced.
+ * Harmless without a node and without a change. Returns at once. */
 void bok_rebind(void);
 
 /* Replaces the configuration of the running node. Returns NULL on success, otherwise an
@@ -2253,7 +2303,7 @@ made with `bok-cert keygen`.
 | `bok_stop` | returns at once | the start is undone, returns afterwards | stops | waits for the end |
 | `bok_wait` | returns the last result at once | waits | waits | waits |
 | `bok_reload` | error | error | reloads | error |
-| `bok_rebind` | nothing | nothing | calls `RebindUDPServer` and `Node.Rebind` (section 15.9) | nothing |
+| `bok_rebind` | nothing | nothing | calls `RebindUDPServer` and `Node.Rebind` (sections 15.9 and 18) | nothing |
 | `bok_status` | `stopped` | `starting` | `running` | `stopping` |
 
 `bok_version`, `bok_check`, `bok_names` with arguments, `bok_generate_*`, `bok_enroll_*`,
@@ -3800,7 +3850,7 @@ func (n *Node) Names() *names.Table // nil unless Fetch is set and the names are
 func (n *Node) Lists() names.Lists
 func (n *Node) Refresh(missing bool) <-chan struct{}
 func (n *Node) Lighthouses() (all []Lighthouse, changed uint64) // address, state, certificates
-func (n *Node) Rebind()                           // the network has changed, section 15.9
+func (n *Node) Rebind()                           // the network has changed, sections 15.9 and 18
 func (n *Node) Connected() func(names.Entry) bool // section 15.11
 func (n *Node) Finish()                           // section 15.8
 
@@ -6374,3 +6424,256 @@ Steps 1 and 2 can be done at the same time as step 3.
 | Part of the settings in a package, or changes instead of the whole | "always complete" is what makes it reliable |
 | `bok_updates` in `bok invite -settings` | updates should be a decision |
 | Automatic blocking of old certificates | a mistake would cut off phones |
+
+## 18. Changes of the network
+
+Since version 1.4.0. ARCHITECTURE 7.8 has the purpose. In brief: after a change of the network, the
+node watches its tunnels. One that sends but hears nothing gets a new handshake at once, instead of
+after the 15 to 20 seconds that Nebula needs to notice it. All others are left alone.
+
+Facts about Nebula were read in version 1.12.0. What was also tried is in section 18.8.
+
+### 18.1 Packages
+
+| Place | Addition |
+|---|---|
+| `internal/node/renew.go` | chooses tunnels and begins handshakes. Nothing in it is specific to Android |
+| `internal/transport/arrivals.go` | notes for which tunnels packets arrive |
+| `patches/` | the functions `TestTunnelsInUse` and `CloseTunnelThrough` of `Control` in `bok.go`, 41 lines (sections 18.2 and 18.4). They do nothing unless they are called |
+
+```go
+package transport
+
+// Watch replaces the tunnels, by Nebula's local index, whose arrivals are noted.
+func (t *Transport) Watch(indexes []uint32)
+// Heard reports whether a packet has arrived for a watched tunnel since the last call.
+func (t *Transport) Heard(index uint32) bool
+```
+
+`Node.Rebind` (section 15.9) also starts the watching. The library calls `Control.RebindUDPServer`
+before it, so the lighthouses learn the new address first. The C interface and the wire format do
+not change.
+
+**Arrivals.** Nebula does not tell whether a tunnel receives anything. Bok sees the header of each
+packet before Nebula does, so it can note the index of the tunnel, for a relayed packet that of the
+packet inside. Handshakes and `recv_error` do not count. Nebula has not checked the packet yet, so
+this is only a hint. Somebody on the path who repeats recorded data packets could make a dead
+tunnel look alive, and the node would then be as slow as 1.3.0. He could drop all packets just as
+well. If nothing is watched, a packet costs one atomic read more.
+
+### 18.2 Which tunnels
+
+`Node.Rebind` notes all tunnels of this moment. Left out are tunnels that carry those of other
+peers (`CurrentRelaysThroughMe` is not empty): a second tunnel to a relay would have to take the
+relayed ones over, which Nebula does only at its next check, and only if they were in use. A relay
+usually has an address that works everywhere, so its tunnel follows by itself. One that was reached
+by an address in the LAN is found dead by Nebula's timers, as before. Lighthouses are no exception
+otherwise. They confirm each message about the own addresses, so their tunnels prove at once that
+they work. One that was reached by a private address and has a public one as well gets its
+handshake like every other peer.
+
+| Tunnel | What happens |
+|---|---|
+| in use: something was sent or has arrived since Nebula's last check, which is at most 5 seconds ago | the node sends a test packet through it at once |
+| any other | nothing until somebody uses it. Then it is judged like the others, also an hour later |
+
+The test packet is the one that Nebula uses itself, and every version answers it. It is needed when
+a phone only receives, such as a film from a computer at home: nothing arrives any more, so the
+phone has nothing to answer and sends nothing either, until the timers of the peer find the dead
+tunnel (tried: 17 s). Nebula has a mark for the traffic of each tunnel, but no function that reads
+it, so the patch adds one:
+
+```go
+// TestTunnelsInUse sends a test packet through each tunnel with traffic since Nebula's last check of it.
+func (c *Control) TestTunnelsInUse()
+```
+
+Nebula clears the mark with each check. So a tunnel is missed if the check came between its last
+packet and the call, which is likely only if the call comes seconds after the change, or if there
+was little traffic. It then works again with the next packet that the phone sends.
+
+### 18.3 When a handshake begins
+
+The node looks at the watched tunnels every 100 ms, and once a second if the last change is more
+than 10 seconds ago and nothing was sent or has arrived since. Otherwise one of these leads to a
+handshake:
+
+| Reason in the log | Condition |
+|---|---|
+| `silence` | nothing has arrived for 0.5 s after a packet was sent. If there is silence again in the new tunnel, after 0.5, 1 and 2 s. In a tunnel in which something has arrived since the change, it takes two looks with sent packets, because the last packet of a conversation has no answer |
+| `relayed` | the tunnel was relayed when the network changed: with its first use, because the peer is often in the same LAN. Or it became relayed through a handshake for silence: 2 seconds later, because the relay answers sooner than the peer's router opens (`punchy.delay`, 1 second). Once for each change, and not if the tunnel is direct by then |
+
+| Limit | Value |
+|---|---|
+| handshakes for a peer after one change that succeed | 4 for silence, 1 for the direct way. Normal are 1 or 2 |
+| new handshakes in one look | 8, the others follow in the next one |
+| end of the watching | 30 s after the first use, or when the tunnel has ended |
+
+The handshake is `Control.CreateTunnel`, which is Nebula's `StartHandshake`. It works beside the
+tunnel that exists: this one is used until the new one is ready, so nothing is lost if it was
+alive. As long as a handshake is in progress, the call does nothing. Nebula gives up after about 7
+seconds with default settings, and does not tell. So the node repeats the call every 0.5 s until
+there is a new tunnel or the old one answers. Nebula sends the first packet after 0.1 to 0.2 s, or
+when the lighthouse answers, to all addresses that it knows for the peer and through the relays. It
+sends it again after 0.1, 0.2, 0.3 s and so on, each time with the addresses known by then. An old
+entry in the cache of the lighthouse therefore only costs one of these steps.
+
+### 18.4 The old tunnel
+
+When two nodes have several tunnels to each other, Nebula lets one of them, the one with the lower
+VPN address, go back to a tunnel in which something has arrived since its last check
+(`shouldSwapPrimary`). That can be the dead one, if there was traffic in it just before the change.
+Without a remedy, this interrupts the connection a second time, 0 to 5 seconds after the handshake
+and until the next check, for up to 5 seconds. If the peer has the lower address, it does this,
+also with an older version.
+
+So the node closes the silent tunnel at both ends as soon as there is a new one. Nebula can go back
+within milliseconds, so the node looks at all tunnels of the peer for this, not only at the one in
+use (tried):
+
+```go
+// CloseTunnelThrough closes a tunnel whose own way no longer works, at both ends. The message goes
+// the way of another tunnel to the same peer, direct or through its relays.
+func (c *Control) CloseTunnelThrough(index, other uint32)
+```
+
+The message is Nebula's own one for the end of a tunnel, which all versions understand. It is
+encrypted for the old tunnel. Nebula's functions for this, such as `CloseTunnel`, know only the
+tunnel in use and only its own address, so the patch adds this one. Packets on their way are not at
+risk, because nothing has arrived through this tunnel. If something does after all before the new
+one is ready, it was only slow and is not closed. A tunnel that gets a handshake because it is
+relayed is not closed either.
+
+**If the message is lost,** the old tunnel remains at the peer, which can then go back to it once.
+The node notices the silence and begins a second handshake.
+
+Both ends may send through different tunnels that both work. The node therefore listens to all
+tunnels of a peer that were in use since the change. Nebula keeps at most 5 for a peer.
+
+**Roaming.** A peer that gets a valid packet from a new address sends there from then on
+(`handleHostRoaming`). This is why a tunnel survives a change if the peer's own address still
+works, and why the lighthouses follow. The peer does not return to the address before for 2
+seconds. This does not matter here, because a new tunnel begins without a history.
+
+### 18.5 Order, concurrency, calls without a reason
+
+1. `RebindUDPServer`: the lighthouses get the new addresses, and with the first packet in each
+   tunnel Nebula asks them for the peer.
+2. Names and updates (sections 15.9 and 17.9). They talk only to lighthouses. Nothing changes for
+   them.
+3. The tunnels are noted, those in use are tested, and a goroutine starts unless it runs already.
+
+The goroutine ends when nothing is left to watch, and with the node. **Without a call there is no
+goroutine, and nothing is done.** With tunnels that nobody uses it stays, and looks at them once a
+second.
+
+One mutex protects the list. It is held while Nebula's functions are called, which take its locks
+for a moment, and wait at most for the end of the node. So `bok_rebind` does not hold up its
+caller. Any number of threads may call, also during a stop, a reload and a new start.
+
+Handshakes in progress are never read from Nebula, because it does not protect them with a lock (A
+12). It asks for a new one instead, which does nothing if there is one.
+
+- **No change, or the old way still works.** The first answer shows it. No handshake, except one
+  for each relayed tunnel in use. The call costs one message to each lighthouse, as before, and one
+  test packet in each tunnel in use.
+- **Two calls for one change,** for example because an IPv6 address arrives a moment later. The
+  second one begins the watching anew. A tunnel that has moved meanwhile proves that it works, and
+  nothing happens. A handshake in progress goes on. The attempt for a direct way is not repeated
+  within 3 seconds.
+- **Many calls** cannot cause more than one handshake at a time for a peer.
+- **The first call comes before the network is ready.** Nebula repeats the packets of its
+  handshake, at most one second apart. If it gives up just then, the next handshake begins at most
+  0.5 s later.
+- **No network, short.** Handshakes follow each other as long as the old tunnel exists. Then Nebula
+  deletes it, and the next packet begins a new handshake, as in 1.3.0.
+- **No network, longer.** All tunnels have ended, so there is nothing to watch. A new connection
+  begins as in 1.3.0. If Nebula has begun a handshake just before the network came back, this can
+  take up to 7 seconds, until it gives up. See section 18.9.
+- **More than 0.5 s for an answer:** one or two unnecessary handshakes, without an interruption.
+
+### 18.6 Messages
+
+One, with `subsystem=bok` as all messages of Bok:
+
+| Level | Message | Fields |
+|---|---|---|
+| info | `The network has changed, beginning a new handshake` | `vpnAddr`, `reason` from section 18.3 |
+
+There are no errors for the caller. `bok_rebind` returns nothing, as before.
+
+### 18.7 Required tests
+
+Without a network, with a clock of the test:
+
+- Each row of the table in section 18.3, and that the other tunnels get nothing. The silent tunnel
+  is closed, one that was only slow is not. The peer and the own node go back to an old tunnel.
+  Different tunnels in both directions.
+- A tunnel in use, one that is not, and one that is used after an hour. Each limit. 100 peers at
+  once, 50 calls in 5 seconds, a second call before and after the handshake, no peer that answers,
+  a tunnel that ends.
+- Arrivals: each kind of packet, direct and relayed, and that dropped ones do not count. No
+  allocation. Changing the list while packets arrive, with the race detector.
+- Real nodes: calls without a change, a stop while tunnels are watched, and the two functions of
+  the patch.
+
+In isolated networks, with the phone's address higher and lower than that of the peer, each
+observed for 65 seconds after the change, because Nebula's timers need up to 20:
+
+- Leaving the LAN with a direct way outside, with a relay only, and with both, also with peers,
+  lighthouses and relays that have older versions, and a peer that sends while the phone only
+  answers. Coming back from the public address of a router that does not allow this from inside.
+  First reply after at most 3 seconds, and no later gap above 1 second.
+- The old way still works, and calls without a change: at most one ping lost.
+- Ten calls within a second: at most 3 handshakes for each peer in use, none for the others. Calls
+  without a network that comes back after 4 and 8 seconds, and two calls about one change. Eight
+  changes in a minute.
+- Calls during start, stop and reload from several threads.
+
+### 18.8 Experiments
+
+Done on Linux amd64 with the library in isolated networks (`test/net/lib/home.py`): a phone, a
+computer at home, two lighthouses that are also relays, two routers with address translation. One
+ping every 0.2 s, each run observed for 40 s after the change, half of the runs with a higher and
+half with a lower address of the phone. 4 runs with 1.3.0 and 6 with the new version for each row.
+*Simple* is a handshake for each tunnel at once, without listening and without closing anything, 4
+runs.
+
+| Change | 1.3.0 | Simple | New |
+|---|---|---|---|
+| Leaves the LAN, relay and direct way outside | 16.3 to 21.1 s | up to 4.3 s, later, and stays at the relay | 0.8 s, then direct |
+| Leaves, only a direct way | 18.9 to 22.1 s | 1.7 s, later again up to 4.4 s | 1.4 to 1.7 s |
+| Leaves, only a relay | 16.3 to 19.0 s | up to 2.3 s, later | 0.8 s |
+| Comes home from the public address | 16.4 to 19.4 s | up to 5.2 s, later | 0.8 s |
+| Comes home from a relay | no pause, stays at the relay | no pause, LAN | no pause, LAN |
+| Moves, the old way still works | no pause | up to 2.7 s | no pause, no handshake |
+| Call without a change, direct tunnel | no pause | no pause, 1 to 3 handshakes | no pause, no handshake |
+| The same with a relayed tunnel | no pause | no pause, 1 handshake | no pause, 1 handshake |
+| Call one second after the change | 17.1 to 19.8 s | 1.2 s, later again up to 2.7 s | 1.6 to 1.9 s |
+| Two calls, one second apart | 18.0 to 18.9 s | up to 2.3 s, later | 0.6 to 0.8 s |
+| Ten calls | 16.3 to 20.2 s | no pause, 10 handshakes | 1.2 s, 1 handshake |
+| No network for 8 s, from its return, with and without a second call | 8.1 to 13.2 s | | 0.1 to 0.5 s |
+
+The pause is the longest time between two replies. *Later* means a second pause, 0 to 5 s after the
+change. There was none with the new version. It needed 1 handshake, or 2 if the relay was faster or
+the only way. With one ping a second, the pause was at most 2.1 s, which is one lost ping, instead
+of 17 to 22 s.
+
+The independent network tests (section 18.7) ran three times, also with computers, lighthouses and
+relays of 1.0.0, 1.1.0 and 1.2.0. All passed except for one case that is not covered (section 18.9):
+after 30 s without a network, the first reply came 0.5 to 5.5 s after its return.
+
+Receiving a data packet of 1300 bytes takes 35 ns, and 38 ns while tunnels are watched, without an
+allocation. Not tried: a real phone, loss of packets, answers that take longer than 0.5 s.
+
+### 18.9 Left out
+
+| Left out | Reason |
+|---|---|
+| A handshake for every tunnel, without looking whether it works | tried, see above. It interrupts tunnels that worked, and ten calls led to ten handshakes |
+| Only listening, without closing the old tunnel | tried. No change of the patch, but the connection paused a second time for 0.8 s, with one packet a second for 3 s |
+| Noting regularly when each tunnel was used last | tried, every 25 seconds. Finds tunnels in use more reliably, but needs a goroutine that always runs |
+| Help after a longer time without a network, when all tunnels have ended | tried: a handshake with each lighthouse, and questions for the peers that were in use. 0.3 to 1.7 s instead of up to 7 s, for about 100 lines more |
+| Giving the old tunnel the new address with a test packet instead of closing it | the peer follows only direct packets, so this does not help with a relay |
+| Shorter `timers.connection_alive_interval` | more packets all the time, on every node, and still seconds |
+| Comparing the own address on the phone | two Wi-Fi networks can give it the same one, and the app knows the change anyway |

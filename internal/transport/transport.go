@@ -27,6 +27,7 @@ type Transport struct {
 	counters *counters
 	guard    *guard
 	bursts   burstTable
+	arrivals arrivals
 	buffers  sync.Pool // *[]byte for sealed datagrams
 
 	active atomic.Pointer[state]

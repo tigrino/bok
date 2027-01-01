@@ -13,7 +13,7 @@ removes a file or section.
 | `doc/NETWORKS.md` | How nodes find each other: lighthouses, relays, NAT, devices on the move, a LAN without the Internet, filters |
 | `cmd/bok/` | The `bok` program |
 | `cmd/libbok/` | The library for apps: C interface and header |
-| `internal/node/` | Start, reload, stop, shared by program and library |
+| `internal/node/` | Start, reload, stop, changes of the network, shared by program and library |
 | `internal/libbok/` | The library without its C interface |
 | `internal/enroll/` | Enrolment, invitation and updates of phones: formats, codes, checks for both ends |
 | `internal/names/` | Names of hosts: lists of certificates, rules, messages, also those for updates |
@@ -53,6 +53,7 @@ Section numbers refer to `doc/ARCHITECTURE.md`. Its rules are implemented as des
 | Invitations with QR codes or an encrypted file | section 7.3, `doc/DESIGN.md` section 14 |
 | Automatic renewal of certificates, open for computers | section 7.4 |
 | Automatic updates of phones: certificate, settings, network keys, since version 1.3.0 | section 7.7, `doc/DESIGN.md` section 17, `README.md`, Updating phones automatically |
+| Reconnecting after a change of the network, since version 1.4.0 | section 7.8, `doc/DESIGN.md` section 18, `doc/NETWORKS.md`, Notebooks and phones |
 | Names of hosts on phones, since version 1.1.0 | section 7.5, `doc/DESIGN.md` section 15 |
 | Groups in results, warnings about missing groups and large certificates, since version 1.2.0 | section 7.6, `doc/DESIGN.md` section 16, `README.md`, Number of groups |
 | Who reaches whom, lighthouse at home, no Internet, networks that filter UDP | `doc/NETWORKS.md` |

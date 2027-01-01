@@ -7,6 +7,8 @@ const (
 	typeHandshake = 0x10
 	typeMessage   = 0x11
 	typeRecvError = 0x12
+
+	subtypeRelay = 1 // of typeMessage, in the second byte
 )
 
 const (
@@ -28,3 +30,6 @@ func packetIndex(packet []byte) uint32 { return binary.BigEndian.Uint32(packet[4
 func isFirstHandshake(packet []byte) bool {
 	return packet[0] == typeHandshake && binary.BigEndian.Uint64(packet[8:16]) == 1
 }
+
+// isRelayed reports whether the packet is one between two other ends, in the tunnel to a relay.
+func isRelayed(packet []byte) bool { return packet[0] == typeMessage && packet[1] == subtypeRelay }

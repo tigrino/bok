@@ -45,7 +45,8 @@ char *bok_wait(void);
 /* Stops the node. Returns when everything is closed. Harmless at any time. */
 void bok_stop(void);
 
-/* To be called after a change of the network. Harmless without a node. */
+/* To be called after a change of the network. Connections that no longer work are replaced.
+ * Harmless without a node and without a change. Returns at once. */
 void bok_rebind(void);
 
 /* Replaces the configuration of the running node. Returns NULL on success, otherwise an

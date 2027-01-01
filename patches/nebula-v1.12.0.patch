@@ -1,6 +1,6 @@
 --- /dev/null
 +++ b/bok.go
-@@ -0,0 +1,56 @@
+@@ -0,0 +1,97 @@
 +package nebula
 +
 +import (
@@ -44,6 +44,47 @@
 +// CAPool returns the CAs and the block list that are in force now. It must not be changed.
 +func (c *Control) CAPool() *cert.CAPool {
 +	return c.f.pki.GetCAPool()
++}
++
++// TestTunnelsInUse sends a test packet through each tunnel with traffic since Nebula's last check of it, which
++// was at most timers.connection_alive_interval ago. A peer that gets it answers, and sends to the address of
++// this node from then on.
++func (c *Control) TestTunnelsInUse() {
++	c.stateLock.Lock()
++	defer c.stateLock.Unlock()
++	if c.state != StateStarted {
++		return
++	}
++	var used []*HostInfo
++	c.f.hostMap.ForEachVpnAddr(func(h *HostInfo) {
++		if h.state.Load()&(stateIn|stateOut) != 0 && !slices.Contains(used, h) {
++			used = append(used, h)
++		}
++	})
++	for _, h := range used {
++		c.f.SendMessageToHostInfo(header.Test, header.TestRequest, h, nil, make([]byte, 12), make([]byte, mtu))
++	}
++}
++
++// CloseTunnelThrough closes a tunnel whose own way no longer works, at both ends. The message goes the way
++// of another tunnel to the same peer, direct or through its relays. Both are named by their local index.
++// Without this, one of the two nodes can make the old tunnel primary again, see shouldSwapPrimary.
++func (c *Control) CloseTunnelThrough(index, other uint32) {
++	c.stateLock.Lock()
++	defer c.stateLock.Unlock()
++	old, h := c.f.hostMap.QueryIndex(index), c.f.hostMap.QueryIndex(other)
++	if c.state != StateStarted || old == nil || h == nil || old == h || old.vpnAddrs[0] != h.vpnAddrs[0] {
++		return
++	}
++	remote := h.GetRemote()
++	if !remote.IsValid() {
++		old.remote.Store(nil)
++		for _, relay := range h.relayState.CopyRelayIps() {
++			old.relayState.InsertRelayTo(relay)
++		}
++	}
++	c.f.sendTo(header.CloseTunnel, 0, old.ConnectionState, old, remote, nil, make([]byte, 12), make([]byte, mtu))
++	c.f.closeTunnel(old)
 +}
 +
 +func (f *Interface) handleBok(hostinfo *HostInfo, message []byte, rxc *rxContext) {

@@ -83,6 +83,7 @@ type Node struct {
 	updates       atomic.Pointer[bokconfig.Updates] // nil without LoadUpdates
 	updateService *updateService                    // nil unless the node is a lighthouse
 	updater       *updater                          // nil without Options.Updates, set by Start
+	renewer       *renewer                          // set by Create
 
 	maxDatagram atomic.Int64
 }
@@ -166,6 +167,7 @@ func (n *Node) Create(test bool) error {
 	}
 	control.Commands().Register(n.statusCommand())
 	n.control = control
+	n.renewer = newRenewer(n.log, control, n.transport)
 	if n.options.LoadNames != nil {
 		control.Commands().Register(n.namesCommand())
 		if n.options.Config.GetBool("lighthouse.am_lighthouse", false) {

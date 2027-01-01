@@ -41,6 +41,7 @@ func (r *reader) receive(from netip.AddrPort, datagram []byte) {
 		if k.Unmask(datagram) {
 			t.counters.rxUnmasked.Inc(1)
 			st.received[i].Inc(1)
+			t.arrivals.note(datagram)
 			r.deliver(from, datagram)
 			return
 		}
@@ -107,6 +108,7 @@ func (r *reader) opened(st *state, key int, from netip.AddrPort, datagram []byte
 	t.counters.rxOpened.Inc(1)
 	st.received[key].Inc(1)
 	r.arena.keep()
+	t.arrivals.note(e.Packet)
 	if routable {
 		r.deliverWithNote(from, e.Packet)
 		return

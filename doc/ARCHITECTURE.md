@@ -610,7 +610,7 @@ without it are not exported. Bok therefore carries one patch:
 
 | File | Change |
 |---|---|
-| `bok.go` | New file with the messages of Bok inside a tunnel (section 7.5) |
+| `bok.go` | New file with the messages of Bok inside a tunnel (section 7.5), and two functions to test and close tunnels (section 7.8) |
 | `outside.go` | Accept these messages and hand them over (5 lines) |
 | `main.go` | Pass each new socket through `udp.WrapListener`, and fail if it is not set (4 added lines) |
 | `interface.go` | Give the statistics code the unwrapped sockets (1 changed line), and a field for the handler of the messages |
@@ -1422,6 +1422,36 @@ has about 1300 bytes and takes 3 questions (measured). For an observer these are
 length like those for the list of names. He sees that the phone connects again. If all phones do
 this within an hour, he can guess that there was an update.
 
+### 7.8 Changes of the network
+
+Since version 1.4.0, approved by the owner on 2027-01-01. Rules, limits and tests are in
+[DESIGN.md](DESIGN.md) section 18.
+
+**Purpose.** A phone leaves the Wi-Fi, and the address under which it has reached a computer at home
+no longer works. Nebula notices this only by its timers, and the connection pauses for about 20
+seconds. The same happens on the way back, if the router at home does not allow its public address
+from inside. Now it takes about one second. The app calls `bok_rebind` after a change, as before.
+
+**Principle.** The node tests the tunnels in use, and listens whether anything arrives. Only one that
+stays silent gets a new handshake, beside the old one. When the new tunnel is ready, the node closes
+the old one at both ends, because Nebula could go back to it otherwise. So
+
+- a tunnel that still works is not touched, and a call without a change costs almost nothing,
+- a tunnel that nobody uses causes nothing until somebody uses it,
+- other nodes need no change, whatever version they have,
+- without a call, nothing is different from before.
+
+A tunnel through a relay gets one attempt for a direct way, so a phone that comes home no longer
+stays at the relay.
+
+**Limits.** After a longer time without a network, when all tunnels have ended, a new connection can
+still take some seconds, as before. So can a tunnel in which there was little traffic and only the
+peer has something to send.
+
+**Traffic.** Each tunnel in use sends one small packet after a change and gets one back. A handshake
+looks like every other. An observer who sees both networks can see that the device has moved, as
+before.
+
 ## 8. Repository, build and packages
 
 ```
@@ -1664,6 +1694,7 @@ The permanent test suite must contain at least:
    network keys (section 7.7). Computers follow, required, not designed yet (section 7.4).
 9. **Names of hosts** on phones, version 1.1.0 (section 7.5).
 10. **Groups and large certificates**, version 1.2.0 (section 7.6).
+11. **Changes of the network**, version 1.4.0 (section 7.8).
 
 Nebula's in-memory test network parses packet headers in transit, so it can only run
 with a hook that returns the sockets unchanged.
@@ -1735,6 +1766,8 @@ Taken on 2026-12-29, unless another date is given:
     reply allow updates, the app takes them automatically, and the user can change that. Each update
     starts the VPN again. The app shows changed lighthouses or CAs with a line and the date, without a
     notification.
+31. **Version 1.4.0 reconnects at once after a change of the network** (section 7.8). Approved by the
+    owner on 2027-01-01.
 
 ## 12. Remaining exposure
 
