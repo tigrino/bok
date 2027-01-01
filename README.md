@@ -12,8 +12,9 @@ behind them.
 
 > **Status:** the present version is 1.3.0. It is tested thoroughly in lab networks. Version 1.0.0,
 > which sends the same packets between computers, has passed a first short test on the Internet,
-> directly and through a relay. How Bok does over weeks and against real filters is not known yet, so
-> keep another way to your computers at first.
+> directly and through a relay. How Bok does over weeks is not known yet, and there are
+> [filters](doc/NETWORKS.md#networks-that-filter-udp) that no disguise helps against, so keep another
+> way to your computers at first.
 
 ## Why
 
@@ -593,7 +594,7 @@ configuration, [doc/examples](doc/examples) contains configurations for a lighth
 relay and a normal node.
 
 [doc/NETWORKS.md](doc/NETWORKS.md) describes how nodes find each other: lighthouses, relays,
-home routers, devices on the move, and a LAN without the Internet.
+home routers, devices on the move, a LAN without the Internet, and networks that filter UDP.
 
 [doc/ARCHITECTURE.md](doc/ARCHITECTURE.md) contains the goals and threat model, the
 analysis of Nebula's packets, the complete design with its test results, and the

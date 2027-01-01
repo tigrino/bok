@@ -198,6 +198,15 @@ Evidence, with its limits:
   similar header mask says its UDP mode works on a wired provider but is blocked on
   a large mobile operator, where real TLS works [5]. This is a single report, and
   other participants dispute the diagnosis.
+  Flows to networks of foreign data centres are reported to freeze after 25 packets,
+  for TCP and UDP, whatever they contain [12]. We measured the same on a wired home line
+  on 2027-01-01: three UDP flows to one hosting provider, two with random bytes and one
+  with English text, each ended after exactly 25 packets, behind the third router of the
+  line. A Bok tunnel to this provider was cut within seconds, one to another provider
+  lasted. So the destination decides here, and no disguise of the packets helps. Whether
+  a protocol that the filter knows would pass was not tested. By the same report TCP is
+  limited too, with exceptions such as SSH and some names of websites, so a TCP/TLS
+  carrier alone is no remedy.
 - **Iran.** In one study's tests during the June 2025 shutdown, only DNS, HTTP and
   HTTPS on their usual ports passed [6].
 
@@ -1795,6 +1804,10 @@ Accepted for now:
 - on a line that lets packets pass in one direction only, two nodes do not reach each other and
   do not use the relay either. Plain Nebula 1.12.0 behaves the same.
   `lighthouse.remote_allow_list` helps, see bok-config(5)
+- a filter that cuts each flow to certain networks after some packets makes nodes and lighthouses
+  there unusable from this line, except nodes through a relay elsewhere (section 4). Bok keeps its
+  port and tries again in the same flow, so it does not recover by itself. `doc/NETWORKS.md` contains
+  the remedy
 - a node offers all its addresses to the others, also those of other VPNs, unless
   `lighthouse.local_allow_list` forbids it
 - if another node of the network answers at an address of a peer, the node blocks this address for
@@ -1825,3 +1838,5 @@ Avoid port 4242 in Bok deployments.
 9. AmneziaWG: <https://github.com/amnezia-vpn/amneziawg-go>
 10. RFC 9001: <https://www.rfc-editor.org/rfc/rfc9001.html>
 11. Nebula: <https://github.com/slackhq/nebula>
+12. Freezing of flows to foreign data centres in Russia, since June 2025 (reported):
+    <https://github.com/net4people/bbs/issues/490>
