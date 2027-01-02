@@ -263,8 +263,9 @@ offline and protect it with a passphrase (`bok-cert ca -encrypt`).
 
 ### Adding a phone
 
-Install the [app](https://github.com/tigrino/bok-android-client/releases) on the phone, which
-needs Android 8.0 or newer. It also finds the computers of the network by name, see
+Install the [app](https://github.com/tigrino/bok-android-client/releases) on the phone. It is made
+for Android 12 and newer. It should also work on Android 8.0 to 11, but is neither built for these
+versions nor tested on them. The app also finds the computers of the network by name, see
 [Names of hosts](#names-of-hosts). Their VPN addresses always work.
 
 There are two ways. An invitation is quick, a request is safer, because the private key never
