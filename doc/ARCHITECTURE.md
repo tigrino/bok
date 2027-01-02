@@ -1611,7 +1611,22 @@ good choices. The library is tested here on Linux only.
 Android, and two builds in different directories are identical. In the emulator, the app joins a
 network with a request and with an invitation from a file, and renews an expired one. On a tablet, the
 app 1.3.0 passed all tests that run inside the app, joined a network and took over an update.
-No results yet: a whole night of real sleep, mobile data, and a device with a 32-bit system.
+
+In one test, a tablet with the app 1.3.0 slept for almost 23 hours, on battery, with the screen off, in a
+WLAN, with a direct tunnel to a lighthouse that sent three pings every 5 minutes:
+
+| Measured | Result |
+|---|---|
+| Checks with all pings answered | 269 of 272. In the other three none was answered, the next ping was |
+| Tunnel | Never rebuilt |
+| Deep sleep of Android | 99.7 % of the time |
+| Battery use of the whole tablet | 2 % of its capacity |
+
+This is one device in one network, other devices can behave differently. In the three failed checks the
+tablet woke up some seconds late. The reason is not known.
+
+No results yet: mobile data, sleep with a weak WLAN or a tunnel through a relay, and a device with a
+32-bit system.
 
 ### Required tests
 
