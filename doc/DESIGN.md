@@ -1634,7 +1634,7 @@ build/android/LICENCES.txt
 | Linux, other architectures | builds from source |
 | Windows amd64, arm64 | builds, not tested. Console program, needs `wintun.dll`. No reload signal, use `bok ctl reload`. The permissions of the key file are not checked |
 | macOS, FreeBSD | builds, not tested. No service files |
-| Android 8 (API 26) and newer | library for four ABIs. The build and the use on Android are tested by the developers of the app, not here |
+| Android 8 (API 26) and newer | library for four ABIs. The build and the use on Android are tested by the developers of the app, not here. The app is made for Android 12 and newer and not tested on older versions |
 | Library on Linux | for tests, amd64 |
 | `bok enroll`, `bok network-code`, `bok invite`, `bok update` | for Linux. They have to compile for the other systems and are not tested there |
 | iOS | not supported |
